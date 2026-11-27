@@ -53,7 +53,7 @@ void _HandlerIRQ_SPI(byte spid) {
 		// IT-based transfer: drain remaining RX data (AKA HAL EOT extra polling)
 		if (!(sp[SPIReg::CFG1] & (SPI_CFG1_TXDMAEN | SPI_CFG1_RXDMAEN)))
 			sp.innHandlerByInterrupt();
-		sp.closeTransfer();
+		sp.CloseTransfer();
 		sp.setState(SPIXState::Ready);
 		if (st == SPIXState::BusyTxRx) { if (sp.TxRxCpltHandler) sp.TxRxCpltHandler(); }
 		else if (st == SPIXState::BusyRX) { if (sp.RxCpltHandler) sp.RxCpltHandler(); }
@@ -67,7 +67,7 @@ void _HandlerIRQ_SPI(byte spid) {
 		if (trigger & SPI_SR_MODF) { sp.setError(_SPI_ERR_MODF); sp[SPIReg::IFCR] = SPI_IFCR_MODFC; }
 		if (trigger & SPI_SR_TIFRE) { sp.setError(_SPI_ERR_FRE); sp[SPIReg::IFCR] = SPI_IFCR_TIFREC; }
 		if (trigger & SPI_SR_UDR) { sp.setError(_SPI_ERR_UDR); sp[SPIReg::IFCR] = SPI_IFCR_UDRC; }
-		sp.closeTransfer();
+		sp.CloseTransfer();
 		sp.setState(SPIXState::Ready);
 		if (sp.ErrorHandler) sp.ErrorHandler();
 		return;

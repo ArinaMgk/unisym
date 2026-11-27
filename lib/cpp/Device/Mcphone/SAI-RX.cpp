@@ -23,12 +23,13 @@ namespace uni {
 	}
 	AudioResult SAIRXCapture::BeginSource() {
 		if (receiver.getState() != SAIXState::Ready ||
-			!receiver.IsPCMReceive(getCaptureFormat().sample_rate)) return AudioResult::InvalidFormat;
+			!receiver.isPCMReceive(getCaptureFormat().sample_rate)) return AudioResult::InvalidFormat;
 		stduint encoded = _IMM(&stream);
 		if ((encoded >> 8) < 1 || (encoded >> 8) > 2 || (encoded & 0x8FU)) return AudioResult::InvalidArgument;
 		DMA_t& dma = stream.getParent();
 		Reference control = dma[DMAReg::CR[stream.getID()]];
 		if (dma.bind || stream.getState() != _DMA_STATE_READY ||
+			dma.streamCallbacks[stream.getID()].HasHandler() || control.bitof(_DMA_SxCR_POS_DBM) ||
 			control.bitof(_DMA_SxCR_POS_EN) || control.masof(_DMA_SxCR_POS_DIR, 2) ||
 			control.masof(_DMA_SxCR_POS_PSIZE, 2) != 1 ||
 			control.masof(_DMA_SxCR_POS_MSIZE, 2) != 1 ||
@@ -67,11 +68,11 @@ namespace uni {
 	bool SAIRXCapture::IsHalfReadable(bool second) const {
 		DMA_t& dma = stream.getParent();
 		byte position = (stream.getID() & 2 ? 16 : 0) + (stream.getID() & 1 ? 6 : 0);
-		Reference flags = dma[stream.getID() < 4 ? DMAReg::LISR : DMAReg::HISR];
-		if (receiver.getError() || stream.getError() ||
-			flags.bitof(position + _DMA_SxFLAG_POS_HTIF) ||
-			flags.bitof(position + _DMA_SxFLAG_POS_TCIF)) return false;
 		uint32 remaining = dma[DMAReg::NDTR[stream.getID()]];
+		// Read pending boundaries after NDTR so source reuse cannot be hidden by a reload.
+		Reference flags = dma[stream.getID() < 4 ? DMAReg::LISR : DMAReg::HISR];
+		if (SourceFailed() || flags.bitof(position + _DMA_SxFLAG_POS_HTIF) ||
+			flags.bitof(position + _DMA_SxFLAG_POS_TCIF)) return false;
 		return remaining <= half_bytes && (second ? remaining > half_bytes / 2 : remaining && remaining <= half_bytes / 2);
 	}
 	void SAIRXCapture::ConvertSamples(const byte* source, byte* dest, uint32 bytes) {

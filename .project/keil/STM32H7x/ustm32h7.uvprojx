@@ -932,11 +932,6 @@
               <FilePath>..\..\..\lib\cpp\Device\I2S.cpp</FilePath>
             </File>
             <File>
-              <FileName>SAI.cpp</FileName>
-              <FileType>8</FileType>
-              <FilePath>..\..\..\lib\cpp\Device\SAI.cpp</FilePath>
-            </File>
-            <File>
               <FileName>SPI.cpp</FileName>
               <FileType>8</FileType>
               <FilePath>..\..\..\lib\cpp\Device\SPI.cpp</FilePath>
@@ -1264,6 +1259,16 @@
           <GroupName>Music</GroupName>
           <Files>
             <File>
+              <FileName>SAI.cpp</FileName>
+              <FileType>8</FileType>
+              <FilePath>..\..\..\lib\cpp\Device\SAI.cpp</FilePath>
+            </File>
+            <File>
+              <FileName>SAI-RX.cpp</FileName>
+              <FileType>8</FileType>
+              <FilePath>..\..\..\lib\cpp\Device\Mcphone\SAI-RX.cpp</FilePath>
+            </File>
+            <File>
               <FileName>Resampler.cpp</FileName>
               <FileType>8</FileType>
               <FilePath>..\..\..\lib\cpp\System\Audiosys\Resampler.cpp</FilePath>
@@ -1287,6 +1292,16 @@
               <FileName>AudioManager.cpp</FileName>
               <FileType>8</FileType>
               <FilePath>..\..\..\lib\cpp\System\Audiosys\AudioManager.cpp</FilePath>
+            </File>
+            <File>
+              <FileName>AudioCapture.cpp</FileName>
+              <FileType>8</FileType>
+              <FilePath>..\..\..\lib\cpp\System\Audiosys\AudioCapture.cpp</FilePath>
+            </File>
+            <File>
+              <FileName>AudioEncoder.cpp</FileName>
+              <FileType>8</FileType>
+              <FilePath>..\..\..\lib\cpp\System\Audiosys\AudioEncoder.cpp</FilePath>
             </File>
           </Files>
         </Group>

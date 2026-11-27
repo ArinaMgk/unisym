@@ -10,14 +10,14 @@
 #include "../../atomic"
 
 namespace uni {
-	// Foreground methods are serialized by the caller. IRQs only publish completion counters.
+	// Foreground calls are serialized on the source IRQ core; IRQs copy and publish complete blocks.
 	class AudioDMACapture : public IAudioCapture {
 		trait::Malloc& allocator;
 		AudioBuffer* buffers = nullptr;
-		byte* states = nullptr;
+		Atomic<byte>* states = nullptr;
 		uint32 count = 0, read_index = 0, write_index = 0, consumed = 0;
 		Atomic<uint32> produced{0};
-		Atomic<bool> source_error{false};
+		Atomic<bool> accepting{false}, source_error{false}, source_overrun{false};
 		AudioCaptureMode mode = AudioCaptureMode::Once;
 		AudioResult result = AudioResult::EndOfStream;
 		void FreeBuffers();
@@ -33,7 +33,10 @@ namespace uni {
 		virtual bool SourceFailed() const = 0;
 		virtual void ConvertSamples(const byte* source, byte* dest, uint32 bytes) = 0;
 		void NotifyHalf(bool second);
-		void NotifyError() { source_error.store(true, MemoryOrder_Release); }
+		void NotifyError() {
+			source_error.store(true, MemoryOrder_Release);
+			accepting.store(false, MemoryOrder_Release);
+		}
 	public:
 		explicit AudioDMACapture(trait::Malloc& allocator) : allocator(allocator) {}
 		// Stop must succeed before destroying a live capture or freeing its output buffers.

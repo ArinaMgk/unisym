@@ -159,7 +159,8 @@ namespace uni {
 
 		DMA_t& dma = stream->getParent();
 		const DMAStream* other = flow == SPDIFRXFlow::Data ? control.dma : data.dma;
-		if ((other && &other->getParent() == &dma) || dma.bind || stream->getState() != _DMA_STATE_READY)
+		if ((other && &other->getParent() == &dma) || dma.bind || stream->getState() != _DMA_STATE_READY ||
+			dma.streamCallbacks[stream->getID()].HasHandler())
 			return false;
 
 		for (byte i = 0; i < 8; ++i) {
@@ -170,7 +171,7 @@ namespace uni {
 		bool circular = reg.bitof(_DMA_SxCR_POS_CIRC);
 		if (reg.masof(_DMA_SxCR_POS_DIR, 2) || reg.masof(_DMA_SxCR_POS_PSIZE, 2) != 2 ||
 			reg.masof(_DMA_SxCR_POS_MSIZE, 2) != 2 || reg.bitof(_DMA_SxCR_POS_PINC) ||
-			!reg.bitof(_DMA_SxCR_POS_MINC) || reg.bitof(_DMA_SxCR_POS_PFCTRL) ||
+			!reg.bitof(_DMA_SxCR_POS_MINC) || reg.bitof(_DMA_SxCR_POS_PFCTRL) || reg.bitof(_DMA_SxCR_POS_DBM) ||
 			reg.masof(_DMA_SxCR_POS_PBURST, 2) || (circular && flow == SPDIFRXFlow::Control)) return false;
 
 		transfer.dma = stream;
@@ -581,7 +582,9 @@ namespace uni {
 		if ((encoded >> 8) < 1 || (encoded >> 8) > 2 || (encoded & 0x8FU)) return AudioResult::InvalidArgument;
 		DMA_t& dma = receiver.data_dma->getParent();
 		Reference control = dma[DMAReg::CR[receiver.data_dma->getID()]];
-		if (control.bitof(_DMA_SxCR_POS_EN) || dma.bind) return AudioResult::Busy;
+		if (control.bitof(_DMA_SxCR_POS_EN) || dma.bind ||
+			dma.streamCallbacks[receiver.data_dma->getID()].HasHandler()) return AudioResult::Busy;
+		if (control.bitof(_DMA_SxCR_POS_DBM)) return AudioResult::InvalidArgument;
 		Reference format = receiver[SPDIFRXReg::CR];
 		saved_format.packing = SPDIFRXPacking(format.masof(_SPDIFRX_CR_POS_DRFMT, 2));
 		saved_format.stereo = format.bitof(_SPDIFRX_CR_POS_RXSTEO);
@@ -629,11 +632,11 @@ namespace uni {
 		const DMAStream& stream = *receiver.data_dma;
 		DMA_t& dma = stream.getParent();
 		byte position = (stream.getID() & 2 ? 16 : 0) + (stream.getID() & 1 ? 6 : 0);
-		Reference flags = dma[stream.getID() < 4 ? DMAReg::LISR : DMAReg::HISR];
-		if (receiver.getError() || stream.getError() ||
-			flags.bitof(position + _DMA_SxFLAG_POS_HTIF) ||
-			flags.bitof(position + _DMA_SxFLAG_POS_TCIF)) return false;
 		uint32 remaining = dma[DMAReg::NDTR[stream.getID()]];
+		// Read pending boundaries after NDTR so source reuse cannot be hidden by a reload.
+		Reference flags = dma[stream.getID() < 4 ? DMAReg::LISR : DMAReg::HISR];
+		if (SourceFailed() || flags.bitof(position + _DMA_SxFLAG_POS_HTIF) ||
+			flags.bitof(position + _DMA_SxFLAG_POS_TCIF)) return false;
 		return remaining <= half_bytes / 2 && (second ? remaining > half_bytes / 4 : remaining && remaining <= half_bytes / 4);
 	}
 	void SPDIFRXCapture::ConvertSamples(const byte* source, byte* dest, uint32 bytes) {

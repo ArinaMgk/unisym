@@ -248,7 +248,7 @@ namespace uni {
 	}
 
 	// AKA SPI_CloseTransfer: disable + clear flags + report errors
-	void SPI_HARD::closeTransfer() {
+	void SPI_HARD::CloseTransfer() {
 		stduint itflag = self[SPIReg::SR];
 		self[SPIReg::IFCR] = SPI_IFCR_EOTC | SPI_IFCR_TXTFC;
 		enAble(false);
@@ -312,7 +312,7 @@ namespace uni {
 	#endif
 		if (!sp) return;
 		sp->setError(_SPI_ERR_DMA);
-		sp->closeTransfer();
+		sp->CloseTransfer();
 		sp->setState(SPIXState::Ready);
 		if (sp->ErrorHandler) sp->ErrorHandler();
 	}
@@ -430,7 +430,7 @@ namespace uni {
 			}
 		}
 		if (!waitFlag(SPI_SR_EOT_Pos, true, tickstart, _SPI_TIMEOUT_VALUE)) error_code |= _SPI_ERR_TIMEOUT;
-		closeTransfer();
+		CloseTransfer();
 		state = SPIXState::Ready;
 		return error_code ? 0 : size;
 	}
@@ -497,7 +497,7 @@ namespace uni {
 			}
 		}
 		if (!waitFlag(SPI_SR_EOT_Pos, true, tickstart, _SPI_TIMEOUT_VALUE)) error_code |= _SPI_ERR_TIMEOUT;
-		closeTransfer();
+		CloseTransfer();
 		state = SPIXState::Ready;
 		return error_code ? 0 : size;
 	}
@@ -578,7 +578,7 @@ namespace uni {
 			}
 		}
 		if (!waitFlag(SPI_SR_EOT_Pos, true, tickstart, _SPI_TIMEOUT_VALUE)) error_code |= _SPI_ERR_TIMEOUT;
-		closeTransfer();
+		CloseTransfer();
 		state = SPIXState::Ready;
 		return error_code ? 0 : size;
 	}

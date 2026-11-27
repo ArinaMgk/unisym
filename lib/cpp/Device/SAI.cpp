@@ -152,7 +152,7 @@ namespace uni {
 	}
 
 	// AKA SAI_InitI2S / SAI_InitPCM (InitProtocol: standard -> auto frame/slot)
-	bool SAI_Block::applyProtocolStandard() {
+	bool SAI_Block::ApplyProtocolStandard() {
 		if (protocol == SAIProtocol_E::I2S || protocol == SAIProtocol_E::MsbJustified || protocol == SAIProtocol_E::LsbJustified) {
 			first_bit = SAIFirstBit_E::MSB;
 			// ClockStrobing per AudioMode (TX falling / RX rising)
@@ -229,11 +229,11 @@ namespace uni {
 
 		// auto frame/slot config for standard protocols (AKA HAL_SAI_InitProtocol)
 		if (protocol >= SAIProtocol_E::I2S) {
-			if (!applyProtocolStandard()) { error_code |= _SAI_ERR_NOT_SUPPORTED; return false; }
+			if (!ApplyProtocolStandard()) { error_code |= _SAI_ERR_NOT_SUPPORTED; return false; }
 		}
 
 		state = SAIXState::Busy;
-		disableSai();
+		DisableSai();
 
 		// SAI PDM configuration (peripheral-level PDMCR)
 		Reference(sai_base + _IMM(SAIGlobalReg::PDMCR)).rstof(SAI_PDMCR_PDMEN_Pos);
@@ -351,7 +351,7 @@ namespace uni {
 	}
 
 	// AKA SAI_Disable (clear SAIEN, wait until cleared)
-	void SAI_Block::disableSai() {
+	void SAI_Block::DisableSai() {
 		enAble(false);
 		uint64 tickstart = SysTick::getTick();
 		while (self[SAIReg::CR1].bitof(SAI_xCR1_SAIEN_Pos)) {
@@ -363,7 +363,7 @@ namespace uni {
 	}
 
 	// AKA SAI_FillFifo
-	void SAI_Block::fillFifo() {
+	void SAI_Block::FillFifo() {
 		byte unit = dataUnitBytes();
 		while (((self[SAIReg::SR].masof(SAI_xSR_FLVL_Pos, 3)) != 5) && (tx_count > 0)) {
 			if (unit == 1) { self[SAIReg::DR] = *tx_buff++; }
@@ -383,7 +383,7 @@ namespace uni {
 			state = SAIXState::BusyTX; error_code = _SAI_ERR_NONE;
 			tx_buff = tx; tx_size = size; tx_count = size;
 			rx_buff = nullptr; rx_size = 0; rx_count = 0;
-			fillFifo();
+			FillFifo();
 			self[SAIReg::IMR] = SAI_xSR_FREQ_Msk | SAI_xSR_OVRUDR_Msk | _itErrorFlags();
 			enAble(true);
 			return size;
@@ -410,7 +410,7 @@ namespace uni {
 		state = SAIXState::BusyTX; error_code = _SAI_ERR_NONE;
 		tx_buff = tx; tx_size = size; tx_count = size;
 		rx_buff = nullptr; rx_size = 0; rx_count = 0;
-		fillFifo();
+		FillFifo();
 		enAble(true);
 		uint64 tickstart = SysTick::getTick();
 		while (tx_count > 0) {
@@ -422,7 +422,7 @@ namespace uni {
 			} else if ((SysTick::getTick() - tickstart) > _SAI_TIMEOUT_VALUE) {
 				error_code |= _SAI_ERR_TIMEOUT;
 				self[SAIReg::CLRFR] = 0xFFFFFFFF;
-				disableSai();
+				DisableSai();
 				self[SAIReg::CR2].setof(SAI_xCR2_FFLUSH_Pos);
 				state = SAIXState::Ready;
 				return 0;
@@ -479,7 +479,7 @@ namespace uni {
 			} else if ((SysTick::getTick() - tickstart) > _SAI_TIMEOUT_VALUE) {
 				error_code |= _SAI_ERR_TIMEOUT;
 				self[SAIReg::CLRFR] = 0xFFFFFFFF;
-				disableSai();
+				DisableSai();
 				self[SAIReg::CR2].setof(SAI_xCR2_FFLUSH_Pos);
 				state = SAIXState::Ready;
 				return 0;
@@ -538,7 +538,7 @@ namespace uni {
 		self[SAIReg::IMR] = 0;
 		self[SAIReg::CLRFR] = 0xFFFFFFFF;
 		if (!StopDMA()) return false;
-		disableSai();
+		DisableSai();
 		self[SAIReg::CR2].setof(SAI_xCR2_FFLUSH_Pos);
 		tx_count = 0; rx_count = 0;
 		state = SAIXState::Ready;
@@ -602,15 +602,15 @@ namespace uni {
 			if (mute_handler) mute_handler();
 		} else if (trigger & SAI_xSR_AFSDET_Msk) {
 			setError(_SAI_ERR_AFSDET);
-			closeTransfer();
+			CloseTransfer();
 			if (ErrorHandler) ErrorHandler();
 		} else if (trigger & SAI_xSR_LFSDET_Msk) {
 			setError(_SAI_ERR_LFSDET);
-			closeTransfer();
+			CloseTransfer();
 			if (ErrorHandler) ErrorHandler();
 		} else if (trigger & SAI_xSR_WCKCFG_Msk) {
 			setError(_SAI_ERR_WCKCFG);
-			closeTransfer();
+			CloseTransfer();
 			if (ErrorHandler) ErrorHandler();
 		} else if (trigger & SAI_xSR_CNRDY_Msk) {
 			self[SAIReg::CLRFR] = SAI_xSR_CNRDY_Msk;
@@ -652,10 +652,10 @@ namespace uni {
 	}
 
 	// AKA HAL_SAI_IRQHandler error treatment (shared, called from interrupt_sai.hpp)
-	void SAI_Block::closeTransfer() {
+	void SAI_Block::CloseTransfer() {
 		self[SAIReg::IMR] = 0;
 		self[SAIReg::CLRFR] = 0xFFFFFFFF;
-		disableSai();
+		DisableSai();
 		self[SAIReg::CR2].setof(SAI_xCR2_FFLUSH_Pos);
 		tx_count = 0; rx_count = 0;
 		state = SAIXState::Ready;
@@ -715,7 +715,8 @@ namespace uni {
 		// A previous completed transfer still owns callbacks until foreground cleanup.
 		if (dma_stream) return false;
 		DMA_t& dma = stream->getParent();
-		if (dma.bind || stream->getState() != _DMA_STATE_READY) return false;
+		if (dma.bind || stream->getState() != _DMA_STATE_READY ||
+			dma.streamCallbacks[stream->getID()].HasHandler()) return false;
 		for (byte i = 0; i < 8; ++i)
 			if (dma[DMAReg::CR[i]].bitof(_DMA_SxCR_POS_EN) ||
 				dma.streamStates[i] == _DMA_STATE_BUSY || dma.streamStates[i] == _DMA_STATE_ABORT) return false;
@@ -752,7 +753,7 @@ namespace uni {
 		hdmarx->setRequest(request);
 	#endif
 		if (!ClaimDMA(hdmarx)) return false;
-		if (hdmarx->Transfer(peri, mem, ndtr, IOMethod::Rupt)) return true;
+		if (hdmarx->Transfer(mem, peri, ndtr, IOMethod::Rupt)) return true;
 		StopDMA();
 		return false;
 	}

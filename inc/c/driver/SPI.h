@@ -199,7 +199,7 @@ namespace uni {
 		void innHandlerByInterrupt();
 		void outHandlerByInterrupt();
 		// internal transfer helpers (AKA SPI_CloseTransfer / SPI_WaitOnFlagUntilTimeout)
-		void closeTransfer();
+		void CloseTransfer();
 		bool waitFlag(stduint pos, bool val, uint64 tickstart, stduint timeout);
 		// DMA start helpers (route DMA1/2 stream or BDMA channel for SPI6)
 		bool dmaTxStart(pureptr_t mem, pureptr_t peri, stduint ndtr);

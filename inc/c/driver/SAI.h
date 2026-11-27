@@ -180,12 +180,23 @@ namespace uni {
 		Handler_t TxCpltHandler = nullptr, RxCpltHandler = nullptr, ErrorHandler = nullptr;
 		void* ReceiveContext = nullptr;
 		void (*ReceiveBufferHandler)(void*, bool second) = nullptr;
-		bool IsPCMReceive(uint32 rate) const {
-			return (audio_mode == SAIAudioMode_E::SlaveRx || audio_mode == SAIAudioMode_E::MasterRx) &&
-				first_bit == SAIFirstBit_E::MSB && datasize == SAIDataSize_E::Data16 && comp == SAICompanding_E::None &&
-				mono == SAIMonoStereo_E::Stereo && slot_number == 2 && slot_active == 3 &&
-				(protocol == SAIProtocol_E::I2S || protocol == SAIProtocol_E::MsbJustified) &&
-				(!audio_freq || audio_freq == rate);
+		bool isPCMReceive(uint32 rate) const {
+			if (!rate || (audio_mode != SAIAudioMode_E::SlaveRx && audio_mode != SAIAudioMode_E::MasterRx) ||
+				first_bit != SAIFirstBit_E::MSB || datasize != SAIDataSize_E::Data16 ||
+				comp != SAICompanding_E::None || mono != SAIMonoStereo_E::Stereo || pdm_act ||
+				slot_number != 2 || (slot_active & 3U) != 3U || firstbit_offset ||
+				fsdef != SAIFSDefinition_E::ChannelIdentification || (audio_freq && audio_freq != rate))
+				return false;
+			if (protocol != SAIProtocol_E::Free && protocol != SAIProtocol_E::I2S &&
+				protocol != SAIProtocol_E::MsbJustified) return false;
+			// RM0433 SAI: two equal slots, with FS identifying the two channels.
+			stduint slot_bits = slotsize == SAISlotSize_E::B32 ? 32 :
+				(slotsize == SAISlotSize_E::B16 || slotsize == SAISlotSize_E::DataSize ? 16 : 0);
+			if (!slot_bits || frame_length != slot_bits * 2 || active_frame_length != slot_bits) return false;
+			bool i2s = fspol == SAIFSPolarity_E::ActiveLow && fsoff == SAIFSOffset_E::BeforeFirstBit;
+			bool msb = fspol == SAIFSPolarity_E::ActiveHigh && fsoff == SAIFSOffset_E::FirstBit;
+			return protocol == SAIProtocol_E::I2S ? i2s :
+				(protocol == SAIProtocol_E::MsbJustified ? msb : i2s || msb);
 		}
 		// ISR helpers (called from interrupt_sai.hpp; AKA HAL_SAI_IRQHandler split)
 		void irqHandler();
@@ -194,9 +205,9 @@ namespace uni {
 		// internal helpers
 		stduint _prtcfg() const;// PRTCFG[1:0] value for the abstract protocol
 		stduint _itErrorFlags() const;// AKA SAI_InterruptFlag (master WCKCFG / slave AFSDET+LFSDET)
-		void closeTransfer();
-		void fillFifo();
-		void disableSai();
+		void CloseTransfer();
+		void FillFifo();
+		void DisableSai();
 		byte dataUnitBytes() const;// 1 / 2 / 4 per DataSize + Companding
 		bool dmaTxStart(pureptr_t mem, pureptr_t peri, stduint ndtr);
 		bool dmaRxStart(pureptr_t peri, pureptr_t mem, stduint ndtr);
@@ -204,7 +215,7 @@ namespace uni {
 		void dmaHalfISR();
 		bool ClaimDMA(const DMAStream* stream);
 		// AKA HAL_SAI_InitProtocol (I2S/PCM standard -> auto frame/slot config)
-		bool applyProtocolStandard();
+		bool ApplyProtocolStandard();
 	};
 
 	class SAI_t {

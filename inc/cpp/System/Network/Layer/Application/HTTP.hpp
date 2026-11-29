@@ -24,9 +24,124 @@
 #define _INCPP_System_NETWORK_LAYER_APPLICATION_HTTP
 
 #include "../Application.hpp"
+#include "../../../../trait/MallocTrait.hpp"
+
+
+#ifndef NETWORK_HTTP_REQUEST_CAPACITY
+#define NETWORK_HTTP_REQUEST_CAPACITY 2048U
+#endif
+#ifndef NETWORK_HTTP_HEADER_CAPACITY
+#define NETWORK_HTTP_HEADER_CAPACITY 512U
+#endif
+#ifndef NETWORK_HTTP_SEND_CAPACITY
+#define NETWORK_HTTP_SEND_CAPACITY 1024U
+#endif
+#ifndef NETWORK_HTTP_BUFFER_ALIGNMENT_SHIFT
+#define NETWORK_HTTP_BUFFER_ALIGNMENT_SHIFT 5U
+#endif
+#ifndef NETWORK_HTTP_HEADER_TIMEOUT_MS
+#define NETWORK_HTTP_HEADER_TIMEOUT_MS 5000ULL
+#endif
+#ifndef NETWORK_HTTP_RESPONSE_TIMEOUT_MS
+#define NETWORK_HTTP_RESPONSE_TIMEOUT_MS 15000ULL
+#endif
+
+#ifndef NETWORK_HTTP_INTERIM_LIMIT
+#define NETWORK_HTTP_INTERIM_LIMIT 16U
+#endif
 
 namespace uni {
 namespace Network {
+
+	enum class HTTPParseResult : uint8 { Incomplete, Complete, Invalid, UnsupportedVersion };
+
+	struct HTTPRequestView {
+		const char* method;
+		stduint method_length;
+		const char* path;
+		stduint path_length;
+		const char* query;
+		stduint query_length;
+		stduint header_length, content_length;
+		uint8 minor_version;
+		bool has_content_length, transfer_encoding, expect;
+	};
+
+	struct HTTPResponseConfig_t {
+		uint16 status_code = 200;
+		const char* content_type = "text/html; charset=utf-8";
+		stduint content_length = 0;
+		bool allow_get_head = false;
+		bool http10 = false;
+	};
+
+	enum class HTTPRole : uint8 { Server, Client };
+	enum class HTTPMethod : uint8 { GET, HEAD };
+	struct HTTPRequestConfig_t {
+		HTTPMethod method = HTTPMethod::GET;
+		const char* host = nullptr;
+		const char* path = "/";
+	};
+	struct HTTPResponseView;
+	enum class HTTPState : uint8 { Uninitialized, ReceivingHeader, RequestReady, SendingResponse, Complete, Failed,
+		Idle, SendingRequest, ReceivingResponseHeader, ReceivingBody };
+
+	struct HTTPConfig_t {
+		HTTPRole role = HTTPRole::Server;
+		stduint request_capacity = NETWORK_HTTP_REQUEST_CAPACITY;// Input header bound for either role.
+		stduint header_capacity = NETWORK_HTTP_HEADER_CAPACITY;
+		stduint send_capacity = NETWORK_HTTP_SEND_CAPACITY;
+		uint64 header_timeout_ms = NETWORK_HTTP_HEADER_TIMEOUT_MS;
+		uint64 response_timeout_ms = NETWORK_HTTP_RESPONSE_TIMEOUT_MS;// Client: whole exchange; server: response phase.
+	};
+
+	class HTTPObject : public ApplicationInterface {
+	public:
+		HTTPObject() = default;
+		// Release only owned HTTP buffers; transport and allocator must outlive this object.
+		~HTTPObject() override;
+		HTTPObject(const HTTPObject&) = delete;
+		HTTPObject& operator=(const HTTPObject&) = delete;
+		// Borrow an established, nonblocking TCP stream; Send must consume/copy accepted bytes before returning.
+		bool Initialize(TransportInterface& transport, trait::Malloc& allocator, const HTTPConfig_t& config);
+		// Return the borrowed stream without transferring ownership.
+		TransportInterface* getTransport() const override;
+		// Call after transport service; one unit is exactly 1 ms, monotonic, externally serialized, and never blocking.
+		void Poll(uint64 now_ms);
+		// Return a validated request view, borrowing owned header storage until destruction.
+		const HTTPRequestView* getRequest() const;
+		// Copy a GET/HEAD request header into owned storage; host/path need not outlive this call.
+		bool BeginRequest(const HTTPRequestConfig_t& config);
+		// Return final response metadata only; body bytes are streamed by Receive, and views live until destruction.
+		const HTTPResponseView* getResponse() const;
+		// Select one response; Content-Length describes GET content even for HEAD, which suppresses all body output.
+		bool BeginResponse(const HTTPResponseConfig_t& config);
+		// Server: copy a partial response body; client GET/HEAD: nonempty input is NotSupported. Acceptance is not a peer ACK.
+		stdsint Send(const ApplicationPayloadContext& payload) override;
+		// Seal an exactly sized response; Poll sets Complete after all HTTP bytes are accepted by the transport.
+		bool FinishResponse();
+		// Read decoded response body in client mode, or request body in server mode; zero capacity/clean end return zero, pending data WouldBlock.
+		stdsint Receive(ApplicationMutablePayloadContext& payload) override;
+		// Unsupported commands never modify the transport or HTTP state.
+		stdsint Control(stduint command, void* args) override;
+		// Complete means server output accepted or client decoded body fully consumed; transport close/service remains external.
+		HTTPState getState() const;
+		// Return a transport/session failure; zero means no terminal failure.
+		TransportError getError() const;
+	private:
+		struct State;
+		State* state_ = nullptr;
+		// RFC 9112: validate the accumulated bounded header without copying request views.
+		HTTPParseResult ParseRequest();
+		// Build an owned Content-Length and Connection: close response header.
+		bool BuildResponseHeader();
+		// Client framing never depends on TCP receive boundaries; unread decoded bytes apply bounded backpressure.
+		void PollClient(uint64 now_ms);
+		bool ParseResponse();
+		void DecodeBody();
+		void Reject(uint16 status);
+		void Fail(TransportError error);
+	};
 
 	struct HTTPStatusLine {
 		uint16 status_code;
@@ -214,6 +329,7 @@ namespace Network {
 			const char digit = value_text[i];
 			if (digit < '0' || digit > '9') return false;
 			any = true;
+			if (value > (~stduint(0) - stduint(digit - '0')) / 10) return false;
 			value = value * 10 + stduint(digit - '0');
 		}
 		if (!any) return false;

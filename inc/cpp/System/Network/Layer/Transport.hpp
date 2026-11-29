@@ -34,6 +34,21 @@ namespace Network {
 		UDP = 17,
 	};
 
+	// UDP operations return a byte count (including zero) or one of these errors.
+	enum class TransportError : stdsint {
+		Failure = -1,
+		WouldBlock = -2,
+		BufferTooSmall = -3,
+		QueueFull = -4,
+		NotMatched = -5,
+		InvalidPacket = -6,
+		InvalidArgument = -7,
+		NotReady = -8,
+		NotSupported = -9,
+		ConnectionReset = -10,
+		TimedOut = -11,
+	};
+
 	struct TransportEndpoint {
 		NetworkAddress address;
 		uint16 port;

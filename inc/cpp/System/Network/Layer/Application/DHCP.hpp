@@ -26,6 +26,50 @@
 #include "../Application.hpp"
 #include "../Link/Ethernet.hpp"
 #include "../Network/IPv4.hpp"
+#include "../Transport/UDP.hpp"
+
+#ifndef NETWORK_DHCP_BUFFER_ALIGNMENT_SHIFT
+#define NETWORK_DHCP_BUFFER_ALIGNMENT_SHIFT 5U
+#endif
+#ifndef NETWORK_DHCP_PACKET_CAPACITY
+#define NETWORK_DHCP_PACKET_CAPACITY 576U
+#endif
+#ifndef NETWORK_DHCP_MIN_PACKET_LENGTH
+#define NETWORK_DHCP_MIN_PACKET_LENGTH 300U
+#endif
+#ifndef NETWORK_DHCP_RETRY_INITIAL_MS
+#define NETWORK_DHCP_RETRY_INITIAL_MS 4000ULL
+#endif
+#ifndef NETWORK_DHCP_RETRY_MAX_MS
+#define NETWORK_DHCP_RETRY_MAX_MS 64000ULL
+#endif
+#ifndef NETWORK_DHCP_RETRY_JITTER_MS
+#define NETWORK_DHCP_RETRY_JITTER_MS 1000ULL
+#endif
+#ifndef NETWORK_DHCP_RETRY_LIMIT
+#define NETWORK_DHCP_RETRY_LIMIT 4U
+#endif
+#ifndef NETWORK_DHCP_RESTART_DELAY_MS
+#define NETWORK_DHCP_RESTART_DELAY_MS 60000ULL
+#endif
+#ifndef NETWORK_DHCP_DECLINE_DELAY_MS
+#define NETWORK_DHCP_DECLINE_DELAY_MS 10000ULL
+#endif
+#ifndef NETWORK_DHCP_CONFLICT_LIMIT
+#define NETWORK_DHCP_CONFLICT_LIMIT 10U
+#endif
+#ifndef NETWORK_DHCP_CONFLICT_DELAY_MS
+#define NETWORK_DHCP_CONFLICT_DELAY_MS 60000ULL
+#endif
+#ifndef NETWORK_DHCP_CHECK_TIMEOUT_MS
+#define NETWORK_DHCP_CHECK_TIMEOUT_MS 10000ULL
+#endif
+#ifndef NETWORK_DHCP_RENEW_RETRY_MIN_MS
+#define NETWORK_DHCP_RENEW_RETRY_MIN_MS 60000ULL
+#endif
+#ifndef NETWORK_DHCP_RELEASE_WAIT_MS
+#define NETWORK_DHCP_RELEASE_WAIT_MS 5000ULL
+#endif
 
 namespace uni {
 namespace Network {
@@ -59,8 +103,13 @@ namespace Network {
 		DomainNameServer = 6,
 		RequestedAddress = 50,
 		LeaseTime = 51,
+		OptionOverload = 52,
 		MessageType = 53,
 		ServerIdentifier = 54,
+		ParameterRequestList = 55,
+		MaximumMessageSize = 57,
+		RenewalTime = 58,
+		RebindingTime = 59,
 		End = 255,
 	};
 
@@ -110,6 +159,8 @@ namespace Network {
 		IPv4Address dns_servers[DNSAddressCapacity];
 		stduint dns_count;
 		uint32 lease_time;
+		uint32 renewal_time;
+		uint32 rebinding_time;
 		DHCPMessageType message_type;
 		bool has_address;
 		bool has_netmask;
@@ -117,6 +168,8 @@ namespace Network {
 		bool has_server;
 		bool has_dns;
 		bool has_lease_time;
+		bool has_renewal_time;
+		bool has_rebinding_time;
 	};
 
 	enum class DHCPClientState : uint8 {
@@ -126,6 +179,12 @@ namespace Network {
 		Requesting,
 		Bound,
 		Nak,
+		Checking,
+		Renewing,
+		Rebinding,
+		Declining,
+		Releasing,
+		Failed,
 	};
 
 	inline void DHCPWrite32(uint8* data, uint32 value) {
@@ -228,6 +287,8 @@ namespace Network {
 		config.has_dns = config.dns_count != 0;
 		if (config.has_dns) config.dns = config.dns_servers[0];
 		config.has_lease_time = DHCPReadU32Option(message, DHCPOption::LeaseTime, config.lease_time);
+		config.has_renewal_time = DHCPReadU32Option(message, DHCPOption::RenewalTime, config.renewal_time);
+		config.has_rebinding_time = DHCPReadU32Option(message, DHCPOption::RebindingTime, config.rebinding_time);
 		return true;
 	}
 
@@ -306,13 +367,64 @@ namespace Network {
 		return stduint(option - buffer);
 	}
 
+	// RFC 2131/2132 client; the owner serializes Input, Poll and callbacks in one execution context.
 	class DHCPClientObject {
+		struct Runtime {
+			trait::Malloc* allocator;
+			TransportInterface* transport;
+			MacAddress mac;
+			uint8* packet;
+			DHCPClientConfig incoming;
+			DHCPMessageView message;
+			UDPDatagramView datagram;
+			TransportPayloadContext payload;
+			uint64 now_ms, transaction_ms, request_ms, next_ms, retry_ms;
+			uint64 lease_ms, renewal_ms, rebinding_ms, expiry_ms, check_ms;
+			uint32 random, attempts, conflicts;
+			TransportError error;
+			bool running, leased, request_sent, check_started, infinite;
+		};
 	public:
+		// A null configuration withdraws the lease; a non-null view is borrowed until the next call.
+		void (*handler_config)(const DHCPClientConfig*) = nullptr;
+		// Start asynchronous ARP checking; call ConfirmAddress after probes complete or a conflict arrives.
+		bool (*handler_check)(const IPv4Address&) = nullptr;
+		~DHCPClientObject() { if (runtime_) runtime_->allocator->deallocate(runtime_); }
+		DHCPClientObject(const DHCPClientObject&) = delete;
+		DHCPClientObject& operator=(const DHCPClientObject&) = delete;
+
+		// Borrow a UDP transport bound to port 68; allocate aligned protocol scratch storage on the heap.
+		bool Initialize(TransportInterface& transport, trait::Malloc& allocator, const MacAddress& mac);
+		// Start acquisition with a nonzero transaction ID; now_ms is monotonic time in milliseconds (1 ms).
+		bool Start(uint32 xid, uint64 now_ms);
+		// Withdraw the lease and stop processing; the allocated runtime remains reusable.
+		void Stop();
+		// Queue a best-effort RELEASE; continue Poll during NETWORK_DHCP_RELEASE_WAIT_MS before withdrawal.
+		bool Release(uint64 now_ms);
+		// Feed a checksum-validated IPv4 view, including pre-address replies; UDP and BOOTP are checked here.
+		bool Input(const IPv4PacketView& packet);
+		// Call regularly even without packets; now_ms has the same monotonic 1 ms unit as Start.
+		void Poll(uint64 now_ms);
+		// Report the probe result, or a conflict on an active lease; false sends DECLINE before restarting.
+		void ConfirmAddress(bool available);
+		// Absolute monotonic milliseconds; false means no protocol timer is armed.
+		bool getNextDeadline(uint64& deadline_ms) const;
+		// Report effective lease timings in seconds, including server overrides; infinite leases return 0xffffffff.
+		void getLeaseTiming(uint64 now_ms, uint32& age, uint32& renewal, uint32& rebinding) const;
+		stduint getRetryCount() const { return runtime_ ? runtime_->attempts : 0; }
+		TransportError getError() const { return runtime_ ? runtime_->error : TransportError::NotReady; }
+
 		DHCPClientObject() {
 			Reset();
 		}
 
 		void Reset() {
+			if (runtime_) {
+				const bool active = runtime_->leased;
+				runtime_->running = false; runtime_->leased = false;
+				runtime_->attempts = 0;
+				if (active && handler_config) handler_config(nullptr);
+			}
 			xid_ = 0;
 			state_ = DHCPClientState::Init;
 			offer_ = {};
@@ -320,6 +432,7 @@ namespace Network {
 		}
 
 		void Begin(uint32 xid) {
+			Reset();
 			xid_ = xid;
 			state_ = DHCPClientState::Discovering;
 			offer_ = {};
@@ -348,7 +461,7 @@ namespace Network {
 		}
 
 		bool isBound() const {
-			return state_ == DHCPClientState::Bound;
+			return runtime_ ? runtime_->leased : state_ == DHCPClientState::Bound;
 		}
 
 		stduint BuildDiscover(uint8* buffer, stduint capacity, const MacAddress& mac) const {
@@ -391,6 +504,15 @@ namespace Network {
 			}
 		}
 
+	private:
+		Runtime* runtime_ = nullptr;
+		bool Send(DHCPMessageType type);
+		void Restart(uint64 delay_ms);
+		void Withdraw();
+		void BeginTransaction(DHCPClientState state);
+		bool ReadOptions(const DHCPMessageView& message, DHCPClientConfig& config);
+		bool ValidateLease(DHCPClientConfig& config);
+		void CommitLease();
 	protected:
 		uint32 xid_;
 		DHCPClientState state_;

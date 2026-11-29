@@ -113,6 +113,11 @@ struct MpuBlock_Map {
 #include "CortexM7/CortexM7-SCB.h"
 #endif
 
+// Data Memory Barrier: order explicit memory accesses across the barrier.
+#ifndef __DMB
+#define __DMB() _ASM volatile ("dmb 0xF":::"memory")
+#endif
+
 // Data Synchronization Barrier
 // Acts as a special kind of Data Memory Barrier.
 // It completes when all explicit memory accesses before this instruction complete.

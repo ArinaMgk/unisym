@@ -27,11 +27,72 @@
 
 #include "../../../Network.hpp"
 #include "../Link/Ethernet.hpp"
+#include "../../../../trait/MallocTrait.hpp"
+
+#ifndef NETWORK_ARP_BUFFER_ALIGNMENT_SHIFT
+#define NETWORK_ARP_BUFFER_ALIGNMENT_SHIFT 5U
+#endif
+#ifndef NETWORK_ARP_NEIGHBOR_CAPACITY
+#define NETWORK_ARP_NEIGHBOR_CAPACITY 8U
+#endif
+#ifndef NETWORK_ARP_REACHABLE_MS
+#define NETWORK_ARP_REACHABLE_MS 30000ULL
+#endif
+#ifndef NETWORK_ARP_STALE_MS
+#define NETWORK_ARP_STALE_MS 120000ULL
+#endif
+#ifndef NETWORK_ARP_PROBE_INTERVAL_MS
+#define NETWORK_ARP_PROBE_INTERVAL_MS 1000ULL
+#endif
+#ifndef NETWORK_ARP_PROBE_LIMIT
+#define NETWORK_ARP_PROBE_LIMIT 3U
+#endif
+#ifndef NETWORK_ARP_FAILED_HOLD_MS
+#define NETWORK_ARP_FAILED_HOLD_MS 5000ULL
+#endif
 
 namespace uni {
 namespace Network {
 
 	constexpr stduint ArpEthernetIPv4Length = 28;
+
+	enum class ArpNeighborState : uint8 { Empty, Incomplete, Reachable, Stale, Probe, Failed };
+	struct ArpNeighborEntry {
+		IPv4Address protocol;
+		MacAddress hardware;
+		uint64 updated_ms;
+		uint64 last_request_ms;
+		uint64 next_request_ms;
+		stduint request_count;
+		ArpNeighborState state;
+		bool valid;
+	};
+
+	// The owning network execution context serializes all operations.
+	class ArpNeighborCache {
+	public:
+		ArpNeighborCache() = default;
+		~ArpNeighborCache() { Reset(); }
+		ArpNeighborCache(const ArpNeighborCache&) = delete;
+		ArpNeighborCache& operator=(const ArpNeighborCache&) = delete;
+		bool Initialize(trait::Malloc& allocator, stduint capacity = NETWORK_ARP_NEIGHBOR_CAPACITY);
+		void Reset();
+		void Clear();
+		void Poll(uint64 now_ms);
+		bool Lookup(const IPv4Address& address, MacAddress& hardware, uint64 now_ms);
+		bool Learn(const IPv4Address& address, const MacAddress& hardware, uint64 now_ms);
+		ArpNeighborEntry* Resolve(const IPv4Address& address, uint64 now_ms);
+		void Invalidate(const IPv4Address& address);
+		stduint getCapacity() const { return capacity_; }
+		const ArpNeighborEntry* getEntry(stduint index) const;
+		ArpNeighborEntry* getEntry(stduint index);
+		bool getNextDeadline(uint64 now_ms, uint64& deadline_ms) const;
+	private:
+		trait::Malloc* allocator_ = nullptr;
+		ArpNeighborEntry* entries_ = nullptr;
+		stduint capacity_ = 0, replacement_ = 0;
+	};
+
 
 	enum class ArpHardwareType : uint16 {
 		Ethernet = 1,

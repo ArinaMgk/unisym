@@ -1360,6 +1360,46 @@
             </File>
           </Files>
         </Group>
+        <Group>
+          <GroupName>Network</GroupName>
+          <Files>
+            <File>
+              <FileName>ETH.cpp</FileName>
+              <FileType>8</FileType>
+              <FilePath>..\..\..\lib\cpp\Device\Network\ETH.cpp</FilePath>
+            </File>
+            <File>
+              <FileName>UDP.cpp</FileName>
+              <FileType>8</FileType>
+              <FilePath>..\..\..\lib\cpp\System\Network\Layer\Transport\UDP.cpp</FilePath>
+            </File>
+            <File>
+              <FileName>TCP.cpp</FileName>
+              <FileType>8</FileType>
+              <FilePath>..\..\..\lib\cpp\System\Network\Layer\Transport\TCP.cpp</FilePath>
+            </File>
+            <File>
+              <FileName>ARP.cpp</FileName>
+              <FileType>8</FileType>
+              <FilePath>..\..\..\lib\cpp\System\Network\Layer\Network\ARP.cpp</FilePath>
+            </File>
+            <File>
+              <FileName>IPv4.cpp</FileName>
+              <FileType>8</FileType>
+              <FilePath>..\..\..\lib\cpp\System\Network\Layer\Network\IPv4.cpp</FilePath>
+            </File>
+            <File>
+              <FileName>HTTP.cpp</FileName>
+              <FileType>8</FileType>
+              <FilePath>..\..\..\lib\cpp\System\Network\Layer\Application\HTTP.cpp</FilePath>
+            </File>
+            <File>
+              <FileName>DHCP.cpp</FileName>
+              <FileType>8</FileType>
+              <FilePath>..\..\..\lib\cpp\System\Network\Layer\Application\DHCP.cpp</FilePath>
+            </File>
+          </Files>
+        </Group>
       </Groups>
     </Target>
   </Targets>

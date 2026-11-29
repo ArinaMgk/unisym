@@ -6,7 +6,6 @@
 
 #include "../../../../inc/cpp/System/Audiosys/AudioCapture.hpp"
 #include "../../../../inc/c/ustring.h"
-#include "../../../../inc/c/system/memory.h"
 
 namespace uni {
 	void AudioDMACapture::FreeBuffers() {

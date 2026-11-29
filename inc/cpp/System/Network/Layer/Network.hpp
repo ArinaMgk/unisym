@@ -45,6 +45,11 @@ namespace Network {
 		}
 	};
 
+	enum class NetworkError : stdsint {
+		Failure = -1, InvalidArgument = -2, NotReady = -3, NoRoute = -4,
+		PacketTooLarge = -5, ResolutionTimeout = -6, LinkDown = -7, Cancelled = -8,
+	};
+
 	struct NetworkPacketContext {
 		NetworkAddress source;
 		NetworkAddress destination;
@@ -53,6 +58,7 @@ namespace Network {
 		stduint payload_length;
 		uint16 identification;
 		uint8 ttl;
+		stduint request_id;// Optional correlation ID; zero means untracked.
 	};
 
 	class NetworkInterface {
@@ -60,6 +66,7 @@ namespace Network {
 		virtual ~NetworkInterface() = default;
 		virtual NetworkAddress getAddress() const = 0;
 		virtual stduint getPayloadMtu() const = 0;
+		// Positive: the complete packet was accepted; zero: retry; negative: failure. An asynchronous implementation must copy the payload before returning success.
 		virtual stdsint SendPacket(const NetworkPacketContext& packet) = 0;
 	};
 

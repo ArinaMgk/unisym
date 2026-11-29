@@ -84,7 +84,7 @@ namespace Network {
 		virtual ~LinkDevice() = default;
 		virtual const char* getName() const = 0;
 		virtual LinkMedium getMedium() const = 0;
-		virtual LinkState getState() const = 0;
+		virtual LinkState getLinkState() const = 0;
 		virtual MacAddress getAddress() const = 0;
 		virtual stduint getMtu() const = 0;
 		virtual stdsint Send(const LinkFrameView& frame) = 0;

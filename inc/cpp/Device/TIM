@@ -298,7 +298,6 @@ namespace uni {
 				refaddr = _RCC_ADDR + 0xF0; // APB2ENR
 				width = TIM_ID - 15 + 16;
 			}
-			else _TODO;
 #else
 			stduint refaddr = _RCC_APB1ENR_ADDR;
 			if (TIM_ID == 1) {

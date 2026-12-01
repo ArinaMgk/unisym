@@ -89,6 +89,10 @@ namespace uni {
 		Request_t getRequest() const;
 		bool isAble() const;
 		void enClock(bool enable = true) const;
+		// Foreground calibration while command/data paths and IDMA are off; the caller supplies the kernel clock.
+		bool enDelayBlock(bool enable = true);
+		// Query the calibrated delay block without enabling the parent clock.
+		bool isDelayBlockEnabled() const;
 #endif
 		Reference operator[](SDReg idx) const;
 		// ---- RuptTrait ----

@@ -76,16 +76,53 @@ namespace uni {
 #elif defined(_MCU_STM32H7x)
 
 namespace uni {
+	namespace {
+		SysTickClockSource selected_systick_source = SysTickClockSource::HCLK;
+		class TickRegisterGuard {
+			stduint mask;
+		public:
+			TickRegisterGuard() { _ASM volatile("mrs %0, primask\n\tcpsid i" : "=r"(mask) : : "memory"); }
+			~TickRegisterGuard() { if (!mask) _ASM volatile("cpsie i" : : : "memory"); }
+		};
+		bool TickReload(SysTickClockSource source, uint32 hz, uint32& reload) {
+			if (!hz || (source != SysTickClockSource::HCLK && source != SysTickClockSource::HCLKDiv8)) return false;
+			const uint32 clock = SystemCoreClock / (source == SysTickClockSource::HCLK ? 1U : 8U);
+			const uint32 cycles = clock / hz;
+			if (!cycles || cycles - 1 > SysTick_LOAD_RELOAD_Msk) return false;
+			reload = cycles - 1; return true;
+		}
+	}
+	Handler_t SysTick::handler_tick = nullptr;
+	SysTickClockSource SysTick::getClockSource() {
+		return selected_systick_source;
+	}
+	bool SysTick::setClockSource(SysTickClockSource source) {
+		TickRegisterGuard guard;
+		uint32 reload;
+		if (!TickReload(source, SysTickHz, reload)) return false;
+		const uint32 control = ref().CTRL;
+		ref().CTRL = control & ~SysTick_CTRL_ENABLE_Msk;
+		ref().LOAD = reload; ref().VAL = 0;
+		selected_systick_source = source;
+		ref().CTRL = (control & ~SysTick_CTRL_CLKSOURCE_Msk) |
+			(source == SysTickClockSource::HCLK ? SysTick_CTRL_CLKSOURCE_Msk : 0U);
+		_ASM volatile("dsb 0xF\n\tisb 0xF" : : : "memory");
+		return true;
+	}
 	bool SysTick::enClock(uint32 _Hz) {
-		if (!_Hz || (SystemCoreClock / _Hz - 1 > SysTick_LOAD_RELOAD_Msk)) return false;
+		TickRegisterGuard guard;
+		uint32 reload;
+		if (!TickReload(selected_systick_source, _Hz, reload)) return false;
 		SysTickHz = _Hz;
 		uwTickStep = 1000 / _Hz;
 		uwTickPrio = 4;//! (1 << _NVIC_PRIO_BITS) - 1;
 		//aka HAL_SYSTICK_Config SysTick_Config
-		ref().LOAD = SystemCoreClock / _Hz - 1; /* set reload register */
+		ref().CTRL &= ~SysTick_CTRL_ENABLE_Msk;
+		ref().LOAD = reload; /* set reload register */
 		NVIC.setPriority(IRQ_SysTick, uwTickPrio);
 		ref().VAL = 0UL; /* Load the SysTick Counter Value */
-		ref().CTRL = SysTick_CTRL_CLKSOURCE_Msk | SysTick_CTRL_TICKINT_Msk | SysTick_CTRL_ENABLE_Msk | 4; // SYSTICK_CLKSOURCE_HCLK;
+		ref().CTRL = SysTick_CTRL_TICKINT_Msk | SysTick_CTRL_ENABLE_Msk |
+			(selected_systick_source == SysTickClockSource::HCLK ? SysTick_CTRL_CLKSOURCE_Msk : 0U);
 		return true;
 	}
 }
@@ -182,6 +219,10 @@ void SysTick_Handler(void) {
 	uwTick += uwTickStep;// AKA HAL_IncTick
 	#endif
 	asserv(delay_count)--;
+	#if defined(_MCU_STM32H7x)
+	const Handler_t callback = uni::SysTick::handler_tick;
+	if (callback) callback();
+	#endif
 }
 void SysDelay(stduint unit, bool halt_wait) {
 #if defined(_MPU_STM32MP13)

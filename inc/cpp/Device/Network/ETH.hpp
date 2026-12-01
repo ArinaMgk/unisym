@@ -200,6 +200,8 @@ namespace uni {
 		void setLinkState(Network::LinkState value);
 		Network::MacAddress getAddress() const override;
 		stduint getMtu() const override { return 1500; }
+		Request_t getRequest() const;
+		bool isAble() const;
 		// Foreground, serialized with low-level TX. Input memory can be reused on every return path.
 		stdsint Send(const Network::LinkFrameView& frame) override;
 		// Too-small buffers retain the pending frame and report the required length for retry.

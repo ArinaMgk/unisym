@@ -54,5 +54,12 @@
 
 extern "C" char _IDN_BOARD[16];
 
+namespace uni {
+	enum class CortexCore : byte { CM4, CM7 };
+	// Identify the executing H7 core, rather than returning a raw processor or chip identifier.
+	CortexCore getCurrentCore();
+}
+
+
 
 #endif

@@ -128,6 +128,10 @@ namespace uni {
 		void enAble(bool ena = true);
 		// RCC AHB3ENR.QSPIEN (bit 14)
 		void enClock(bool ena = true);
+		// Foreground calibration in Ready state; rejects DMA, active transfer and memory-mapped mode.
+		bool enDelayBlock(bool enable = true);
+		// Query the calibrated delay block without enabling the parent clock.
+		bool isDelayBlockEnabled() const;
 
 		// ---- indirect mode ----
 		// AKA HAL_QSPI_Command / Command_IT

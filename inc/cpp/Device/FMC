@@ -49,6 +49,7 @@ namespace uni {
 		// AKA HAL_SDRAM_Init
 		bool setMode(const SDRAMInit& init, const SDRAMTiming& timing);
 		// AKA HAL_SDRAM_DeInit
+		// Close every SDRAM bank owned by this object; preserve other owners and the shared FMC clock.
 		bool canMode();
 		// AKA HAL_SDRAM_Read_8b/16b/32b (+ Read_DMA via IOMethod::DMA, 32-bit only)
 		bool Read(pureptr_t addr, pureptr_t buf, stduint size, SDRAMWidth w, IOMethod method = IOMethod::Loop);
@@ -63,6 +64,7 @@ namespace uni {
 		// AKA HAL_SDRAM_SetAutoRefreshNumber
 		bool setAutoRefreshNumber(uint32 n);
 		// AKA HAL_SDRAM_GetModeStatus
+		// Return _FMC_SDRAM_MODE_* (0/1/2), preserving the existing normalized encoding.
 		uint32 getModeStatus();
 		// AKA HAL_SDRAM_GetState
 		SDRAMState getState() const { return State; }
@@ -70,11 +72,24 @@ namespace uni {
 		void IRQHandler();
 	};
 
-	// FMC umbrella (NOR/NAND/SRAM future; this round only SDRAM)
+	// Common FMC controller operations shared by SDRAM, SRAM/PSRAM, NOR and NAND.
 	class FMC_t {
 	public:
 		FMC_SDRAM_t SDRAM;
 		FMC_t() : SDRAM(FMC_Bank5_6_R_BASE) {}
+
+		// Complete controller configuration, independent of a NOR device's programming command set.
+		bool setNORSRAMMode(const FMCNORSRAMConfig_t& config, const FMCNORSRAMTiming_t& timing, const FMCNORSRAMTiming_t& write_timing);
+		// Disable/reset one bank while preserving FMCEN, BMAP, shared clock/FIFO and other banks.
+		bool canNORSRAMMode(SRAMBank bank);
+		// Change only the selected bank's WREN bit.
+		bool setNORSRAMWriteOperation(SRAMBank bank, bool enable);
+		// Shared BCR1 clock mode; divider is 2..16 cycles. Changing it requires all NORSRAM banks quiescent.
+		bool setNORSRAMClock(bool continuous, byte clock_divider = 2);
+		// Shared inverted WFDIS bit; changing it requires all NORSRAM banks quiescent.
+		bool setWriteFIFO(bool enable);
+		// Whole-controller gate. Disable only after all external-memory users, DMA and display activity stop.
+		bool enClock(bool enable = true);
 
 		// Reports the RCC clock gate state shared by all FMC banks.
 		bool isAble() const;

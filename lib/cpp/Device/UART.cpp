@@ -666,9 +666,70 @@ namespace uni {
 #include "../../../inc/cpp/Device/SysTick"
 #include "../../../inc/cpp/Device/DMA"
 
+extern "C" char _IDN_BOARD[16];
 namespace uni {
-	USART_t XART1(1), XART2(2), XART3(3), XART6(6);
-	UART_t  XART4(4), XART5(5), XART7(7), XART8(8);
+	USART_t XART1(1), XART2(2), XART3(3), XART6(6), XART10(10);
+	UART_t  XART4(4), XART5(5), XART7(7), XART8(8), XART9(9);
+
+	// RM0468/RM0455: UART9/USART10 are available on H72/73 and H7A/B, but not H74/75.
+	static bool xart_hasExtraInstances() {
+		if (_IDN_BOARD[0] != 'S' || _IDN_BOARD[5] != 'H' || _IDN_BOARD[6] != '7') return false;
+		const char a = _IDN_BOARD[7], b = _IDN_BOARD[8];
+		return (a == '2' && (b == '3' || b == '5')) ||
+			(a == '3' && (b == '0' || b == '3' || b == '5')) ||
+			(a == 'A' && b == '3') || (a == 'B' && (b == '0' || b == '3'));
+	}
+	static bool xart_valid(byte id) {
+		return Ranglin(id, 1, 8) || ((id == 9 || id == 10) && xart_hasExtraInstances());
+	}
+	struct XartOwner {
+		pureptr_t owner;
+		void (*handler)(pureptr_t);
+	};
+	static XartOwner xart_owners[11] = {};
+	class XartRegisterGuard {
+		stduint mask;
+	public:
+		XartRegisterGuard() { _ASM volatile("mrs %0, primask\n\tcpsid i" : "=r"(mask) : : "memory"); }
+		~XartRegisterGuard() { if (!mask) _ASM volatile("cpsie i" : : : "memory"); }
+	};
+	pureptr_t UART_t::getModeOwner() const {
+		return xart_valid(XART_ID) ? xart_owners[XART_ID].owner : nullptr;
+	}
+	bool UART_t::AcquireMode(pureptr_t owner, void (*handler)(pureptr_t)) {
+		if (!owner || !handler || !xart_valid(XART_ID)) return false;
+		XartRegisterGuard guard;
+		if (xart_owners[XART_ID].owner) return false;
+		UART_t* uart = (UART_t*)XART[XART_ID];
+		if (!uart || uart->lock_r || uart->lock_t || lock_r || lock_t) return false;
+		if (isAble()) {
+			if (self[XARTReg::CR1].bitof(0)) return false; // USART enable.
+			if (self[XARTReg::CR3] & (USART_CR3_DMAT | USART_CR3_DMAR)) return false;
+			if (_IMM(USART_CR1_RXNEIE(self)) || _IMM(USART_CR1_PEIE(self)) ||
+				(self[XARTReg::CR1] & (USART_CR1_TXEIE | USART_CR1_TCIE | USART_CR1_IDLEIE))) return false;
+			if (_IMM(USART_CR3_EIE(self)) || _IMM(USART_CR3_RXFTIE(self)) ||
+				(self[XARTReg::CR3] & USART_CR3_TXFTIE)) return false;
+			if (_IMM(USART_CR1_TE(self)) && !_IMM(USART_ISR_TC(self))) return false;
+		}
+		xart_owners[XART_ID].handler = handler;
+		xart_owners[XART_ID].owner = owner;
+		return true;
+	}
+	bool UART_t::ReleaseMode(pureptr_t owner) {
+		if (!owner || !xart_valid(XART_ID)) return false;
+		XartRegisterGuard guard;
+		if (xart_owners[XART_ID].owner != owner) return false;
+		xart_owners[XART_ID] = {};
+		return true;
+	}
+	bool UART_t::DispatchMode(byte id) {
+		if (!xart_valid(id)) return false;
+		pureptr_t owner = xart_owners[id].owner;
+		void (*handler)(pureptr_t) = xart_owners[id].handler;
+		if (!owner) return false;
+		if (handler) handler(owner);
+		return true;
+	}
 
 	// AKA HAL_UART_TIMEOUT_VALUE
 	static constexpr uint32 XART_TIMEOUT_VALUE = 0x1FFFFFFU;
@@ -697,11 +758,16 @@ namespace uni {
 	};
 
 	static Request_t xart_getRequest(byte xart_id) {
+		if (xart_id == 9 && xart_hasExtraInstances())
+			return _IDN_BOARD[7] == 'A' || _IDN_BOARD[7] == 'B' ? IRQ_UART9_AB : IRQ_UART9;
+		if (xart_id == 10 && xart_hasExtraInstances())
+			return _IDN_BOARD[7] == 'A' || _IDN_BOARD[7] == 'B' ? IRQ_USART10_AB : IRQ_USART10;
 		return Ranglin(xart_id, 1, XART.Count()) ? XART_Request_list[xart_id] : Request_None;
 	}
 
 	// Resolve the RCC register and enable bit shared by enClock() and isAble(), without register access.
 	static bool xart_getClockGate(byte xart_id, RCCReg::RCCReg& reg, byte& bit) {
+		if (!xart_valid(xart_id)) return false;
 		reg = RCCReg::APB1LENR;
 		switch (xart_id) {
 		case 1: reg = RCCReg::APB2ENR; bit = 4; break;
@@ -712,6 +778,8 @@ namespace uni {
 		case 6: reg = RCCReg::APB2ENR; bit = RCC_APB2ENR_USART6EN_Pos; break;
 		case 7: bit = RCC_APB1LENR_UART7EN_Pos; break;
 		case 8: bit = RCC_APB1LENR_UART8EN_Pos; break;
+		case 9: reg = RCCReg::APB2ENR; bit = 6; break; // UART9EN, RM0468/RM0455.
+		case 10: reg = RCCReg::APB2ENR; bit = 7; break; // USART10EN, RM0468/RM0455.
 		default: return false;
 		}
 		return true;
@@ -735,6 +803,10 @@ namespace uni {
 
 	static UART_CLKSRC xart_getClockSource(byte xart_id) {
 		switch (xart_id) {
+		case 9: case 10:
+			if (!xart_hasExtraInstances()) return UART_CLKSRC::UNDEFINED;
+			// USART16910SEL occupies the same field as USART16SEL on other H7 models.
+			return UART_CLKSRC _IMM(RCC_D2CCIP2R_USART16SEL);
 		case 1: case 6:
 			return UART_CLKSRC _IMM(RCC_D2CCIP2R_USART16SEL);
 		case 2: case 3: case 4: case 5: case 7: case 8:
@@ -807,6 +879,8 @@ namespace uni {
 	};
 
 	stduint UART_t::getAddress() const {
+		if (XART_ID == 9) return xart_hasExtraInstances() ? D2_APB2PERIPH_BASE + 0x1800 : nil;
+		if (XART_ID == 10) return xart_hasExtraInstances() ? D2_APB2PERIPH_BASE + 0x1C00 : nil;
 		return Ranglin(XART_ID, 1, XART.Count()) ? xart_addr[XART_ID - 1] : nil;
 	}
 
@@ -831,7 +905,7 @@ namespace uni {
 		return true;
 	}
 	static bool setMode_initSyncGPIO(byte xart_id) {
-		if (!XART.isSync(xart_id)) return false;
+		if (!Ranglin(xart_id, 1, 8) || !XART.isSync(xart_id)) return false;
 		xart_id--;
 		static GPIN* CKPins[8] _TODO{
 			&GPIOA[8], &GPIOD[7], &GPIOB[12], nullptr,
@@ -849,19 +923,23 @@ namespace uni {
 	// ----
 
 	void UART_t::setInterrupt(Handler_t _func) const {
+		if (!getAddress() || getModeOwner()) return;
 		FUNC_XART[XART_ID] = _func;
 	}
 	Request_t UART_t::getRequest() const {
 		return xart_getRequest(XART_ID);
 	}
 	void UART_t::setInterruptPriority(byte preempt, byte sub_priority) const {
+		if (!getAddress() || getModeOwner()) return;
 		NVIC.setPriority(xart_getRequest(XART_ID), preempt, sub_priority);
 	}
 	void UART_t::enInterrupt(bool enable) const {
+		if (!getAddress() || getModeOwner()) return;
 		NVIC.setAble(xart_getRequest(XART_ID), enable);
 	}
 	// Disable the UART Parity Error Interrupt, RXNE/RXFT interrupt and UART Error Interrupt.
 	void UART_t::abortReceive() {
+		if (!getAddress() || getModeOwner()) return;
 		USART_CR1_RXNEIE(self) = 0;
 		USART_CR1_PEIE(self) = 0;
 		USART_CR3_EIE(self) = 0;
@@ -870,6 +948,7 @@ namespace uni {
 	}
 
 	void UART_t::innHandlerByInterrupt() {
+		if (!getAddress() || getModeOwner()) return;
 		const bool parity_enable = xart_parityEnable(parity);
 		const stduint rx_unit = xart_rxUnit(wordlen, parity_enable);
 		bool rx_done = false;
@@ -969,6 +1048,8 @@ namespace uni {
 			{ 41, 43, 45, 63, 65, 71, 79, 81 }, // RX
 			{ 42, 44, 46, 64, 66, 72, 80, 82 }  // TX
 		};
+		if (xart_id == 9 && xart_hasExtraInstances()) return is_tx ? 117 : 116; // DMAMUX1 UART9 TX/RX.
+		if (xart_id == 10 && xart_hasExtraInstances()) return is_tx ? 119 : 118; // DMAMUX1 USART10 TX/RX.
 		if (!Ranglin(xart_id, 1, 8)) return 0;
 		return req_tbl[is_tx ? 1 : 0][xart_id - 1];
 	}
@@ -1060,14 +1141,17 @@ namespace uni {
 	}
 
 	int UART_t::inn() {
+		if (!getAddress() || getModeOwner()) return -1;
 		const bool parity_enable = xart_parityEnable(parity);
 		return xart_inn(getAddress(), xart_mask(wordlen, parity_enable), xart_rxUnit(wordlen, parity_enable) == 2);
 	}
 	int UART_t::out(const char* str, stduint len) {
+		if (!getAddress() || getModeOwner()) return 0;
 		const bool parity_enable = xart_parityEnable(parity);
 		return xart_out(getAddress(), str, len, xart_mask(wordlen, parity_enable), xart_rxUnit(wordlen, parity_enable) == 2);
 	}
 	int UART_t::out(const char* str, stduint len, IOMethod method) {
+		if (!getAddress() || getModeOwner()) return 0;
 		switch (method) {
 		case IOMethod::Loop:
 			return out(str, len);
@@ -1102,6 +1186,7 @@ namespace uni {
 		return 0;
 	}
 	stduint UART_t::Receive(char* rx_data, stduint size, IOMethod method) {
+		if (!getAddress() || getModeOwner()) return 0;
 		if (!rx_data || !size) return 0;
 		switch (method) {
 		case IOMethod::Loop: {
@@ -1163,8 +1248,10 @@ namespace uni {
 		return 0;
 	}
 	bool UART_t::operator<< (stduint dat) {
+		if (!getAddress() || getModeOwner()) return false;
 		auto len = xart_rxUnit(wordlen, xart_parityEnable(parity));
-		return out((const char*)&dat, len) == len;
+		const int written = out((const char*)&dat, len);
+		return written >= 0 && stduint(written) == len;
 	}
 	UART_t& UART_t::setDataBits(stduint bits) {
 		wordlen = xart_wordLengthFromDataBits(bits);
@@ -1195,12 +1282,15 @@ namespace uni {
 		return self;
 	}
 	void UART_t::abortTransmit() {
+		if (!getAddress() || getModeOwner()) return;
 		xart_abortTransmit(getAddress(), lock_t);
 	}
 	void UART_t::outHandlerByInterrupt() {
+		if (!getAddress() || getModeOwner()) return;
 		xart_outHandlerByInterrupt(getAddress(), tx_buffer, tx_pointer, lock_t, wordlen, xart_parityEnable(parity));
 	}
 	void UART_t::outDoneHandlerByInterrupt() {
+		if (!getAddress() || getModeOwner()) return;
 		xart_outDoneHandlerByInterrupt(getAddress(), lock_t);
 	}
 
@@ -1221,6 +1311,7 @@ namespace uni {
 	// - LPUART is intentionally not handled here.
 	// - AdvancedInit / UART_AdvFeatureConfig is still TODO.
 	bool UART_t::setMode(stduint band_rate) {
+		if (!getAddress() || getModeOwner()) return false;
 		bool mode_tx = true;
 		bool mode_rx = true;
 		stduint presval = 0;
@@ -1263,7 +1354,7 @@ namespace uni {
 					else
 						self[XARTReg::BRR] = (uint16)UART_DIV_SAMPLING16(RCC.getFrequencyPCLK1(), band_rate, presval);
 				}
-				else if (XART_ID == 1 || XART_ID == 6) {
+				else if (XART_ID == 1 || XART_ID == 6 || XART_ID == 9 || XART_ID == 10) {
 					if (oversampling8)
 						usartdiv = UART_DIV_SAMPLING8(RCC.getFrequencyPCLK2(), band_rate, presval);
 					else
@@ -1338,6 +1429,7 @@ namespace uni {
 	// - clears LINEN and the smartcard/half-duplex/IrDA async-incompatible CR3 bits.
 	// - BRR computation still follows UART_SetConfig clock-source handling.
 	bool USART_t::setModeSync(stduint band_rate, bool clock_polarity, bool clock_phase, bool lastbit_ena, bool slave_ena) {
+		if (!getAddress() || getModeOwner()) return false;
 		if (!enClock()) return false;
 		if (auto_setmode_apio && (!setMode_initGPIO(XART_ID) || !setMode_initSyncGPIO(XART_ID))) {
 			enClock(false);
@@ -1384,7 +1476,7 @@ namespace uni {
 		case UART_CLKSRC::DxPCLKx:
 			if (Ranglin(XART_ID, 2, 4) || Ranglin(XART_ID, 7, 2))
 				usartdiv = UART_DIV_SAMPLING8(RCC.getFrequencyPCLK1(), band_rate, presval);
-			else if (XART_ID == 1 || XART_ID == 6)
+			else if (XART_ID == 1 || XART_ID == 6 || XART_ID == 9 || XART_ID == 10)
 				usartdiv = UART_DIV_SAMPLING8(RCC.getFrequencyPCLK2(), band_rate, presval);
 			else
 				return false;
@@ -1432,6 +1524,7 @@ namespace uni {
 	}
 	//
 	bool UART_t::enAble(bool ena) {
+		if (!getAddress() || getModeOwner()) return false;
 		self[XARTReg::CR1].setof(0, ena);// USART_CR1_UE, USART Enable
 		return self[XARTReg::CR1].bitof(0);
 	}
@@ -1442,20 +1535,26 @@ namespace uni {
 		return xart_getClockGate(XART_ID, reg, bit) && RCC[reg].bitof(bit);
 	}
 	bool UART_t::enClock(bool ena) {
+		if (!getAddress() || (!ena && getModeOwner())) return false;
 		return xart_enClock_UART(XART_ID, ena);
 	}
 	//
 	bool USART_t::enClock(bool ena) {
+		if (!getAddress() || (!ena && getModeOwner())) return false;
 		return xart_enClock_USART(XART_ID, ena);
 	}
 	//
 
-	UART_CLKSRC USART_t::getClockSource() {
+	UART_CLKSRC UART_t::getClockSource() const {
 		return xart_getClockSource(XART_ID);
+	}
+	UART_CLKSRC USART_t::getClockSource() {
+		return UART_t::getClockSource();
 	}
 
 	// AKA HAL_UART_DeInit / HAL_USART_DeInit
 	bool UART_t::canMode() {
+		if (!getAddress() || getModeOwner()) return false;
 		enAble(false);
 		self[XARTReg::CR1] = 0x0U;
 		self[XARTReg::CR2] = 0x0U;
@@ -1483,6 +1582,7 @@ namespace uni {
 	}
 
 	bool USART_t::canMode() {
+		if (!getAddress() || getModeOwner()) return false;
 		if (!UART_t::canMode()) return false;
 		status = ERR_UART_NONE;
 		return true;
@@ -1490,6 +1590,7 @@ namespace uni {
 	// DMA flow control
 	// AKA HAL_UART_DMAPause: stop UART-side DMA requests without aborting the DMA stream
 	void UART_t::PauseDMA() {
+		if (!getAddress() || getModeOwner()) return;
 		self[XARTReg::CR3] &= ~USART_CR3_DMAT;  // pause TX DMA request
 		USART_CR1_PEIE(self) = false;
 		USART_CR3_EIE(self) = false;
@@ -1497,6 +1598,7 @@ namespace uni {
 	}
 	// AKA HAL_UART_DMAResume: re-enable UART-side DMA requests
 	void UART_t::ResumeDMA() {
+		if (!getAddress() || getModeOwner()) return;
 		self[XARTReg::CR3] |= USART_CR3_DMAT;   // resume TX DMA request
 		self[XARTReg::ICR] = USART_ICR_ORECF;   // clear ORE before resuming RX
 		USART_CR1_PEIE(self) = xart_parityEnable(parity);
@@ -1505,6 +1607,7 @@ namespace uni {
 	}
 	// AKA HAL_UART_DMAStop: abort DMA streams and release UART-side locks
 	void UART_t::StopDMA() {
+		if (!getAddress() || getModeOwner()) return;
 		self[XARTReg::CR3] &= ~USART_CR3_DMAT;
 		if (hdmatx) hdmatx->Abort();
 		abortTransmit();
@@ -1519,6 +1622,7 @@ namespace uni {
 
 	// AKA HAL_UART_Abort (blocking): disable all UART interrupts, clear DMA requests, abort DMA channels, release locks
 	bool UART_t::Abort() {
+		if (!getAddress() || getModeOwner()) return false;
 		// Disable RXNE, PE, TXE, TC, RXFT, TXFT and ERR interrupts
 		USART_CR1_RXNEIE(self) = false;
 		USART_CR1_PEIE(self) = false;
@@ -1560,6 +1664,7 @@ namespace uni {
 
 	// AKA HAL_UART_Abort_IT (non-blocking): disable all UART interrupts, release locks, abort DMA via AbortRupt
 	bool UART_t::AbortRupt() {
+		if (!getAddress() || getModeOwner()) return false;
 		// Disable PE, TC, RXNE, RXFT, TXFT and ERR interrupts
 		USART_CR1_PEIE(self) = false;
 		USART_CR1_RXNEIE(self) = false;
@@ -1602,6 +1707,7 @@ namespace uni {
 
 	// AKA HAL_HalfDuplex_Init: configure HDSEL mode
 	bool UART_t::setModeHalfDuplex() {
+		if (!getAddress() || getModeOwner()) return false;
 		if (!enClock()) return false;
 		// Asynchronous half-duplex: clear LINEN, CLKEN, SCEN, IREN; set HDSEL
 		self[XARTReg::CR2] &= ~(USART_CR2_LINEN | USART_CR2_CLKEN);
@@ -1613,6 +1719,7 @@ namespace uni {
 
 	// AKA HAL_HalfDuplex_EnableTransmitter: clear TE+RE, set TE (switch to TX direction in half-duplex)
 	void UART_t::enableTransmitter() {
+		if (!getAddress() || getModeOwner()) return;
 		USART_CR1_TE(self) = false;
 		USART_CR1_RE(self) = false;
 		USART_CR1_TE(self) = true;
@@ -1620,6 +1727,7 @@ namespace uni {
 
 	// AKA HAL_HalfDuplex_EnableReceiver: clear TE+RE, set RE (switch to RX direction in half-duplex)
 	void UART_t::enableReceiver() {
+		if (!getAddress() || getModeOwner()) return;
 		USART_CR1_TE(self) = false;
 		USART_CR1_RE(self) = false;
 		USART_CR1_RE(self) = true;
@@ -1627,6 +1735,7 @@ namespace uni {
 
 	// AKA HAL_USART_Transmit
 	stduint USART_t::Transmit(const char* tx_data, stduint size, IOMethod method) {
+		if (!getAddress() || getModeOwner()) return 0;
 		switch (method) {
 		case IOMethod::Loop: break; // fall through to polling
 		case IOMethod::Rupt: return UART_t::out(tx_data, size, method);
@@ -1642,6 +1751,7 @@ namespace uni {
 
 	// AKA HAL_USART_Receive
 	stduint USART_t::Receive(char* rx_data, stduint size, IOMethod method) {
+		if (!getAddress() || getModeOwner()) return 0;
 		if (!rx_data || !size) return 0;
 		const bool is_sync = self[XARTReg::CR2] & USART_CR2_CLKEN;
 		switch (method) {
@@ -1675,6 +1785,7 @@ namespace uni {
 
 	// AKA HAL_USART_TransmitReceive
 	stduint USART_t::Transceive(const char* tx_data, char* rx_data, stduint size, IOMethod method) {
+		if (!getAddress() || getModeOwner()) return 0;
 		if (!tx_data || !rx_data || !size) return 0;
 		switch (method) {
 		case IOMethod::Loop: break; // fall through to polling
@@ -1803,6 +1914,7 @@ namespace uni {
 	// AKA HAL_LIN_Init / HAL_MultiProcessor_Init
 	// Extended-mode init: calls base setMode(band_rate) then applies LIN or MultiProcessor register configuration
 	bool UART_t::setMode(stduint band_rate, XartModeEx mode) {
+		if (!getAddress() || getModeOwner()) return false;
 		// LIN mode only supports 8-bit word length and 16x oversampling
 		if (mode == XartModeEx::LIN) {
 			if (oversampling8 || wordlen != WordLength_E::Bits8) return false;
@@ -1855,6 +1967,7 @@ namespace uni {
 
 	// AKA HAL_LIN_SendBreak: trigger LIN break character via USART_RQR.SBKRQ
 	bool UART_t::LIN_SendBreak() {
+		if (!getAddress() || getModeOwner()) return false;
 		// Write to RQR register to request break transmission
 		self[XARTReg::USARTReg16::RQR] = USART_RQR_SBKRQ;
 		return true;
@@ -1862,6 +1975,7 @@ namespace uni {
 
 	// AKA HAL_MultiProcessor_EnableMuteMode / DisableMuteMode: set/clear CR1.MME
 	void UART_t::MultiProcessor_EnableMuteMode(bool ena) {
+		if (!getAddress() || getModeOwner()) return;
 		if (ena)
 			self[XARTReg::CR1] |= USART_CR1_MME;
 		else
@@ -1871,12 +1985,14 @@ namespace uni {
 	// AKA HAL_MultiProcessor_EnterMuteMode: request entering mute mode via RQR.MMRQ
 	// Once MME is set, a mute-mode request is sent to the receiver to enter mute mode.
 	void UART_t::MultiProcessor_EnterMuteMode() {
+		if (!getAddress() || getModeOwner()) return;
 		// Write to RQR register to request mute mode entry
 		self[XARTReg::USARTReg16::RQR] = USART_RQR_MMRQ;
 	}
 
 	// AKA HAL_UART_AbortTransmit_IT: abort TX direction only (non-blocking)
 	bool UART_t::AbortTransmitRupt() {
+		if (!getAddress() || getModeOwner()) return false;
 		// Disable TX-related interrupts
 		self[XARTReg::CR1] &= ~(USART_CR1_TCIE | USART_CR1_TXEIE);
 		self[XARTReg::CR3] &= ~USART_CR3_TXFTIE;
@@ -1894,6 +2010,7 @@ namespace uni {
 
 	// AKA HAL_UART_AbortReceive_IT: abort RX direction only (non-blocking)
 	bool UART_t::AbortReceiveRupt() {
+		if (!getAddress() || getModeOwner()) return false;
 		// Disable RX-related interrupts
 		USART_CR1_PEIE(self) = false;
 		USART_CR1_RXNEIE(self) = false;
@@ -1915,6 +2032,7 @@ namespace uni {
 
 	// AKA HAL_MultiProcessorEx_AddressLength_Set: set 7-bit address detection via CR2.ADDM7
 	void UART_t::setAddressLength(stduint AddressLength) {
+		if (!getAddress() || getModeOwner()) return;
 		enAble(false);
 		if (AddressLength >= 7)
 			self[XARTReg::CR2] |= USART_CR2_ADDM7;
@@ -1925,6 +2043,7 @@ namespace uni {
 
 	// AKA HAL_UARTEx_StopModeWakeUpSourceConfig: configure wake-up event source for Stop mode
 	void UART_t::StopModeWakeUpSourceConfig(uint32_t WakeUpEvent, uint16_t Address, uint32_t AddressLength) {
+		if (!getAddress() || getModeOwner()) return;
 		// Wake-up events requiring CR3.WUS configuration:
 		// 0x00 = ON_ADDRESS, 0x01 = ON_STARTBIT, 0x02 = ON_READDATA_NONEMPTY
 		if (WakeUpEvent <= 2U) {
@@ -1959,6 +2078,7 @@ namespace uni {
 
 	// AKA HAL_UARTEx_EnableStopMode / DisableStopMode: set/clear CR1.UESM
 	void UART_t::EnableStopMode(bool ena) {
+		if (!getAddress() || getModeOwner()) return;
 		if (ena)
 			self[XARTReg::CR1] |= USART_CR1_UESM;
 		else

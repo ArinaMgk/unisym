@@ -69,6 +69,10 @@ namespace uni {
 		// device density (no HAL counterpart; user supplies from datasheet/CFI)
 		stduint total_bytes = 0;             // total device capacity in bytes
 		stduint erase_block_size = 0;        // erase-block unit in bytes (StorageTrait Block_Size)
+		bool burst_read = false, write_burst = false;
+		bool wait_signal = false, wait_signal_high = false, wait_before = true;
+		bool asynchronous_wait = false;
+		uint16 page_size = 0;
 	};
 
 	// ---- AKA FMC_NORSRAM_TimingTypeDef (trimmed to async NOR flash fields) ----
@@ -78,6 +82,7 @@ namespace uni {
 		byte data_setup = 1;         // DATAST
 		byte bus_turn_around = 0;    // BUSTURN
 		SRAMAccess access_mode = SRAMAccess::ModeA; // ACCMOD
+		byte clock_divider = 0, data_latency = 2; // Cycles; zero divider is asynchronous/inherited.
 	};
 
 	// ---- AKA HAL_NOR_HandleTypeDef + StorageTrait (block device over the NOR memory window) ----

@@ -132,6 +132,9 @@ namespace uni {
 
 #elif defined(_MCU_STM32H7x)
 
+#define _NVIC_ICTR_ADDRESS 0xE000E004U
+#define _NVIC_MAX_EXTERNAL_IRQS 240U
+
 #define NVIC_STIR_INTID_Pos  0U                                         /*!< STIR: INTLINESNUM Position */
 #define NVIC_STIR_INTID_Msk (0x1FFUL /*<< NVIC_STIR_INTID_Pos*/)        /*!< STIR: INTLINESNUM Mask */
 
@@ -154,6 +157,19 @@ namespace uni {
 		void setPriority(Request_t req, uint32 prepriority, uint32 subpriority);
 
 		void setAble(Request_t req, bool ena = true);
+
+		// Request a system reset with the current priority grouping preserved; never returns.
+		void Reset();
+		// Decode a configurable IRQ/exception priority; group is hardware PRIGROUP (0..7), not a preemption-bit count.
+		bool getPriority(Request_t req, uint32 group, uint32& prepriority, uint32& subpriority) const;
+		// Decode using the current PRIGROUP; invalid requests leave output arguments unchanged.
+		bool getPriority(Request_t req, uint32& prepriority, uint32& subpriority) const;
+		// External IRQs only; direct ISPR/ICPR writes. Invalid requests return false without modifying registers.
+		bool setPending(Request_t req, bool pending = true);
+		// External IRQs only; invalid requests return false.
+		bool getPending(Request_t req) const;
+		// External IRQs only; invalid requests return false.
+		bool getActive(Request_t req) const;
 
 
 	};

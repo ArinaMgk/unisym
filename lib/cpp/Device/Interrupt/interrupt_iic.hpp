@@ -4,6 +4,7 @@
 using namespace uni;
 
 #if defined(_MCU_STM32H7x) || defined(_MPU_STM32MP13)
+namespace uni { bool DispatchIICSMBus(byte id, bool error); }
 void _HandlerIRQ_IIC_EV(byte iic_id);
 void _HandlerIRQ_IIC_ER(byte iic_id);
 #endif
@@ -21,6 +22,8 @@ _ESYM_C{
 	void I2C3_ER_IRQHandler(void) { _HandlerIRQ_IIC_ER(3); }
 	void I2C4_EV_IRQHandler(void) { _HandlerIRQ_IIC_EV(4); }
 	void I2C4_ER_IRQHandler(void) { _HandlerIRQ_IIC_ER(4); }
+	void I2C5_EV_IRQHandler(void) { _HandlerIRQ_IIC_EV(5); }
+	void I2C5_ER_IRQHandler(void) { _HandlerIRQ_IIC_ER(5); }
 	#elif defined(_MPU_STM32MP13)
 	void I2C1_EV_IRQHandler(void) { _HandlerIRQ_IIC_EV(1); }
 	void I2C1_ER_IRQHandler(void) { _HandlerIRQ_IIC_ER(1); }
@@ -50,6 +53,10 @@ static IIC_HARD& _IICById(byte iic_id) {
 	}
 }
 void _HandlerIRQ_IIC_EV(byte iic_id) _Comment("AKA HAL_I2C_EV_IRQHandler") {
+	#if defined(_MCU_STM32H7x)
+	if (uni::DispatchIICSMBus(iic_id, false)) return;
+	if (iic_id == 5) return;
+	#endif
 	#if defined(_HIS_INT)
 	asserv(FUNC_IIC[iic_id])();
 	#else
@@ -57,6 +64,10 @@ void _HandlerIRQ_IIC_EV(byte iic_id) _Comment("AKA HAL_I2C_EV_IRQHandler") {
 	#endif
 }
 void _HandlerIRQ_IIC_ER(byte iic_id) _Comment("AKA HAL_I2C_ER_IRQHandler") {
+	#if defined(_MCU_STM32H7x)
+	if (uni::DispatchIICSMBus(iic_id, true)) return;
+	if (iic_id == 5) return;
+	#endif
 	#if defined(_HIS_INT)
 	asserv(FUNC_IIC[iic_id])();
 	#else

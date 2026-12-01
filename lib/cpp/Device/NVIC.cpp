@@ -107,6 +107,59 @@ namespace uni {
 
 	NVIC_t NVIC;
 
+	namespace {
+		// ARMv7-M ICTR counts external interrupt register banks; architectural maximum is 240 IRQs.
+		bool ExternalIRQ(Request_t request) {
+			const stdsint irq = stdsint(request);
+			if (irq < 0 || irq >= _NVIC_MAX_EXTERNAL_IRQS) return false;
+			return uint32(irq) < ((Reference(_NVIC_ICTR_ADDRESS).masof(0, 4) + 1U) << 5);
+		}
+		Reference InterruptWord(NVICReg::NVICReg reg, Request_t request) {
+			return Reference(_NVIC_BASE + (uint32(reg) << 2) + ((uint32(request) >> 5) << 2));
+		}
+		bool ConfigurableException(Request_t request) {
+			switch (request) {
+			case IRQ_MemoryManagement: case IRQ_BusFault: case IRQ_UsageFault:
+			case IRQ_SVCall: case IRQ_DebugMonitor: case IRQ_PendSV: case IRQ_SysTick: return true;
+			default: return false;
+			}
+		}
+	}
+
+	void NVIC_t::Reset() {
+		__DSB();
+		SCB->AIRCR = (0x5FAUL << SCB_AIRCR_VECTKEY_Pos) | (SCB->AIRCR & SCB_AIRCR_PRIGROUP_Msk) | SCB_AIRCR_SYSRESETREQ_Msk;
+		__DSB();
+		for (;;) _ASM volatile("nop");
+	}
+	bool NVIC_t::getPriority(Request_t req, uint32 group, uint32& prepriority, uint32& subpriority) const {
+		if (group > 7 || (!ExternalIRQ(req) && !ConfigurableException(req))) return false;
+		uint32 priority;
+		if (stdsint(req) >= 0) priority = Reference_T<byte>(_NVIC_BASE + (uint32(NVICReg::IP0) << 2) + uint32(req));
+		else priority = SCB->SHPR[stdsint(req) + 12];
+		priority >>= 8U - _NVIC_PRIO_BITS;
+		const uint32 pre_bits = (7U - group) > _NVIC_PRIO_BITS ? _NVIC_PRIO_BITS : 7U - group;
+		const uint32 sub_bits = _NVIC_PRIO_BITS - pre_bits;
+		prepriority = priority >> sub_bits;
+		subpriority = priority & ((1UL << sub_bits) - 1U);
+		return true;
+	}
+	bool NVIC_t::getPriority(Request_t req, uint32& prepriority, uint32& subpriority) const {
+		return getPriority(req, (SCB->AIRCR & SCB_AIRCR_PRIGROUP_Msk) >> SCB_AIRCR_PRIGROUP_Pos, prepriority, subpriority);
+	}
+	bool NVIC_t::setPending(Request_t req, bool pending) {
+		if (!ExternalIRQ(req)) return false;
+		InterruptWord(pending ? NVICReg::ISPR : NVICReg::ICPR, req) = 1UL << (uint32(req) & 31U);
+		return true;
+	}
+	bool NVIC_t::getPending(Request_t req) const {
+		return ExternalIRQ(req) && InterruptWord(NVICReg::ISPR, req).bitof(uint32(req) & 31U);
+	}
+	bool NVIC_t::getActive(Request_t req) const {
+		return ExternalIRQ(req) && InterruptWord(NVICReg::IABR, req).bitof(uint32(req) & 31U);
+	}
+
+
 	Reference NVIC_t::operator[](NVICReg::NVICReg idx) {
 		return _NVIC_BASE + _IMMx4(idx);
 	}

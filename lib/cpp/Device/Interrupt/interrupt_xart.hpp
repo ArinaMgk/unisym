@@ -19,6 +19,10 @@ _ESYM_C{
 	void UART5_IRQHandler(void) { _HandlerIRQ_XART(5); }
 	#if defined(_MCU_STM32F4x) || defined(_MCU_STM32H7x) || defined(_MPU_STM32MP13)
 	void USART6_IRQHandler(void) { _HandlerIRQ_XART(6); }
+	#if defined(_MCU_STM32H7x)
+	void UART9_IRQHandler(void) { _HandlerIRQ_XART(9); }
+	void USART10_IRQHandler(void) { _HandlerIRQ_XART(10); }
+	#endif
 	#endif
 	#if defined(_MCU_STM32H7x) || defined(_MPU_STM32MP13)
 	void UART7_IRQHandler(void) { _HandlerIRQ_XART(7); }
@@ -183,6 +187,8 @@ static void _HandlerIRQ_XART_H7(byte art_id, XART_T& xart) {
 	asserv(FUNC_XART[art_id])();
 }
 void _HandlerIRQ_XART(byte art_id) _Comment("AKA HAL_UART_IRQHandler") {
+	if (!XART[art_id]) return;
+	if (UART_t::DispatchMode(art_id)) return;
 	if (XART.isSync(art_id)) {
 		_HandlerIRQ_XART_H7(art_id, *(USART_t*)XART[art_id]);
 	}

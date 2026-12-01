@@ -1,0 +1,37 @@
+// ASCII CPP-ISO11 TAB4 LF
+// Docutitle: [Device] Memory Protection
+// Codifiers: @ArinaMgk
+// Attribute: Arn-Covenant Any-Architect Env-Freestanding Non-Dependence
+// Copyright: UNISYM, under Apache License 2.0
+
+#ifndef _INC_PREDEF_MEMPROT
+#define _INC_PREDEF_MEMPROT
+#if defined(_MCU_STM32H7x)
+// ARMv7-M PMSAv7: MPU and SCB register fields shared by Cortex-M4/M7.
+#define _MEMPROT_BASE 0xE000ED90U
+#define _MEMPROT_TYPE 0x00U
+#define _MEMPROT_CTRL 0x04U
+#define _MEMPROT_RNR 0x08U
+#define _MEMPROT_RBAR 0x0CU
+#define _MEMPROT_RASR 0x10U
+#define _MEMPROT_TYPE_DREGION_POS 8U
+#define _MEMPROT_TYPE_DREGION_WIDTH 8U
+#define _MEMPROT_CTRL_ENABLE_POS 0U
+#define _MEMPROT_CTRL_HFNMIENA_POS 1U
+#define _MEMPROT_CTRL_PRIVDEFENA_POS 2U
+#define _MEMPROT_RASR_ENABLE_POS 0U
+#define _MEMPROT_RASR_SIZE_POS 1U
+#define _MEMPROT_RASR_SRD_POS 8U
+#define _MEMPROT_RASR_B_POS 16U
+#define _MEMPROT_RASR_C_POS 17U
+#define _MEMPROT_RASR_S_POS 18U
+#define _MEMPROT_RASR_TEX_POS 19U
+#define _MEMPROT_RASR_AP_POS 24U
+#define _MEMPROT_RASR_XN_POS 28U
+#define _MEMPROT_SCB_SHCSR_ADDRESS 0xE000ED24U
+#define _MEMPROT_MEMFAULTENA_POS 16U
+#define _MEMPROT_MIN_REGION_BYTES 32ULL
+#define _MEMPROT_SUBREGION_MIN_BYTES 256ULL
+#define _MEMPROT_ADDRESS_SPACE_BYTES 0x100000000ULL
+#endif
+#endif

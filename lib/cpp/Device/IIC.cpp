@@ -123,7 +123,7 @@ namespace uni {
 	// ---- ---- ---- ---- HARD ---- ---- ---- ---- //
 
 	#if defined(_MCU_STM32H7x)
-	IIC_HARD IIC1(1), IIC2(2), IIC3(3), IIC4(4);
+	IIC_HARD IIC1(1), IIC2(2), IIC3(3), IIC4(4), IIC5(5);
 	#elif defined(_MPU_STM32MP13)
 	IIC_HARD IIC1(1), IIC2(2), IIC3(3), IIC4(4), IIC5(5);
 	#endif
@@ -132,11 +132,12 @@ namespace uni {
 
 	#if defined(_MCU_STM32H7x) || defined(_MPU_STM32MP13)
 	#if defined(_MCU_STM32H7x)
-	static const stduint iicn_addr[4] = {
+	static const stduint iicn_addr[5] = {
 		D2_APB1PERIPH_BASE + 0x5400,
 		D2_APB1PERIPH_BASE + 0x5800,
 		D2_APB1PERIPH_BASE + 0x5C00,
-		D3_APB1PERIPH_BASE + 0x1C00
+		D3_APB1PERIPH_BASE + 0x1C00,
+		D2_APB1PERIPH_BASE + 0x6400
 	};
 	#elif defined(_MPU_STM32MP13)
 	static const stduint iicn_addr[5] = {
@@ -149,6 +150,55 @@ namespace uni {
 	#endif
 
 	
+	#if defined(_MCU_STM32H7x)
+	extern "C" char _IDN_BOARD[16];
+	struct IICModeOwner {
+		pureptr_t owner = nullptr;
+		void (*event)(pureptr_t) = nullptr;
+		void (*error)(pureptr_t) = nullptr;
+	};
+	static IICModeOwner iic_mode_owners[6];
+	static bool IICValid(byte id) {
+		if (_IDN_BOARD[0] != 'S' || _IDN_BOARD[5] != 'H' || _IDN_BOARD[6] != '7') return false;
+		const char a = _IDN_BOARD[7], b = _IDN_BOARD[8];
+		const bool extra = (a == '2' && (b == '3' || b == '5')) || (a == '3' && (b == '0' || b == '3' || b == '5'));
+		const bool classic = extra || (a == '4' && (b == '2' || b == '3' || b == '5' || b == '7')) ||
+			(a == '5' && (b == '0' || b == '3' || b == '5' || b == '7')) ||
+			(a == 'A' && b == '3') || (a == 'B' && (b == '0' || b == '3'));
+		return classic && id >= 1 && (id <= 4 || (id == 5 && extra));
+	}
+	class IICRegisterGuard {
+		stduint mask;
+	public:
+		IICRegisterGuard() { _ASM volatile("mrs %0, primask\n\tcpsid i" : "=r"(mask) : : "memory"); }
+		~IICRegisterGuard() { if (!mask) _ASM volatile("cpsie i" : : : "memory"); }
+	};
+	bool IIC_HARD::HasSMBusOwner() const { return id >= 1 && id <= 5 && iic_mode_owners[id].owner; }
+	bool IIC_HARD::AcquireSMBus(pureptr_t owner, void (*event)(pureptr_t), void (*error)(pureptr_t)) {
+		IICRegisterGuard guard;
+		if (!IICValid(id) || !owner || !event || !error || lock || HasSMBusOwner() || !enClock() ||
+			self[IICReg::CR1].bitof(0) || self[IICReg::CR1].mask(1, 7) || self[IICReg::CR1].mask(14, 2) || self[IICReg::ISR].bitof(15)) return false;
+		iic_mode_owners[id].event = event;
+		iic_mode_owners[id].error = error;
+		iic_mode_owners[id].owner = owner;
+		return true;
+	}
+	bool IIC_HARD::ReleaseSMBus(pureptr_t owner) {
+		IICRegisterGuard guard;
+		if (!IICValid(id) || iic_mode_owners[id].owner != owner || self[IICReg::CR1].bitof(0)) return false;
+		iic_mode_owners[id].owner = nullptr;
+		iic_mode_owners[id].event = nullptr;
+		iic_mode_owners[id].error = nullptr;
+		return true;
+	}
+	bool DispatchIICSMBus(byte id, bool error) {
+		if (id < 1 || id > 5 || !iic_mode_owners[id].owner) return false;
+		IICModeOwner& binding = iic_mode_owners[id];
+		(error ? binding.error : binding.event)(binding.owner);
+		return true;
+	}
+	#endif
+
 	Reference IIC_HARD::operator[](IICReg reg) {
 		return iicn_addr[id - 1] + _IMMx4(reg);
 	}
@@ -174,13 +224,17 @@ namespace uni {
 	
 	bool IIC_HARD::enClock(bool ena) {
 		#if defined(_MCU_STM32H7x)
-		asrtret(Ranglin(id, 1, 4));
+		if (HasSMBusOwner()) return false;
+		#endif
+		#if defined(_MCU_STM32H7x)
+		asrtret(Ranglin(id, 1, 4) || (id == 5 && IICValid(id)));
 		RCCReg::RCCReg reg;
 		stduint bit;
 		switch (id) {
 		case 1: reg = RCCReg::APB1LENR; bit = RCC_APB1LENR_I2C1EN_Pos; break;
 		case 2: reg = RCCReg::APB1LENR; bit = RCC_APB1LENR_I2C2EN_Pos; break;
 		case 3: reg = RCCReg::APB1LENR; bit = RCC_APB1LENR_I2C3EN_Pos; break;
+		case 5: reg = RCCReg::APB1LENR; bit = 25; break;
 		case 4: reg = RCCReg::APB4ENR;  bit = RCC_APB4ENR_I2C4EN_Pos; break;
 		default: return false;
 		}
@@ -203,10 +257,16 @@ namespace uni {
 		#endif
 	}
 	bool IIC_HARD::enAble(bool ena) {
+		#if defined(_MCU_STM32H7x)
+		if (HasSMBusOwner()) return false;
+		#endif
 		I2C_CR1_PE(self) = ena;
 		return true;
 	}
 	bool IIC_HARD::setAnalogFilter(bool ena) {
+		#if defined(_MCU_STM32H7x)
+		if (HasSMBusOwner()) return false;
+		#endif
 		enAble(false);// I2C must be disabled to change ANFOFF
 		if (ena) self[IICReg::CR1] &= ~_IMM(I2C_CR1_ANFOFF);// filter ON
 		else     self[IICReg::CR1] |= I2C_CR1_ANFOFF;        // filter OFF
@@ -214,6 +274,9 @@ namespace uni {
 		return true;
 	}
 	bool IIC_HARD::setDigitalFilter(byte coeff) {
+		#if defined(_MCU_STM32H7x)
+		if (HasSMBusOwner()) return false;
+		#endif
 		if (coeff > 0x0F) return false;// AKA IS_I2C_DIGITAL_FILTER
 		enAble(false);
 		stduint tmpreg = self[IICReg::CR1];
@@ -224,6 +287,9 @@ namespace uni {
 		return true;
 	}
 	bool IIC_HARD::setWakeUp(bool ena) {
+		#if defined(_MCU_STM32H7x)
+		if (HasSMBusOwner()) return false;
+		#endif
 		enAble(false);
 		if (ena) self[IICReg::CR1] |= I2C_CR1_WUPEN;
 		else     self[IICReg::CR1] &= ~_IMM(I2C_CR1_WUPEN);
@@ -231,6 +297,9 @@ namespace uni {
 		return true;
 	}
 	bool IIC_HARD::setFastModePlus(bool ena) {
+		#if defined(_MCU_STM32H7x)
+		if (HasSMBusOwner()) return false;
+		#endif
 		#if defined(_MCU_STM32H7x)
 		// AKA __HAL_RCC_SYSCFG_CLK_ENABLE (APB4ENR SYSCFGEN)
 		RCC_APB4ENR_SYSCFGEN = true;
@@ -247,6 +316,9 @@ namespace uni {
 	}
 
 	bool IIC_HARD::setMode(stduint OwnAddress1) {
+		#if defined(_MCU_STM32H7x)
+		if (HasSMBusOwner()) return false;
+		#endif
 		#if defined(_MCU_STM32H7x)
 		asrtret(Ranglin(id, 1, 4)); byte _id = id - 1;
 		#elif defined(_MPU_STM32MP13)
@@ -329,6 +401,9 @@ namespace uni {
 	}
 
 	void IIC_HARD::SendStart(stduint addr) {
+		#if defined(_MCU_STM32H7x)
+		if (HasSMBusOwner()) return;
+		#endif
 		errcode = ERR_IIC_NONE;
 		if (addr) dest_addr = addr;
 		while (self[IICReg::ISR] & I2C_ISR_BUSY);
@@ -336,6 +411,9 @@ namespace uni {
 	}
 
 	void IIC_HARD::SendStop(void) {
+		#if defined(_MCU_STM32H7x)
+		if (HasSMBusOwner()) return;
+		#endif
 		/* No need to Check TC flag, with AUTOEND mode the stop is automatically generated */
 		while (!(self[IICReg::ISR] & I2C_ISR_STOPF));
 		self[IICReg::ICR] = I2C_ISR_STOPF; //__HAL_I2C_CLEAR_FLAG(hi2c, I2C_FLAG_STOPF);
@@ -344,6 +422,9 @@ namespace uni {
 
 	// !I2C_IsAcknowledgeFailed
 	bool IIC_HARD::WaitAcknowledge() {
+		#if defined(_MCU_STM32H7x)
+		if (HasSMBusOwner()) return false;
+		#endif
 		static volatile stduint timeout = ~0;
 		while (!(self[IICReg::ISR] & I2C_ISR_STOPF)) {
 			--timeout;
@@ -364,6 +445,9 @@ namespace uni {
 	}
 
 	void IIC_HARD::SendAcknowledge(bool ack) {
+		#if defined(_MCU_STM32H7x)
+		if (HasSMBusOwner()) return;
+		#endif
 		// AKA control CR2.NACK (slave ACK/NACK; master handled by hardware)
 		if (ack) self[IICReg::CR2] &= ~_IMM(I2C_CR2_NACK);
 		else     self[IICReg::CR2] |= I2C_CR2_NACK;
@@ -371,6 +455,9 @@ namespace uni {
 
 	#define MAX_NBYTE_SIZE      255U
 	void IIC_HARD::Send(byte* txt, stduint bitlen, bool auto_wait_ack) {
+		#if defined(_MCU_STM32H7x)
+		if (HasSMBusOwner()) return;
+		#endif
 		if (role == IICRole::Slave) {
 			// AKA HAL_I2C_Slave_Transmit (blocking)
 			self[IICReg::CR2] &= ~_IMM(I2C_CR2_NACK);// enable address acknowledge
@@ -453,6 +540,9 @@ namespace uni {
 		}
 	}
 	byte IIC_HARD::ReadByte(bool feedback, bool ack) {
+		#if defined(_MCU_STM32H7x)
+		if (HasSMBusOwner()) return 0;
+		#endif
 		if (role == IICRole::Slave) {
 			// AKA HAL_I2C_Slave_Receive (blocking, single byte)
 			self[IICReg::CR2] &= ~_IMM(I2C_CR2_NACK);
@@ -527,14 +617,14 @@ namespace uni {
 			BDMA.bind = (pureptr_t)this;
 			BDMA.XferCpltCallback = iic_dmaTransmitCplt;
 			BDMA.setRequest(bdma_tx_channel, 14);// BDMA_REQUEST_I2C4_TX (DMAMUX2)
-			return BDMA.Transfer(bdma_tx_channel, mem, peri, ndtr, IOMethod::Rupt);
+			return BDMA.Transfer(bdma_tx_channel, peri, mem, ndtr, IOMethod::Rupt);
 		}
 		#endif
 		if (!hdmatx) return false;
 		DMA_t& dma = hdmatx->getParent();
 		dma.bind = (pureptr_t)this;
 		dma.XferCpltCallback = iic_dmaTransmitCplt;
-		return hdmatx->Transfer(mem, peri, ndtr, IOMethod::Rupt);
+		return hdmatx->Transfer(peri, mem, ndtr, IOMethod::Rupt);
 	}
 	bool IIC_HARD::_DmaRxStart(pureptr_t peri, pureptr_t mem, stduint ndtr) {
 		#if defined(_MCU_STM32H7x)
@@ -543,17 +633,20 @@ namespace uni {
 			BDMA.bind = (pureptr_t)this;
 			BDMA.XferCpltCallback = iic_dmaReceiveCplt;
 			BDMA.setRequest(bdma_rx_channel, 13);// BDMA_REQUEST_I2C4_RX (DMAMUX2)
-			return BDMA.Transfer(bdma_rx_channel, peri, mem, ndtr, IOMethod::Rupt);
+			return BDMA.Transfer(bdma_rx_channel, mem, peri, ndtr, IOMethod::Rupt);
 		}
 		#endif
 		if (!hdmarx) return false;
 		DMA_t& dma = hdmarx->getParent();
 		dma.bind = (pureptr_t)this;
 		dma.XferCpltCallback = iic_dmaReceiveCplt;
-		return hdmarx->Transfer(peri, mem, ndtr, IOMethod::Rupt);
+		return hdmarx->Transfer(mem, peri, ndtr, IOMethod::Rupt);
 	}
 
 	stduint IIC_HARD::Transmit(const byte* tx, stduint size, IOMethod method, XferOption opt) {
+		#if defined(_MCU_STM32H7x)
+		if (HasSMBusOwner()) return 0;
+		#endif
 		if (!tx || !size) { errcode |= ERR_IIC_SIZE; return 0; }
 		if (method == IOMethod::DMA) {
 			// AKA HAL_I2C_Master_Transmit_DMA (preload first byte + RELOAD chunking)
@@ -658,6 +751,9 @@ namespace uni {
 		return size;
 	}
 	stduint IIC_HARD::Receive(byte* rx, stduint size, IOMethod method, XferOption opt) {
+		#if defined(_MCU_STM32H7x)
+		if (HasSMBusOwner()) return 0;
+		#endif
 		if (!rx || !size) { errcode |= ERR_IIC_SIZE; return 0; }
 		if (method == IOMethod::DMA) {
 			// AKA HAL_I2C_Master_Receive_DMA (RELOAD chunking, no preload)
@@ -771,6 +867,9 @@ namespace uni {
 		self[IICReg::CR2] &= ~_IMM(I2C_CR2_SADD | I2C_CR2_HEAD10R | I2C_CR2_NBYTES | I2C_CR2_RELOAD | I2C_CR2_RD_WRN);// AKA I2C_RESET_CR2
 	}
 	stduint IIC_HARD::MemWrite(stduint mem_addr, MemAddrSize mem_size, const byte* tx, stduint size, IOMethod method) {
+		#if defined(_MCU_STM32H7x)
+		if (HasSMBusOwner()) return 0;
+		#endif
 		if (!tx || !size) { errcode |= ERR_IIC_SIZE; return 0; }
 		errcode = ERR_IIC_NONE;
 		send_start_just = false;
@@ -840,6 +939,9 @@ namespace uni {
 		return size;
 	}
 	stduint IIC_HARD::MemRead(stduint mem_addr, MemAddrSize mem_size, byte* rx, stduint size, IOMethod method) {
+		#if defined(_MCU_STM32H7x)
+		if (HasSMBusOwner()) return 0;
+		#endif
 		if (!rx || !size) { errcode |= ERR_IIC_SIZE; return 0; }
 		errcode = ERR_IIC_NONE;
 		send_start_just = false;
@@ -904,6 +1006,9 @@ namespace uni {
 		return size;
 	}
 	bool IIC_HARD::evByInterrupt(void) {
+		#if defined(_MCU_STM32H7x)
+		if (HasSMBusOwner()) return false;
+		#endif
 		if (role == IICRole::Slave) return slaveByInterrupt();
 		stduint itflags = self[IICReg::ISR];
 		stduint itsources = self[IICReg::CR1];
@@ -963,6 +1068,9 @@ namespace uni {
 		return false;
 	}
 	bool IIC_HARD::erByInterrupt(void) {
+		#if defined(_MCU_STM32H7x)
+		if (HasSMBusOwner()) return false;
+		#endif
 		stduint itflags = self[IICReg::ISR];
 		stduint itsources = self[IICReg::CR1];
 		bool err = false;
@@ -982,6 +1090,9 @@ namespace uni {
 	}
 	// AKA HAL_I2C_Slave_Transmit_IT / HAL_I2C_Slave_Receive_IT (non-blocking)
 	stduint IIC_HARD::SlaveTransmit(const byte* tx, stduint size) {
+		#if defined(_MCU_STM32H7x)
+		if (HasSMBusOwner()) return 0;
+		#endif
 		if (!tx || !size || lock) { errcode |= ERR_IIC_SIZE; return 0; }
 		lock = true;
 		role = IICRole::Slave;
@@ -995,6 +1106,9 @@ namespace uni {
 		return size;
 	}
 	stduint IIC_HARD::SlaveReceive(byte* rx, stduint size) {
+		#if defined(_MCU_STM32H7x)
+		if (HasSMBusOwner()) return 0;
+		#endif
 		if (!rx || !size || lock) { errcode |= ERR_IIC_SIZE; return 0; }
 		lock = true;
 		role = IICRole::Slave;
@@ -1045,6 +1159,9 @@ namespace uni {
 		return iic_dmaRequestID(id, is_tx);
 	}
 	void IIC_HARD::dmaTransmitCplt(void) {
+		#if defined(_MCU_STM32H7x)
+		if (HasSMBusOwner()) return;
+		#endif
 		self[IICReg::CR1] &= ~_IMM(I2C_CR1_TXDMAEN);
 		if (xfer_count == 0) {
 			self[IICReg::CR1] |= I2C_CR1_STOPIE;
@@ -1062,6 +1179,9 @@ namespace uni {
 		}
 	}
 	void IIC_HARD::dmaReceiveCplt(void) {
+		#if defined(_MCU_STM32H7x)
+		if (HasSMBusOwner()) return;
+		#endif
 		self[IICReg::CR1] &= ~_IMM(I2C_CR1_RXDMAEN);
 		if (xfer_count == 0) {
 			self[IICReg::CR1] |= I2C_CR1_STOPIE;
@@ -1079,6 +1199,9 @@ namespace uni {
 		}
 	}
 	bool IIC_HARD::IsDeviceReady(stduint dev, byte trials, stduint timeout) {
+		#if defined(_MCU_STM32H7x)
+		if (HasSMBusOwner()) return false;
+		#endif
 		if (lock) return false;
 		errcode = ERR_IIC_NONE;
 		dest_addr = dev;

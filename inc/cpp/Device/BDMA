@@ -26,40 +26,32 @@
 
 #include "../../c/stdinc.h"
 #include "../reference"
+#if defined(_MCU_STM32H7x)
+#include "DMA"
+#include "../../c/driver/_predefine/predef.bdma.hpp"
+#undef BDMA
+#undef BDMA1
+#undef BDMA2
+#endif
 
 #if defined(_MCU_STM32H7x)
 
 namespace uni {
 
-	// BDMA (Basic DMA) — H7, F1-style channel model + DMAMUX2 routing.
-	// BDMA_BASE = D3_AHB1PERIPH_BASE + 0x5400, DMAMUX2_BASE = +0x5800.
-	// Channel N registers: CCR/CNDTR/CPAR/CMAR at offset 0x08 + N*0x14 (+ 4 reserved bytes).
-
-
-	// AKA BDMA_CCR bit positions (identical to F1 DMA_CCR)
-	#define _BDMA_CCR_POS_EN      0
-	#define _BDMA_CCR_POS_TCIE    1
-	#define _BDMA_CCR_POS_HTIE    2
-	#define _BDMA_CCR_POS_TEIE    3
-	#define _BDMA_CCR_POS_DIR     4
-	#define _BDMA_CCR_POS_CIRC    5
-	#define _BDMA_CCR_POS_PINC    6
-	#define _BDMA_CCR_POS_MINC    7
-	#define _BDMA_CCR_POS_PSIZE   8
-	#define _BDMA_CCR_POS_MSIZE   10
-	#define _BDMA_CCR_POS_PL      12
-	#define _BDMA_CCR_POS_MEM2MEM 14
+	// RM0433/RM0455: BDMA/BDMA2 use DMAMUX2; H7A/B BDMA1 has fixed DFSDM1 requests.
+	// Channel N starts at 0x08 + N * 0x14; the fifth word is CM1AR, not reserved.
 
 	namespace BDMAReg {
 		typedef enum {
 			ISR = 0, IFCR,
-			CCR1, CNDTR1, CPAR1, CMAR1, _RESERVED1,
-			CCR2, CNDTR2, CPAR2, CMAR2, _RESERVED2,
-			CCR3, CNDTR3, CPAR3, CMAR3, _RESERVED3,
-			CCR4, CNDTR4, CPAR4, CMAR4, _RESERVED4,
-			CCR5, CNDTR5, CPAR5, CMAR5, _RESERVED5,
-			CCR6, CNDTR6, CPAR6, CMAR6, _RESERVED6,
-			CCR7, CNDTR7, CPAR7, CMAR7, _RESERVED7
+			CCR1, CNDTR1, CPAR1, CMAR1, CM1AR1,
+			CCR2, CNDTR2, CPAR2, CMAR2, CM1AR2,
+			CCR3, CNDTR3, CPAR3, CMAR3, CM1AR3,
+			CCR4, CNDTR4, CPAR4, CMAR4, CM1AR4,
+			CCR5, CNDTR5, CPAR5, CMAR5, CM1AR5,
+			CCR6, CNDTR6, CPAR6, CMAR6, CM1AR6,
+			CCR7, CNDTR7, CPAR7, CMAR7, CM1AR7,
+			CCR8, CNDTR8, CPAR8, CMAR8, CM1AR8
 		} BDMARegType;
 	}
 
@@ -71,46 +63,81 @@ namespace uni {
 	#define _BDMA_STATE_ERROR   0x04
 
 	class BDMA_t {
+		byte instance;
+		byte nvic_users = 0;
+		volatile uint32 channel_errors[_BDMA_CHANNEL_COUNT] = {};
+		volatile uint32 channel_generation[_BDMA_CHANNEL_COUNT] = {};
+		DMAStreamCallbacks channel_callbacks[_BDMA_CHANNEL_COUNT];
+		bool request_valid[_BDMA_CHANNEL_COUNT] = {};
+		bool transfer_prepared[_BDMA_CHANNEL_COUNT] = {};
+		bool Available() const;
+		bool IsDualInstance() const;
+		bool ValidChannel(byte channel) const;
+		stduint Address() const;
+		Reference ChannelRegister(byte channel, byte word) const;
+		bool ValidateTransfer(byte channel, pureptr_t dst_addr, pureptr_t src_addr, stduint length);
+		bool StopChannel(byte channel);
+		void Notify(byte channel, byte event);
 	public:
 		Handler_t XferCpltCallback;
 		Handler_t XferHalfCallback;
 		Handler_t XferErrorCallback;
 		Handler_t XferAbortCallback;
 		pureptr_t bind;
-		byte channelStates[8];
+		volatile byte channelStates[_BDMA_CHANNEL_COUNT];
 
-		BDMA_t() {
+		explicit BDMA_t(byte instance = 0) : instance(instance) {
 			XferCpltCallback = 0;
 			XferHalfCallback = 0;
 			XferErrorCallback = 0;
 			XferAbortCallback = 0;
 			bind = 0;
-			for0(i, 8) channelStates[i] = _BDMA_STATE_RESET;
+			for0(i, _BDMA_CHANNEL_COUNT) channelStates[i] = _BDMA_STATE_RESET;
 		}
 
+		// Raw register access requires a supported instance; register group 1 denotes hardware channel 0.
 		Reference operator[](BDMAReg::BDMARegType idx);
+		// The gate is shared by all channels; do not disable it during any transfer.
 		bool enClock(bool ena = true);
+		// Enable a prepared Ready channel, or stop it with a bounded register poll.
 		bool enAble(byte channel, bool ena = true);
-		// AKA HAL_BDMA_Init
+		// Widths are bytes (1, 2 or 4); configure a stopped channel and transition to Ready.
 		bool setMode(byte channel, bool from_periph, bool to_periph,
 			bool periph_inc = false, bool memory_inc = false,
 			stduint periph_align = 2, stduint memory_align = 2,
 			bool circular_mode = false, byte priority = 1);
+		// Prepare addresses without starting; length is an element count, not a byte count.
 		void setTransfer(byte channel, pureptr_t dst_addr, pureptr_t src_addr, stduint leng);
-		// AKA HAL_BDMA_ConfigMuxRequest (DMAMUX2 channel CCR)
+		// Configure DMAMUX2 only; BDMA1 rejects this call because each channel is wired to its DFSDM1 filter.
 		void setRequest(byte channel, stduint request_id);
+		// Change TC/HT/TE enables; HT is enabled only when a half-complete handler exists.
 		void setInterruptSub(bool ena_total, byte channel);
+		// BDMA1 has one shared priority; other instances have one IRQ per channel.
 		void setInterruptPriority(byte channel, byte preempt, byte sub_priority);
+		// BDMA1 tracks channel users before masking its shared NVIC line.
 		void enInterruptNVIC(byte channel, bool ena = true);
-		// AKA HAL_BDMA_Start / Start_IT / PollForTransfer (unified)
+		// Loop waits up to _BDMA_TIMEOUT_MS; Rupt returns after starting and reports through callbacks.
 		bool Transfer(byte channel, pureptr_t dst_addr, pureptr_t src_addr, stduint leng, IOMethod method = IOMethod::Loop);
+		// Stop, mask channel notifications and clear its flags; callback registration remains intact.
 		bool Abort(byte channel);
+		// Perform the same bounded stop, then notify Abort after the channel becomes Ready.
 		bool AbortRupt(byte channel);
+		// Dispatch only enabled flags; circular completion keeps Busy, and errors suppress normal completion.
 		void HandleIRQ(byte channel);
-		byte getState(byte channel) const { return channelStates[channel]; }
+		// Dispatch DMAMUX2 sync/request-generator overruns to the affected channels; BDMA1 has no mux.
+		void HandleMuxIRQ();
+		// Register stopped-channel handlers; Memory1 callbacks are unsupported by this single-buffer API.
+		void setCallbacks(byte channel, const DMAStreamCallbacks& callbacks);
+		// Return a snapshot of the channel handlers, or an empty record for an invalid channel.
+		DMAStreamCallbacks getCallbacks(byte channel) const;
+		// Invalid channels report Error/PARAM instead of indexing outside channel storage.
+		byte getState(byte channel) const;
+		uint32 getError(byte channel) const;
 	};
 
 	extern BDMA_t BDMA;
+	extern BDMA_t BDMA1; // Available only on H7A3/H7B0/H7B3.
+	extern BDMA_t& BDMA2; // Alias of BDMA; shares its state and callbacks.
 }
 
 #endif // _MCU_STM32H7x

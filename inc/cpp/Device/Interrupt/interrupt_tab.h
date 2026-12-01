@@ -441,6 +441,7 @@ namespace uni {
 		IRQ_USART3                 = 39,     // [x] USART3 global Interrupt                                           
 		IRQ_EXTI15_10              = 40,     // [ ] External Line[15:10] Interrupts                                   
 		IRQ_RTC_Alarm              = 41,     // [ ] RTC Alarm (A and B) through EXTI Line Interrupt                    
+		IRQ_DFSDM2                 = 42,     // H7A/B DFSDM2 global Interrupt
 		IRQ_TIM8_BRK_TIM12         = 43,     // [ ] TIM8 Break Interrupt and TIM12 global interrupt                   
 		IRQ_TIM8_UP_TIM13          = 44,     // [ ] TIM8 Update Interrupt and TIM13 global interrupt                  
 		IRQ_TIM8_TRG_COM_TIM14     = 45,     // [ ] TIM8 Trigger and Commutation Interrupt and TIM14 global interrupt 
@@ -462,6 +463,10 @@ namespace uni {
 		IRQ_ETH                    = 61,     // [ ] Ethernet global Interrupt                                         
 		IRQ_ETH_WKUP               = 62,     // [ ] Ethernet Wakeup through EXTI line Interrupt                       
 		IRQ_FDCAN_CAL              = 63,     // [ ] FDCAN Calibration unit Interrupt                                  
+		IRQ_DFSDM1_FLT4            = 64,     // H7A/B DFSDM1 Filter4 Interrupt
+		IRQ_DFSDM1_FLT5            = 65,     // H7A/B DFSDM1 Filter5 Interrupt
+		IRQ_DFSDM1_FLT6            = 66,     // H7A/B DFSDM1 Filter6 Interrupt
+		IRQ_DFSDM1_FLT7            = 67,     // H7A/B DFSDM1 Filter7 Interrupt
 		IRQ_DMA2_Stream5           = 68,     // [ ] DMA2 Stream 5 global interrupt                                    
 		IRQ_DMA2_Stream6           = 69,     // [ ] DMA2 Stream 6 global interrupt                                    
 		IRQ_DMA2_Stream7           = 70,     // [ ] DMA2 Stream 7 global interrupt                                    
@@ -528,15 +533,30 @@ namespace uni {
 		IRQ_BDMA_Channel5          = 134,    // [ ] BDMA Channel 5 global Interrupt                                   
 		IRQ_BDMA_Channel6          = 135,    // [ ] BDMA Channel 6 global Interrupt                                   
 		IRQ_BDMA_Channel7          = 136,    // [ ] BDMA Channel 7 global Interrupt                                   
+		IRQ_BDMA2_Channel0 = IRQ_BDMA_Channel0, // H7A/B name for the general-purpose controller.
+		IRQ_BDMA2_Channel1 = IRQ_BDMA_Channel1, // H7A/B name for the general-purpose controller.
+		IRQ_BDMA2_Channel2 = IRQ_BDMA_Channel2, // H7A/B name for the general-purpose controller.
+		IRQ_BDMA2_Channel3 = IRQ_BDMA_Channel3, // H7A/B name for the general-purpose controller.
+		IRQ_BDMA2_Channel4 = IRQ_BDMA_Channel4, // H7A/B name for the general-purpose controller.
+		IRQ_BDMA2_Channel5 = IRQ_BDMA_Channel5, // H7A/B name for the general-purpose controller.
+		IRQ_BDMA2_Channel6 = IRQ_BDMA_Channel6, // H7A/B name for the general-purpose controller.
+		IRQ_BDMA2_Channel7 = IRQ_BDMA_Channel7, // H7A/B name for the general-purpose controller.
 		IRQ_COMP                   = 137,    // [ ] COMP global Interrupt                                             
 		IRQ_LPTIM2                 = 138,    // [ ] LP TIM2 global interrupt                                          
 		IRQ_LPTIM3                 = 139,    // [ ] LP TIM3 global interrupt                                          
+		IRQ_UART9_AB               = 140,    // H7A/B UART9; LPTIM4 uses this number on other H7 models.
 		IRQ_LPTIM4                 = 140,    // [ ] LP TIM4 global interrupt                                          
+		IRQ_USART10_AB             = 141,    // H7A/B USART10; shares this number with LPTIM5 on other H7 models.
 		IRQ_LPTIM5                 = 141,    // [ ] LP TIM5 global interrupt                                          
 		IRQ_LPUART1                = 142,    // [ ] LP UART1 interrupt                                                
 		IRQ_CRS                    = 144,    // [ ] Clock Recovery Global Interrupt                                   
 		IRQ_SAI4                   = 146,    // [ ] SAI4 global interrupt                                             
 		IRQ_WAKEUP_PIN             = 149,    // [ ] Interrupt for all 6 wake-up pins                                  
+		IRQ_BDMA1                  = 154,    // H7A/B DFSDM1 controller; shared by all eight channels.
+		IRQ_UART9                  = 155,    // H72/73 UART9.
+		IRQ_USART10                = 156,    // H72/73 USART10.
+		IRQ_I2C5_EV = 157,          // H72/73 I2C5 event
+		IRQ_I2C5_ER = 158,          // H72/73 I2C5 error
 	} Request_t;
 }
 

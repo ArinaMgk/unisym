@@ -52,10 +52,21 @@ extern stduint SysTickHz;
 
 namespace uni {
 	#undef SysTick
+#if defined(_MCU_STM32H7x)
+	enum class SysTickClockSource : byte { HCLK, HCLKDiv8 };
+#endif
 	class SysTick {
 	public:
 		//aka HAL_InitTick
 		static bool enClock(uint32 Hz);
+		#if defined(_MCU_STM32H7x)
+		// Keep the configured interrupt frequency and enable/suspend state; restart the current period.
+		static bool setClockSource(SysTickClockSource source);
+		// Read the selected source; enClock() and setFreq() retain it.
+		static SysTickClockSource getClockSource();
+		// Once per SysTick interrupt, after timekeeping; not necessarily once per millisecond. Must not block.
+		static Handler_t handler_tick;
+		#endif
 		//
 		inline static void Delay(stduint unit) { SysDelay(unit); }
 		// Poll for at most `tick` hardware counter periods; the caller checks the final bit state.

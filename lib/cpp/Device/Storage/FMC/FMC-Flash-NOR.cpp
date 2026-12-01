@@ -21,6 +21,7 @@
 */
 
 #include "../../../../../inc/cpp/Device/Storage/FMC/FMC-Flash-NOR.hpp"
+#include "../../../../../inc/cpp/Device/FMC"
 #include "../../../../../inc/cpp/Device/RCC/RCC"
 #include "../../../../../inc/cpp/Device/SysTick"
 #include "../../../../../inc/cpp/MCU/_ADDRESS/ADDR-STM32.h"
@@ -78,86 +79,46 @@ namespace uni {
 
 	// AKA HAL_NOR_Init + FMC_NORSRAM_Init/Timing_Init/Extended_Timing_Init + __FMC_NORSRAM_ENABLE + __FMC_ENABLE
 	bool FMC_NOR_t::setMode(const NORInit& _init, const NORTiming& timing, const NORTiming& ext_timing) {
+		if (State == NORState::Busy || baseaddr != FMC_Bank1_R_BASE || extaddr != FMC_Bank1E_R_BASE) return false;
+		if (_init.memory != NORMemory::Nor || (_init.data_width != SRAMDataWidth::W8 && _init.data_width != SRAMDataWidth::W16)) return false;
+		FMCNORSRAMConfig_t control;
+		control.bank = _init.bank; control.memory = FMCNORSRAMMemory::NOR;
+		control.data_width = _init.data_width; control.data_address_mux = _init.data_address_mux;
+		control.write_operation = _init.write_operation; control.extended_mode = _init.extended_mode;
+		control.burst_read = _init.burst_read;
+		control.write_burst = _init.write_burst;
+		control.wait_signal = _init.wait_signal;
+		control.wait_signal_high = _init.wait_signal_high;
+		control.wait_before = _init.wait_before;
+		control.asynchronous_wait = _init.asynchronous_wait;
+		control.page_size = _init.page_size;
+		FMCNORSRAMTiming_t read_timing, write_timing;
+		read_timing.address_setup = timing.address_setup;
+		read_timing.address_hold = timing.address_hold;
+		read_timing.data_setup = timing.data_setup;
+		read_timing.bus_turn_around = timing.bus_turn_around;
+		read_timing.access_mode = timing.access_mode;
+		read_timing.clock_divider = timing.clock_divider;
+		read_timing.data_latency = timing.data_latency;
+		write_timing.address_setup = ext_timing.address_setup;
+		write_timing.address_hold = ext_timing.address_hold;
+		write_timing.data_setup = ext_timing.data_setup;
+		write_timing.bus_turn_around = ext_timing.bus_turn_around;
+		write_timing.access_mode = ext_timing.access_mode;
+		write_timing.clock_divider = ext_timing.clock_divider;
+		write_timing.data_latency = ext_timing.data_latency;
+		if (!FMC.setNORSRAMMode(control, read_timing, write_timing)) return false;
 		Init = _init;
-		// HAL_NOR_MspInit: enable FMC clock (D1 AHB3)
-		RCC[RCCReg::AHB3ENR].setof(12); // FMCEN
-
-		State = NORState::Busy;
-
-		// AKA NOR_MEMORY_ADRESS1..4: device memory base by bank
-		devbase = 0x60000000 + ((stduint)Init.bank << 26); // bank * 0x04000000
-		stduint bidx = (stduint)Init.bank << 1;             // BCR index 0/2/4/6
-
-		// ---- FMC_NORSRAM_Init (BCR) ----
-		Reference bcr = btcr(bidx);
-		bcr.rstof(_SRAM_BCR_POS_MBKEN);
-		bcr.rstof(_SRAM_BCR_POS_MUXEN);
-		bcr.maset(_SRAM_BCR_POS_MTYP, 2, 0);
-		bcr.maset(_SRAM_BCR_POS_MWID, 2, 0);
-		bcr.rstof(_SRAM_BCR_POS_FACCEN);
-		bcr.rstof(_SRAM_BCR_POS_BURSTEN);
-		bcr.rstof(_SRAM_BCR_POS_WAITPOL);
-		bcr.maset(_SRAM_BCR_POS_CPSIZE, 3, 0);
-		bcr.rstof(_SRAM_BCR_POS_WAITCFG);
-		bcr.rstof(_SRAM_BCR_POS_WREN);
-		bcr.rstof(_SRAM_BCR_POS_WAITEN);
-		bcr.rstof(_SRAM_BCR_POS_EXTMOD);
-		bcr.rstof(_SRAM_BCR_POS_ASYNCWAIT);
-		bcr.rstof(_SRAM_BCR_POS_CBURSTRW);
-		bcr.rstof(_SRAM_BCR_POS_CCLKEN);
-		bcr.rstof(_SRAM_BCR_POS_WFDIS);
-		bcr.setof(_SRAM_BCR_POS_MUXEN, Init.data_address_mux);
-		bcr.maset(_SRAM_BCR_POS_MTYP, 2, (stduint)Init.memory);
-		bcr.maset(_SRAM_BCR_POS_MWID, 2, (stduint)Init.data_width);
-		bcr.setof(_SRAM_BCR_POS_WREN, Init.write_operation);
-		bcr.setof(_SRAM_BCR_POS_EXTMOD, Init.extended_mode);
-		// AKA FMC_NORSRAM_Init: FACCEN set automatically when MemoryType==NOR
-		bcr.setof(_SRAM_BCR_POS_FACCEN, true);
-
-		// ---- FMC_NORSRAM_Timing_Init (BTR) ----
-		Reference btr = btcr(bidx + 1);
-		btr.maset(_SRAM_BTR_POS_ADDSET, 4, timing.address_setup);
-		btr.maset(_SRAM_BTR_POS_ADDHLD, 4, timing.address_hold);
-		btr.maset(_SRAM_BTR_POS_DATAST, 8, timing.data_setup);
-		btr.maset(_SRAM_BTR_POS_BUSTURN, 4, timing.bus_turn_around);
-		btr.maset(_SRAM_BTR_POS_CLKDIV, 4, 0);
-		btr.maset(_SRAM_BTR_POS_DATLAT, 4, 0);
-		btr.maset(_SRAM_BTR_POS_ACCMOD, 2, (stduint)timing.access_mode);
-
-		// ---- FMC_NORSRAM_Extended_Timing_Init (BWTR) ----
-		Reference bwtrx = bwtr(bidx);
-		if (Init.extended_mode) {
-			bwtrx.maset(_SRAM_BTR_POS_ADDSET, 4, ext_timing.address_setup);
-			bwtrx.maset(_SRAM_BTR_POS_ADDHLD, 4, ext_timing.address_hold);
-			bwtrx.maset(_SRAM_BTR_POS_DATAST, 8, ext_timing.data_setup);
-			bwtrx.maset(_SRAM_BTR_POS_BUSTURN, 4, ext_timing.bus_turn_around);
-			bwtrx.maset(_SRAM_BTR_POS_ACCMOD, 2, (stduint)ext_timing.access_mode);
-		} else {
-			bwtrx = 0x0FFFFFFF;
-		}
-
-		// ---- __FMC_NORSRAM_ENABLE + __FMC_ENABLE ----
-		bcr.setof(_SRAM_BCR_POS_MBKEN, true);
-		Reference(FMC_R_BASE).setof(_FMC_BCR1_FMCEN, true);
-
-		// AKA uwNORMemoryDataWidth (8/16)
-		data_width = (Init.data_width == SRAMDataWidth::W16) ? 1 : 0;
+		devbase = 0x60000000U + (stduint(Init.bank) << 26);
+		data_width = Init.data_width == SRAMDataWidth::W16 ? 1 : 0;
 		Block_Size = Init.erase_block_size;
-
-		State = NORState::Ready;
-		return true;
+		State = NORState::Ready; return true;
 	}
 
 	// AKA HAL_NOR_DeInit + FMC_NORSRAM_DeInit
 	bool FMC_NOR_t::canMode() {
-		stduint bidx = (stduint)Init.bank << 1;
-		btcr(bidx).rstof(_SRAM_BCR_POS_MBKEN);
-		btcr(bidx) = (Init.bank == SRAMBank::Bank1) ? 0x000030DB : 0x000030D2;
-		btcr(bidx + 1) = 0x0FFFFFFF;
-		bwtr(bidx) = 0x0FFFFFFF;
-		RCC[RCCReg::AHB3ENR].setof(12, false); // FMCEN off
-		State = NORState::Reset;
-		return true;
+		if (State == NORState::Busy || !FMC.canNORSRAMMode(Init.bank)) return false;
+		State = NORState::Reset; return true;
 	}
 
 	// AKA HAL_NOR_Read_ID
@@ -278,9 +239,7 @@ namespace uni {
 
 	// AKA HAL_NOR_WriteOperation_Enable/Disable
 	bool FMC_NOR_t::setWriteOperation(bool ena) {
-		if (State == NORState::Busy) return false;
-		State = NORState::Busy;
-		btcr((stduint)Init.bank << 1).setof(_SRAM_BCR_POS_WREN, ena);
+		if (State == NORState::Busy || !FMC.setNORSRAMWriteOperation(Init.bank, ena)) return false;
 		State = ena ? NORState::Ready : NORState::Protected;
 		return true;
 	}

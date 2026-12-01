@@ -24,6 +24,7 @@
 
 #include "../../../inc/c/prochip/CortexM7.h"// main core, the other is m4
 #include "../../../inc/cpp/MCU/_ADDRESS/ADDR-STM32.h"
+#include "../../../inc/cpp/MCU/ST/STM32H7"
 #include "../../../inc/cpp/Device/GPIO"
 #include "../../../inc/cpp/Device/RCC/RCC"
 
@@ -73,6 +74,17 @@ void SystemInit(void) {
 
 
 namespace uni {
+
+	CortexCore getCurrentCore() {
+		#if defined(CORE_CM4)
+		return CortexCore::CM4;
+		#elif defined(CORE_CM7)
+		return CortexCore::CM7;
+		#else
+		// ARM CPUID PARTNO: Cortex-M4 is 0xC24; the other H7 core is Cortex-M7 (0xC27).
+		return Reference((stduint)&SCB->CPUID).masof(4, 12) == 0xC24U ? CortexCore::CM4 : CortexCore::CM7;
+		#endif
+	}
 
 	// AKA HAL_GetDEVID: MCU device identifier (DBGMCU.IDCODE & 0xFFF)
 	stduint ReadDeviceIdentifier() {

@@ -132,7 +132,8 @@ public:
 
 	// ECC (AKA HAL_NAND_ECC_Enable/Disable converged, HAL_NAND_GetECC)
 	bool setECC(bool ena);
-	bool getECC(stduint& ecc, stduint timeout = 0);
+	// Foreground polling with an advancing millisecond SysTick; zero polls once, FOREVER waits without a deadline.
+	bool getECC(stduint& ecc, stduint timeout_ms = _FMC_NAND_ECC_TIMEOUT_MS);
 
 	// state (AKA HAL_NAND_GetState)
 	NANDState getState() const { return State; }

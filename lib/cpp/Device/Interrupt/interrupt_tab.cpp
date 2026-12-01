@@ -265,6 +265,22 @@ __irq __arm void IRQ_Handler(void)
 #include "interrupt_rng.hpp"
 #include "interrupt_usb.hpp"
 
+#if defined(_MCU_STM32H7x)
+#include "../../../../inc/cpp/Device/Circuit/DFSDM.hpp"
+_ESYM_C {
+	void DFSDM1_FLT0_IRQHandler(void) { uni::DFSDM1.HandleRupt(0); }
+	void DFSDM1_FLT1_IRQHandler(void) { uni::DFSDM1.HandleRupt(1); }
+	void DFSDM1_FLT2_IRQHandler(void) { uni::DFSDM1.HandleRupt(2); }
+	void DFSDM1_FLT3_IRQHandler(void) { uni::DFSDM1.HandleRupt(3); }
+	void DFSDM1_FLT4_IRQHandler(void) { uni::DFSDM1.HandleRupt(4); }
+	void DFSDM1_FLT5_IRQHandler(void) { uni::DFSDM1.HandleRupt(5); }
+	void DFSDM1_FLT6_IRQHandler(void) { uni::DFSDM1.HandleRupt(6); }
+	void DFSDM1_FLT7_IRQHandler(void) { uni::DFSDM1.HandleRupt(7); }
+	void DFSDM2_IRQHandler(void) { uni::DFSDM2.HandleRupt(0); }
+}
+#endif
+
+
 #if defined(_MPU_STM32MP13)
 
 bool EXTILine::isDirect() const {
@@ -302,4 +318,15 @@ void EXTI_t::setConfig(byte line, EXTIEdge edge, bool rupt_or_event, byte gport_
 	MaskRegister(regi, false).setof(chan, !rupt_or_event);// Event
 }
 
+#endif
+
+#if defined(_MCU_STM32H7x)
+namespace uni { void DispatchSWPMIRupt(); }
+extern "C" void SWPMI1_IRQHandler(void) { uni::DispatchSWPMIRupt(); }
+#endif
+
+#if defined(_MCU_STM32H7x)
+namespace uni { void DispatchMDIOSRupt(bool wake_up); }
+extern "C" void MDIOS_IRQHandler(void) { uni::DispatchMDIOSRupt(false); }
+extern "C" void MDIOS_WKUP_IRQHandler(void) { uni::DispatchMDIOSRupt(true); }
 #endif

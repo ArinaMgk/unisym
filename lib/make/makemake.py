@@ -451,7 +451,7 @@ OPATH=$(uobjpath)/$(IDEN)
 cplfile := $(sort $(wildcard lib/c/*.c lib/c/**/*.c lib/c/**/**/*.c lib/c/**/**/**/*.c))
 cppfile := $(sort $(wildcard lib/cpp/*.cpp lib/cpp/**/*.cpp lib/cpp/**/**/*.cpp lib/cpp/**/**/**/*.cpp lib/cpp/**/**/**/**/*.cpp))
 # ARM does not need the Lango compiler frontends or backends.
-h7_lango_end_cpp := $(wildcard lib/cpp/Lango/*end/*.cpp lib/cpp/Lango/*end/**/*.cpp lib/cpp/Lango/*end/**/**/*.cpp)
+h7_lango_end_cpp := $(wildcard lib/cpp/MCU/*.cpp lib/cpp/Lango/*end/*.cpp lib/cpp/Lango/*end/**/*.cpp lib/cpp/Lango/*end/**/**/*.cpp)
 cppfile := $(filter-out $(h7_lango_end_cpp),$(cppfile))
 asmfile := lib/asm/arm32/jump.asm
 

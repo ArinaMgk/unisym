@@ -49,6 +49,7 @@ namespace uni {
 // ---- H7 external SRAM (FMC NORSRAM Bank1~4) ----
 #ifdef _MCU_STM32H7x
 #include "../../../inc/cpp/Device/SRAM"
+#include "../../../inc/cpp/Device/FMC"
 #include "../../../inc/cpp/Device/RCC/RCC"
 #include "../../../inc/cpp/MCU/_ADDRESS/ADDR-STM32.h"
 
@@ -58,83 +59,43 @@ namespace uni {
 
 	// AKA HAL_SRAM_Init + FMC_NORSRAM_Init + FMC_NORSRAM_Timing_Init + FMC_NORSRAM_Extended_Timing_Init + __FMC_NORSRAM_ENABLE + __FMC_ENABLE
 	bool SRAM_t::setMode(const SRAMInit& _init, const SRAMTiming& timing, const SRAMTiming& extTiming) {
+		if (State == SRAMState::Busy || baseaddr != FMC_Bank1_R_BASE || extaddr != FMC_Bank1E_R_BASE) return false;
+		if (byte(_init.memory) > byte(SRAMMemory::PSRAM)) return false;
+		FMCNORSRAMConfig_t control;
+		control.bank = _init.bank; control.memory = FMCNORSRAMMemory(byte(_init.memory));
+		control.data_width = _init.dataWidth; control.data_address_mux = _init.dataAddressMux;
+		control.write_operation = _init.writeOperation; control.extended_mode = _init.extendedMode;
+		control.burst_read = _init.burst_read;
+		control.write_burst = _init.write_burst;
+		control.wait_signal = _init.wait_signal;
+		control.wait_signal_high = _init.wait_signal_high;
+		control.wait_before = _init.wait_before;
+		control.asynchronous_wait = _init.asynchronous_wait;
+		control.page_size = _init.page_size;
+		FMCNORSRAMTiming_t read_timing, write_timing;
+		read_timing.address_setup = timing.addressSetup;
+		read_timing.address_hold = timing.addressHold;
+		read_timing.data_setup = timing.dataSetup;
+		read_timing.bus_turn_around = timing.busTurnAround;
+		read_timing.access_mode = timing.accessMode;
+		read_timing.clock_divider = timing.clock_divider;
+		read_timing.data_latency = timing.data_latency;
+		write_timing.address_setup = extTiming.addressSetup;
+		write_timing.address_hold = extTiming.addressHold;
+		write_timing.data_setup = extTiming.dataSetup;
+		write_timing.bus_turn_around = extTiming.busTurnAround;
+		write_timing.access_mode = extTiming.accessMode;
+		write_timing.clock_divider = extTiming.clock_divider;
+		write_timing.data_latency = extTiming.data_latency;
+		if (!FMC.setNORSRAMMode(control, read_timing, write_timing)) return false;
 		Init = _init;
-		// HAL_SRAM_MspInit: enable FMC clock (D1 AHB3)
-		RCC[RCCReg::AHB3ENR].setof(12);// FMCEN
-
-		State = SRAMState::Busy;
-
-		stduint bidx = (stduint)Init.bank << 1;// BCR index 0/2/4/6; BTR = bidx+1; BWTR 同 bidx
-
-		// ---- FMC_NORSRAM_Init (BCR) ----
-		Reference bcr = btcr(bidx);
-		// clear config bits (AKA BCR_CLEAR_MASK)
-		bcr.rstof(_SRAM_BCR_POS_MBKEN);
-		bcr.rstof(_SRAM_BCR_POS_MUXEN);
-		bcr.maset(_SRAM_BCR_POS_MTYP, 2, 0);
-		bcr.maset(_SRAM_BCR_POS_MWID, 2, 0);
-		bcr.rstof(_SRAM_BCR_POS_FACCEN);
-		bcr.rstof(_SRAM_BCR_POS_BURSTEN);
-		bcr.rstof(_SRAM_BCR_POS_WAITPOL);
-		bcr.maset(_SRAM_BCR_POS_CPSIZE, 3, 0);
-		bcr.rstof(_SRAM_BCR_POS_WAITCFG);
-		bcr.rstof(_SRAM_BCR_POS_WREN);
-		bcr.rstof(_SRAM_BCR_POS_WAITEN);
-		bcr.rstof(_SRAM_BCR_POS_EXTMOD);
-		bcr.rstof(_SRAM_BCR_POS_ASYNCWAIT);
-		bcr.rstof(_SRAM_BCR_POS_CBURSTRW);
-		bcr.rstof(_SRAM_BCR_POS_CCLKEN);
-		bcr.rstof(_SRAM_BCR_POS_WFDIS);
-		// set from Init
-		bcr.setof(_SRAM_BCR_POS_MUXEN, Init.dataAddressMux);
-		bcr.maset(_SRAM_BCR_POS_MTYP, 2, (stduint)Init.memory);
-		bcr.maset(_SRAM_BCR_POS_MWID, 2, (stduint)Init.dataWidth);
-		bcr.setof(_SRAM_BCR_POS_WREN, Init.writeOperation);
-		bcr.setof(_SRAM_BCR_POS_EXTMOD, Init.extendedMode);
-
-		// ---- FMC_NORSRAM_Timing_Init (BTR) ----
-		Reference btr = btcr(bidx + 1);
-		btr.maset(_SRAM_BTR_POS_ADDSET, 4, timing.addressSetup);
-		btr.maset(_SRAM_BTR_POS_ADDHLD, 4, timing.addressHold);
-		btr.maset(_SRAM_BTR_POS_DATAST, 8, timing.dataSetup);
-		btr.maset(_SRAM_BTR_POS_BUSTURN, 4, timing.busTurnAround);
-		btr.maset(_SRAM_BTR_POS_CLKDIV, 4, 0);// 同步专用, 异步 SRAM 恒 0
-		btr.maset(_SRAM_BTR_POS_DATLAT, 4, 0);// 同步专用, 异步 SRAM 恒 0
-		btr.maset(_SRAM_BTR_POS_ACCMOD, 2, (stduint)timing.accessMode);
-
-		// ---- FMC_NORSRAM_Extended_Timing_Init (BWTR) ----
-		Reference bwtrx = bwtr(bidx);
-		if (Init.extendedMode) {
-			bwtrx.maset(_SRAM_BTR_POS_ADDSET, 4, extTiming.addressSetup);
-			bwtrx.maset(_SRAM_BTR_POS_ADDHLD, 4, extTiming.addressHold);
-			bwtrx.maset(_SRAM_BTR_POS_DATAST, 8, extTiming.dataSetup);
-			bwtrx.maset(_SRAM_BTR_POS_BUSTURN, 4, extTiming.busTurnAround);
-			bwtrx.maset(_SRAM_BTR_POS_ACCMOD, 2, (stduint)extTiming.accessMode);
-		} else {
-			bwtrx = 0x0FFFFFFF;
-		}
-
-		// ---- enable NORSRAM device (per-bank MBKEN) + FMC IP (global FMCEN) ----
-		bcr.setof(_SRAM_BCR_POS_MBKEN, true);
-		Reference(FMC_R_BASE).setof(_FMC_BCR1_FMCEN, true);
-
-		State = SRAMState::Ready;// H7 HAL 漏置 READY, 此处对齐 F4/MP13 正确语义
-		return true;
+		State = SRAMState::Ready; return true;
 	}
 
 	// AKA HAL_SRAM_DeInit + FMC_NORSRAM_DeInit
 	bool SRAM_t::canMode() {
-		stduint bidx = (stduint)Init.bank << 1;
-		// __FMC_NORSRAM_DISABLE: clear MBKEN
-		btcr(bidx).rstof(_SRAM_BCR_POS_MBKEN);
-		// FMC_NORSRAM_DeInit: reset BCR/BTR/BWTR
-		btcr(bidx) = (Init.bank == SRAMBank::Bank1) ? 0x000030DB : 0x000030D2;
-		btcr(bidx + 1) = 0x0FFFFFFF;
-		bwtr(bidx) = 0x0FFFFFFF;
-		// HAL_SRAM_MspDeInit: disable FMC clock
-		RCC[RCCReg::AHB3ENR].setof(12, false);// FMCEN
-		State = SRAMState::Reset;
-		return true;
+		if (State == SRAMState::Busy || !FMC.canNORSRAMMode(Init.bank)) return false;
+		State = SRAMState::Reset; return true;
 	}
 
 	// AKA HAL_SRAM_Read_8b/16b/32b + HAL_SRAM_Read_DMA
@@ -203,9 +164,7 @@ namespace uni {
 
 	// AKA HAL_SRAM_WriteOperation_Enable/Disable
 	bool SRAM_t::setWriteOperation(bool ena) {
-		if (State == SRAMState::Busy) return false;
-		State = SRAMState::Busy;
-		btcr((stduint)Init.bank << 1).setof(_SRAM_BCR_POS_WREN, ena);
+		if (State == SRAMState::Busy || !FMC.setNORSRAMWriteOperation(Init.bank, ena)) return false;
 		State = ena ? SRAMState::Ready : SRAMState::Protected;
 		return true;
 	}

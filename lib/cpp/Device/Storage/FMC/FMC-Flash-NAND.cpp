@@ -21,10 +21,11 @@
 */
 
 #include "../../../../../inc/cpp/Device/Storage/FMC/FMC-Flash-NAND.hpp"
-#include "../../../../../inc/cpp/Device/RCC/RCC"
+#include "../../../../../inc/cpp/Device/FMC"
 #include "../../../../../inc/cpp/Device/SysTick"
 #include "../../../../../inc/cpp/MCU/_ADDRESS/ADDR-STM32.h"
 #ifdef _MCU_STM32H7x
+extern volatile uint32 uwTickStep;
 #include "../../../../../inc/c/prochip/CortexM7.h"// __DSB (FMC command/address latch barrier)
 #endif
 
@@ -65,6 +66,15 @@ namespace uni {
 	static constexpr stduint _PCR_ECCPS   = 17; // 3 bits
 	static constexpr stduint _SR_FEMPT    = 6;
 
+	static bool CanWaitForECC() {
+		stduint exception, mask, priority, fault;
+		_ASM volatile("mrs %0, ipsr" : "=r"(exception));
+		_ASM volatile("mrs %0, primask" : "=r"(mask));
+		_ASM volatile("mrs %0, basepri" : "=r"(priority));
+		_ASM volatile("mrs %0, faultmask" : "=r"(fault));
+		return !exception && !mask && !priority && !fault && uwTickStep && SysTick::getFreq() && (SysTick::ref().CTRL & 3U) == 3U;
+	}
+
 	// command/address/data window accessors (memory-mapped byte lanes, like HAL; __DSB latches each)
 	static inline void _nand_cmd(stduint base, uint8 c)   { *(volatile uint8_t*)(base + _NAND_CMD_AREA) = c; __DSB(); }
 	static inline void _nand_addr(stduint base, uint8 a)  { *(volatile uint8_t*)(base + _NAND_ADDR_AREA) = a; __DSB(); }
@@ -92,9 +102,9 @@ namespace uni {
 
 	// AKA HAL_NAND_Init + HAL_NAND_ConfigDevice + FMC_NAND_Init + CommonSpace/AttributeSpace_Timing_Init + __FMC_NAND_ENABLE + __FMC_ENABLE
 	bool FMC_NAND_t::setMode(const NANDConfig& cfg) {
+		if (State == NANDState::Busy || byte(cfg.data_bus) > 1 || cfg.tclr_setup_time > 15 || cfg.tar_setup_time > 15 ||
+			(cfg.ecc_page_size & ~stduint(7U << _PCR_ECCPS)) || (cfg.ecc_page_size >> _PCR_ECCPS) > 5 || !FMC.enClock()) return false;
 		Config = cfg;
-		// HAL_NAND_MspInit: enable FMC clock (D1 AHB3)
-		RCC[RCCReg::AHB3ENR].setof(12); // FMCEN
 		State = NANDState::Busy;
 
 		// ---- FMC_NAND_Init (PCR) ----
@@ -142,13 +152,13 @@ namespace uni {
 
 	// AKA HAL_NAND_DeInit + FMC_NAND_DeInit
 	bool FMC_NAND_t::canMode() {
+		if (State == NANDState::Busy || !FMC.enClock()) return false;
 		// FMC_NAND_DeInit: disable bank + reset registers
 		(*this)[NandReg::PCR].rstof(_PCR_PBKEN);
 		(*this)[NandReg::PCR]  = 0x00000018U;
 		(*this)[NandReg::SR]   = 0x00000040U;
 		(*this)[NandReg::PMEM] = 0xFCFCFCFCU;
 		(*this)[NandReg::PATT] = 0xFCFCFCFCU;
-		RCC[RCCReg::AHB3ENR].setof(12, false); // FMCEN off
 		State = NANDState::Reset;
 		return true;
 	}
@@ -334,16 +344,18 @@ namespace uni {
 	}
 
 	// AKA HAL_NAND_GetECC (wait SR.FEMPT then read ECCR)
-	bool FMC_NAND_t::getECC(stduint& ecc, stduint timeout) {
-		if (State == NANDState::Busy) return false;
+	bool FMC_NAND_t::getECC(stduint& ecc, stduint timeout_ms) {
+		if (State == NANDState::Busy || timeout_ms > _FMC_TIMEOUT_FOREVER) return false;
 		State = NANDState::Busy;
-		stduint guard = (timeout == 0xFFFFFFFFU) ? _NAND_WRITE_TIMEOUT : (timeout + 1);
+		const uint32 start_ms = uint32(SysTick::getTick());
 		while (!(*this)[NandReg::SR].bitof(_SR_FEMPT)) {
-			if (--guard == 0) { State = NANDState::Ready; return false; }
+			// Unsigned elapsed milliseconds remain valid across the 32-bit timer wrap.
+			if (timeout_ms != _FMC_TIMEOUT_FOREVER && (!CanWaitForECC() || uint32(uint32(SysTick::getTick()) - start_ms) >= timeout_ms)) {
+				State = NANDState::Ready; return false;
+			}
 		}
 		ecc = (*this)[NandReg::ECCR];
-		State = NANDState::Ready;
-		return true;
+		State = NANDState::Ready; return true;
 	}
 
 	// ---- StorageTrait (raw NAND; 1 block = 1 page main area) ----

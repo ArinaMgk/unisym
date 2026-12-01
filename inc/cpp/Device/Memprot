@@ -1,0 +1,53 @@
+// ASCII CPP-ISO11 TAB4 LF
+// Docutitle: [Device] Memory Protection
+// Codifiers: @ArinaMgk
+// Attribute: Arn-Covenant Any-Architect Env-Freestanding Non-Dependence
+// Copyright: UNISYM, under Apache License 2.0
+
+#ifndef _INC_DEVICE_MEMPROT
+#define _INC_DEVICE_MEMPROT
+#include "../unisym"
+#include "../../c/driver/_predefine/predef.memprot.hpp"
+#if defined(_MCU_STM32H7x)
+namespace uni {
+	enum class MemprotAccess : byte {
+		None, PrivilegedReadWrite, PrivilegedReadWriteUserReadOnly,
+		ReadWrite, PrivilegedReadOnly, ReadOnly
+	};
+	enum class MemprotMemory : byte {
+		StronglyOrdered, Device, NormalNonCacheable,
+		NormalWriteThrough, NormalWriteBack, NormalWriteBackAllocate
+	};
+	struct MemprotConfig_t {
+		bool privileged_default = true;
+		bool hardfault_nmi = false;
+	};
+	struct MemprotRegion_t {
+		byte number = 0;
+		bool enable = true;
+		stduint base_address = 0;
+		uint64 size_bytes = 0;
+		MemprotAccess access = MemprotAccess::None;
+		MemprotMemory memory = MemprotMemory::NormalNonCacheable;
+		bool executable = false;
+		bool shareable = false;
+		byte subregion_disable = 0;
+	};
+	// Current-core protection only; the caller coordinates DMA, cache and live memory users.
+	class Memprot_t {
+	public:
+		// Enable/disable protection and MemManage fault delivery, with architecture-required barriers.
+		bool enAble(bool enable = true, const MemprotConfig_t& config = MemprotConfig_t());
+		// Query the current core's MPU enable bit.
+		bool isAble() const;
+		// Read the number of hardware data regions; zero means protection is unavailable.
+		byte getRegionCount() const;
+		// Validate before changing any register; enable=false ignores all fields except number.
+		bool setRegion(const MemprotRegion_t& region);
+		// Read raw RNR/RBAR/RASR under a short critical section and restore RNR; invalid numbers leave outputs unchanged.
+		bool getRegion(byte number, uint32& selected, uint32& base, uint32& attributes) const;
+	};
+	extern Memprot_t Memprot;
+}
+#endif
+#endif

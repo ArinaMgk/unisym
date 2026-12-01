@@ -128,6 +128,10 @@ namespace uni {
 		SRAMDataWidth dataWidth = SRAMDataWidth::W16; // MWID
 		bool writeOperation = true;             // WREN
 		bool extendedMode = false;              // EXTMOD
+		bool burst_read = false, write_burst = false;
+		bool wait_signal = false, wait_signal_high = false, wait_before = true;
+		bool asynchronous_wait = false;
+		uint16 page_size = 0;
 	};
 	// ---- AKA FMC_NORSRAM_TimingTypeDef (trimmed to async SRAM fields) ----
 	struct SRAMTiming {
@@ -136,7 +140,39 @@ namespace uni {
 		byte dataSetup = 1;          // DATAST
 		byte busTurnAround = 0;      // BUSTURN
 		SRAMAccess accessMode = SRAMAccess::ModeA; // ACCMOD
+		byte clock_divider = 0, data_latency = 2; // Cycles; zero divider is asynchronous/inherited.
 	};
+
+	// RM0433/RM0399/RM0455/RM0468: complete NORSRAM bank configuration; global clock/FIFO are FMC-owned.
+	enum class FMCNORSRAMMemory : byte { SRAM = 0, PSRAM = 1, NOR = 2 };
+	struct FMCNORSRAMConfig_t {
+		SRAMBank bank = SRAMBank::Bank1;
+		FMCNORSRAMMemory memory = FMCNORSRAMMemory::SRAM;
+		SRAMDataWidth data_width = SRAMDataWidth::W16;
+		bool data_address_mux = false, write_operation = true, extended_mode = false;
+		bool burst_read = false, write_burst = false;
+		bool wait_signal = false, wait_signal_high = false, wait_before = true;
+		bool asynchronous_wait = false;
+		uint16 page_size = 0;
+	};
+	struct FMCNORSRAMTiming_t {
+		byte address_setup = 0, address_hold = 1, data_setup = 1, bus_turn_around = 0;
+		SRAMAccess access_mode = SRAMAccess::ModeA;
+		// Zero keeps the legacy asynchronous encoding, or inherits an enabled continuous clock.
+		byte clock_divider = 0;
+		byte data_latency = 2;
+	};
+	#define _FMC_CLOCK_ENABLE_POSITION 12U
+	#define _FMC_TIMING_RESET 0x0FFFFFFFU
+	#define _FMC_BANK1_RESET 0x000030DBU
+	#define _FMC_BANK_RESET 0x000030D2U
+	#define _FMC_SDRAM_MODE_NORMAL 0U
+	#define _FMC_SDRAM_MODE_SELF_REFRESH 1U
+	#define _FMC_SDRAM_MODE_POWER_DOWN 2U
+	#define _FMC_TIMEOUT_FOREVER 0xFFFFFFFFU
+	#ifndef _FMC_NAND_ECC_TIMEOUT_MS
+	#define _FMC_NAND_ECC_TIMEOUT_MS 1000U
+	#endif
 
 	// ---- BCR bit positions ----
 	#define _SRAM_BCR_POS_MBKEN      0

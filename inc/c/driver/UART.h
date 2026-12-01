@@ -37,6 +37,10 @@
 #include "../../cpp/trait/XstreamTrait.hpp"
 #include "_predefine/predef.xart.hpp"
 
+#if defined(_MCU_STM32H7x)
+void _HandlerIRQ_XART(byte art_id);
+#endif
+
 namespace uni {
 	enum class UARTCheck {
 		None, Odd, Even, Mark
@@ -47,6 +51,8 @@ namespace uni {
 
 	class DMAStream; // forward declaration for UART DMA integration
 #if defined(_MCU_STM32H7x)
+	class SMARTCARD_t;
+	class IRDA_t;
 	// AKA HAL_UART_StateTypeDef
 	enum class XARTState : byte {
 		Reset,
@@ -94,6 +100,22 @@ namespace uni {
 		#endif
 		public Console_t
 	{
+	#if defined(_MCU_STM32H7x)
+	private:
+		friend class SMARTCARD_t;
+		friend class IRDA_t;
+		friend void ::_HandlerIRQ_XART(byte art_id);
+		// Claim this hardware only when ordinary transfers are idle; do not change its registers.
+		// Serialize mode changes on the owning core; claim only a disabled, idle UART/USART.
+		bool AcquireMode(pureptr_t owner, void (*handler)(pureptr_t));
+		// Stop mode-specific transfers and disable its interrupt sources before releasing ownership.
+		// The owner must stop its transfers and interrupts before releasing the hardware.
+		bool ReleaseMode(pureptr_t owner);
+		// Return true when the interrupt belongs to the mode owner.
+		static bool DispatchMode(byte id);
+	protected:
+		pureptr_t getModeOwner() const;
+	#endif
 	public:
 		#if defined(_MCU_STM32)
 		bool auto_setmode_apio = true;// Configure default GPIO during mode initialization.
@@ -342,6 +364,8 @@ namespace uni {
 		void ResumeDMA();
 		void StopDMA();
 		stduint getDMARequestID(bool is_tx) const;
+		// Read the selected UART/USART kernel clock source without modifying the peripheral.
+		UART_CLKSRC getClockSource() const;
 		// AKA HAL_UART_Abort (blocking): disable all IE + DMA, release locks
 		bool Abort();
 		// AKA HAL_UART_Abort_IT (non-blocking): disable all IE, release locks; DMA abort via AbortRupt
@@ -432,6 +456,10 @@ namespace uni {
 
 namespace uni {
 	extern USART_t XART1, XART2, XART3, XART6;
+	#if defined(_MCU_STM32H7x)
+	extern UART_t XART9; // Available only on the corresponding H72/73 and H7A/B models.
+	extern USART_t XART10; // Check getAddress() before using a model-dependent instance.
+	#endif
 	extern UART_t  XART4, XART5, XART7, XART8;
 }
 
@@ -454,6 +482,10 @@ namespace uni {
 			case 6: return (pureptr_t)&XART6;
 			case 7: return (pureptr_t)&XART7;
 			case 8: return (pureptr_t)&XART8;
+			#if defined(_MCU_STM32H7x)
+			case 9: return XART9.getAddress() ? (pureptr_t)&XART9 : nullptr;
+			case 10: return XART10.getAddress() ? (pureptr_t)&XART10 : nullptr;
+			#endif
 			#endif
 			default: return 0;
 			}
@@ -462,6 +494,9 @@ namespace uni {
 			return id == 1 || id == 2 || id == 3
 			#if defined(_MCU_STM32F4x) || defined(_MCU_STM32H7x) || defined(_MPU_STM32MP13)
 				|| id == 6
+				#if defined(_MCU_STM32H7x)
+				|| (id == 10 && XART10.getAddress())
+				#endif
 			#endif
 				;
 		}

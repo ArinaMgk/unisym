@@ -1664,6 +1664,14 @@ namespace uni {
 		(void)uint32(RCC[RCCReg::AHB1ENR]);
 		__DSB();
 	}
+	Request_t ETH_t::getRequest() const { return IRQ_ETH; }
+	bool ETH_t::isAble() const {
+		if (!device_present()) return false;
+		const auto ahb1_enable = RCC[RCCReg::AHB1ENR];
+		return ahb1_enable.bitof(_ETH_RCC_MAC_POS) &&
+			ahb1_enable.bitof(_ETH_RCC_TRANSMIT_POS) &&
+			ahb1_enable.bitof(_ETH_RCC_RECEIVE_POS);
+	}
 	void ETH_t::setInterrupt(Handler_t handler) const { const_cast<ETH_t*>(this)->handler_receive = handler; }
 	void ETH_t::setInterruptPriority(byte preempt, byte sub_priority) const {
 		NVIC.setPriority(IRQ_ETH, preempt, sub_priority);

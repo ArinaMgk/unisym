@@ -1,4 +1,8 @@
 #include "../../../../inc/cpp/Device/TIM"
+#if defined(_MCU_STM32H7x)
+#include "../../../../inc/cpp/Device/RCC/TIM-LowPow.hpp"
+#include "../../../../inc/cpp/Device/RCC/TIM-HigRes.hpp"
+#endif
 
 
 
@@ -40,6 +44,13 @@ _ESYM_C{
 	void TIM8_CC_IRQHandler(void) { _HandlerIRQ_TIMx(1, 8); }
 	void TIM6_DAC_IRQHandler(void) { _HandlerIRQ_TIMx(0, 6); }
 	void TIM7_IRQHandler(void) { _HandlerIRQ_TIMx(0, 7); }
+	void HRTIM1_Master_IRQHandler(void) { _HandlerIRQ_HRTIM(5); }
+	void HRTIM1_TIMA_IRQHandler(void) { _HandlerIRQ_HRTIM(0); }
+	void HRTIM1_TIMB_IRQHandler(void) { _HandlerIRQ_HRTIM(1); }
+	void HRTIM1_TIMC_IRQHandler(void) { _HandlerIRQ_HRTIM(2); }
+	void HRTIM1_TIMD_IRQHandler(void) { _HandlerIRQ_HRTIM(3); }
+	void HRTIM1_TIME_IRQHandler(void) { _HandlerIRQ_HRTIM(4); }
+	void HRTIM1_FLT_IRQHandler(void) { _HandlerIRQ_HRTIM(6); }
 #elif defined(_MPU_STM32MP13)
 	void TIM1_BRK_IRQHandler(void) { _HandlerIRQ_TIMx(3, 1); }
 	void TIM1_UP_IRQHandler(void) { _HandlerIRQ_TIMx(2, 1); }
@@ -58,11 +69,31 @@ _ESYM_C{
 	void TIM16_IRQHandler(void) {}
 	void TIM17_IRQHandler(void) {}
 	// Low Power Timer
-	void LPTIM1_IRQHandler(void) {}
-	void LPTIM2_IRQHandler(void) {}
-	void LPTIM3_IRQHandler(void) {}
-	void LPTIM4_IRQHandler(void) {}
-	void LPTIM5_IRQHandler(void) {}
+	void LPTIM1_IRQHandler(void) {
+#if defined(_MCU_STM32H7x)
+		_HandlerIRQ_LPTIM(1);
+#endif
+	}
+	void LPTIM2_IRQHandler(void) {
+#if defined(_MCU_STM32H7x)
+		_HandlerIRQ_LPTIM(2);
+#endif
+	}
+	void LPTIM3_IRQHandler(void) {
+#if defined(_MCU_STM32H7x)
+		_HandlerIRQ_LPTIM(3);
+#endif
+	}
+	void LPTIM4_IRQHandler(void) {
+#if defined(_MCU_STM32H7x)
+		_HandlerIRQ_LPTIM(4);
+#endif
+	}
+	void LPTIM5_IRQHandler(void) {
+#if defined(_MCU_STM32H7x)
+		_HandlerIRQ_LPTIM(5);
+#endif
+	}
 #endif
 }
 #endif

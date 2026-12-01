@@ -535,6 +535,46 @@
               <FileType>8</FileType>
               <FilePath>..\..\..\lib\cpp\Device\AFIO.cpp</FilePath>
             </File>
+            <File>
+              <FileName>TIM-HigRes.cpp</FileName>
+              <FileType>8</FileType>
+              <FilePath>..\..\..\lib\cpp\Device\RCC\TIM-HigRes.cpp</FilePath>
+            </File>
+            <File>
+              <FileName>TIM-LowPow.cpp</FileName>
+              <FileType>8</FileType>
+              <FilePath>..\..\..\lib\cpp\Device\RCC\TIM-LowPow.cpp</FilePath>
+            </File>
+            <File>
+              <FileName>UART-Smartcard.cpp</FileName>
+              <FileType>8</FileType>
+              <FilePath>..\..\..\lib\cpp\Device\Bus\Serial\UART-Smartcard.cpp</FilePath>
+            </File>
+            <File>
+              <FileName>UART-IrDA.cpp</FileName>
+              <FileType>8</FileType>
+              <FilePath>..\..\..\lib\cpp\Device\Bus\Serial\UART-IrDA.cpp</FilePath>
+            </File>
+            <File>
+              <FileName>SWP-MI.cpp</FileName>
+              <FileType>8</FileType>
+              <FilePath>..\..\..\lib\cpp\Device\Bus\Serial\SWP-MI.cpp</FilePath>
+            </File>
+            <File>
+              <FileName>MDIO-Slaver.cpp</FileName>
+              <FileType>8</FileType>
+              <FilePath>..\..\..\lib\cpp\Device\Bus\Serial\MDIO-Slaver.cpp</FilePath>
+            </File>
+            <File>
+              <FileName>IIC-SMBUS.cpp</FileName>
+              <FileType>8</FileType>
+              <FilePath>..\..\..\lib\cpp\Device\Bus\Serial\IIC-SMBUS.cpp</FilePath>
+            </File>
+            <File>
+              <FileName>DFSDM.cpp</FileName>
+              <FileType>8</FileType>
+              <FilePath>..\..\..\lib\cpp\Device\Circuit\DFSDM.cpp</FilePath>
+            </File>
           </Files>
         </Group>
         <Group>
@@ -720,6 +760,11 @@
               <FileName>fromherp.c</FileName>
               <FileType>1</FileType>
               <FilePath>..\..\..\lib\c\datime\fromherp.c</FilePath>
+            </File>
+            <File>
+              <FileName>Memprot.cpp</FileName>
+              <FileType>8</FileType>
+              <FilePath>..\..\..\lib\cpp\Device\Memprot.cpp</FilePath>
             </File>
           </Files>
         </Group>

@@ -313,6 +313,16 @@ namespace uni {
 		bool _DmaTxStart(pureptr_t mem, pureptr_t peri, stduint ndtr);
 		bool _DmaRxStart(pureptr_t peri, pureptr_t mem, stduint ndtr);
 	public:
+		#if defined(_MCU_STM32H7x)
+		friend class SMBUS_t;
+	private:
+		bool HasSMBusOwner() const;
+	public:
+		// Validate the model, enable its clock and claim a disabled controller; share the event/error IRQs.
+		bool AcquireSMBus(pureptr_t owner, void (*event)(pureptr_t), void (*error)(pureptr_t));
+		// Release only the matching owner after the controller has been disabled.
+		bool ReleaseSMBus(pureptr_t owner);
+		#endif
 		Reference operator[] (IICReg reg);
 		bool enClock(bool ena = true);
 		bool enAble(bool ena = true);
@@ -373,11 +383,12 @@ namespace uni {
 		#endif
 	};
 	#if defined(_MCU_STM32H7x)
-	extern IIC_HARD IIC1, IIC2, IIC3, IIC4;
+	extern IIC_HARD IIC1, IIC2, IIC3, IIC4, IIC5;
 	#define I2C1 IIC1
 	#define I2C2 IIC2
 	#define I2C3 IIC3
 	#define I2C4 IIC4
+	#define I2C5 IIC5
 	#elif defined(_MPU_STM32MP13)
 	extern IIC_HARD IIC1, IIC2, IIC3, IIC4, IIC5;
 	#define I2C1 IIC1

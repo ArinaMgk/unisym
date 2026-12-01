@@ -52,6 +52,9 @@ static const _TEMP stduint block_bytes { BLOCKSIZE };
 #define SDMMC_MAXERASETIMEOUT              ((uint32_t)63000U)     // Max erase Timeout 63 s
 #define SDMMC_STOPTRANSFERTIMEOUT          ((uint32_t)100000000U) // Timeout for STOP TRANSMISSION command
 
+extern "C" char _IDN_BOARD[16];
+extern volatile uint32 uwTickStep;
+
 namespace uni {
 #if defined(_MPU_STM32MP13) || defined(_MCU_STM32H7x)
 #if defined(_MPU_STM32MP13)
@@ -70,6 +73,113 @@ namespace uni {
 	SecureDigitalCard_t SDCard2(2);
 
 #if defined(_MCU_STM32H7x)
+	namespace {
+		volatile byte busy_ports = 0;
+		class RegisterGuard {
+			stduint mask;
+		public:
+			RegisterGuard() { _ASM volatile("mrs %0, primask\n\tcpsid i" : "=r"(mask) : : "memory"); }
+			~RegisterGuard() { if (!mask) _ASM volatile("cpsie i" : : : "memory"); }
+		};
+		class PortGuard {
+			byte mask;
+		public:
+			explicit PortGuard(byte port) : mask(byte(1U << port)) {
+				RegisterGuard guard;
+				if (busy_ports & mask) mask = 0;
+				else busy_ports |= mask;
+			}
+			~PortGuard() { RegisterGuard guard; busy_ports &= byte(~mask); }
+			bool isAble() const { return mask != 0; }
+		};
+		bool ClockEnabled(byte port) {
+			switch (port) {
+			case _DLYB_PORT_SDMMC1: return RCC[RCCReg::AHB3ENR].bitof(_DLYB_SDMMC1_RCC_POS);
+			case _DLYB_PORT_SDMMC2: return RCC[RCCReg::AHB2ENR].bitof(_DLYB_SDMMC2_RCC_POS);
+			case _DLYB_PORT_QUADSPI: return RCC[RCCReg::AHB3ENR].bitof(_DLYB_QUADSPI_RCC_POS);
+			default: return false;
+			}
+		}
+		bool Idle(byte port) {
+			if (port == _DLYB_PORT_QUADSPI) {
+				return !Reference(_DLYB_QUADSPI_PARENT_BASE + _DLYB_QSPI_SR).bitof(_DLYB_QSPI_SR_POS_BUSY) &&
+					!Reference(_DLYB_QUADSPI_PARENT_BASE + _DLYB_QSPI_CR).bitof(_DLYB_QSPI_CR_POS_DMAEN) &&
+					Reference(_DLYB_QUADSPI_PARENT_BASE + _DLYB_QSPI_CCR).masof(_DLYB_QSPI_CCR_POS_FMODE, 2) != _DLYB_QSPI_FMODE_MEMORY_MAPPED;
+			}
+			const stduint base = port == _DLYB_PORT_SDMMC1 ? _DLYB_SDMMC1_PARENT_BASE : _DLYB_SDMMC2_PARENT_BASE;
+			return !Reference(base + _DLYB_SD_STA).bitof(_DLYB_SD_STA_POS_DPSMACT) &&
+				!Reference(base + _DLYB_SD_STA).bitof(_DLYB_SD_STA_POS_CPSMACT) &&
+				!Reference(base + _DLYB_SD_CMD).bitof(_DLYB_SD_CMD_POS_CPSMEN) &&
+				!Reference(base + _DLYB_SD_DCTRL).bitof(_DLYB_SD_DCTRL_POS_DTEN) &&
+				!Reference(base + _DLYB_SD_IDMACTRL).bitof(_DLYB_SD_IDMA_POS_ENABLE);
+		}
+		bool CanWait() {
+			stduint exception, mask, priority, fault;
+			_ASM volatile("mrs %0, ipsr" : "=r"(exception));
+			_ASM volatile("mrs %0, primask" : "=r"(mask));
+			_ASM volatile("mrs %0, basepri" : "=r"(priority));
+			_ASM volatile("mrs %0, faultmask" : "=r"(fault));
+			const stduint hz = SysTick::getFreq();
+			return !exception && !mask && !priority && !fault && hz && hz <= _DLYB_MILLISECONDS_PER_SECOND &&
+				_DLYB_MILLISECONDS_PER_SECOND % hz == 0 && uwTickStep == _DLYB_MILLISECONDS_PER_SECOND / hz &&
+				(SysTick::ref().CTRL & 3U) == 3U;
+		}
+		bool Settle() {
+			const uint32 start_ms = uint32(SysTick::getTick());
+			// Add one tick quantum so a call just before an interrupt still waits at least SETTLE_MS.
+			const uint32 wait_ms = _DLYB_SETTLE_MS + uwTickStep;
+			while (uint32(uint32(SysTick::getTick()) - start_ms) < wait_ms) {
+				if (!CanWait()) return false;
+			}
+			return true;
+		}
+	stduint DelayBlockAddress(byte port) {
+		if (_IDN_BOARD[0] != 'S' || _IDN_BOARD[5] != 'H' || _IDN_BOARD[6] != '7') return 0;
+		const char a = _IDN_BOARD[7], b = _IDN_BOARD[8];
+		const bool quad = (a == '4' && (b == '2' || b == '3' || b == '5' || b == '7')) ||
+			(a == '5' && (b == '0' || b == '3' || b == '5' || b == '7'));
+		const bool octal = (a == '2' && (b == '3' || b == '5')) || (a == '3' && (b == '0' || b == '3' || b == '5')) ||
+			(a == 'A' && b == '3') || (a == 'B' && (b == '0' || b == '3'));
+		if (!quad && !octal) return 0;
+		switch (port) {
+		case _DLYB_PORT_SDMMC1: return _DLYB_SDMMC1_BASE;
+		case _DLYB_PORT_SDMMC2: return _DLYB_SDMMC2_BASE;
+		case _DLYB_PORT_QUADSPI: return quad ? _DLYB_QUADSPI_BASE : 0;
+		default: return 0;
+		}
+	}
+	bool DelayBlockEnable(byte port, bool enable) {
+		const stduint base = DelayBlockAddress(port);
+		if (!base || !ClockEnabled(port)) return false;
+		PortGuard guard(port);
+		if (!guard.isAble() || !Idle(port)) return false;
+		Reference control(base + _DLYB_CR), config(base + _DLYB_CFGR);
+		if (!enable) { control = 0; return true; }
+		if (!CanWait()) { control = 0; return false; }
+		control = (1U << _DLYB_CR_DEN_POS) | (1U << _DLYB_CR_SEN_POS);
+		// RM0433 DLYB tuning: measure the delay line, then select the middle output phase.
+		for (uint32 unit = 0; unit < _DLYB_UNIT_COUNT; ++unit) {
+			config = _DLYB_MEASUREMENT_PHASE | (unit << _DLYB_CFGR_UNIT_POS);
+			if (!Settle() || !ClockEnabled(port)) break;
+			const uint32 length = config.masof(_DLYB_CFGR_LNG_POS, _DLYB_CFGR_LNG_WIDTH);
+			if (!config.bitof(_DLYB_CFGR_LNGF_POS) || !length || length == _DLYB_INVALID_LENGTH) continue;
+			uint32 top = _DLYB_LENGTH_SEARCH_TOP;
+			while (top && !(length >> top)) --top;
+			if (!top) break;
+			config.maset(_DLYB_CFGR_SEL_POS, _DLYB_CFGR_SEL_WIDTH, top / 2 + 1);
+			control = 1U << _DLYB_CR_DEN_POS;
+			return true;
+		}
+		if (ClockEnabled(port)) control = 0;
+		return false;
+	}
+	bool DelayBlockEnabled(byte port) {
+		const stduint base = DelayBlockAddress(port);
+		return base && ClockEnabled(port) && Reference(base + _DLYB_CR).bitof(_DLYB_CR_DEN_POS) &&
+			!Reference(base + _DLYB_CR).bitof(_DLYB_CR_SEN_POS);
+	}
+	}
+
 	static bool sdmmc_getClockGate(byte id, RCCReg::RCCReg& reg, unsigned& bit) {
 		switch (id) {
 		case 1: reg = RCCReg::AHB3ENR; bit = 16; return true;// SDMMC1EN
@@ -96,6 +206,13 @@ namespace uni {
 		RCCReg::RCCReg reg;
 		unsigned bit;
 		if (sdmmc_getClockGate(getID(), reg, bit)) RCC[reg].setof(bit, enable);
+	}
+
+	bool SDMMC_t::enDelayBlock(bool enable) {
+		return DelayBlockEnable(getID(), enable);
+	}
+	bool SDMMC_t::isDelayBlockEnabled() const {
+		return DelayBlockEnabled(getID());
 	}
 #endif
 

@@ -1,4 +1,7 @@
 #include "../../../../inc/cpp/Device/DMA"
+#if defined(_MCU_STM32H7x)
+#include "../../../../inc/cpp/Device/BDMA"
+#endif
 
 #if defined(_MCU_STM32F1x)
 static void _HandlerIRQ_DMAChannelx(byte dma_id, byte chanx);
@@ -56,6 +59,7 @@ _ESYM_C{
 	void DMA2_Stream5_IRQHandler(void) { _HandlerIRQ_DMAStreamx(2, 5); }
 	void DMA2_Stream6_IRQHandler(void) { _HandlerIRQ_DMAStreamx(2, 6); }
 	void DMA2_Stream7_IRQHandler(void) { _HandlerIRQ_DMAStreamx(2, 7); }
+	void DMAMUX2_OVR_IRQHandler(void) { BDMA.HandleMuxIRQ(); }
 	void DMAMUX1_OVR_IRQHandler(void) {
 		// Iterate over all DMA streams (DMA1 + DMA2) and check DMAMUX overrun flags
 		for (byte dma_id = 1; dma_id <= 2; dma_id++) {

@@ -40,3 +40,7 @@ Cargo.lock
 # Keil
 DebugConfig
 *.uvgui*
+
+# Zig
+.zig-cache/
+zig-out/

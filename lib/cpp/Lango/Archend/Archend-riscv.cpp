@@ -385,12 +385,30 @@ ArchendLineResult ArchendRISCV::ProcessInstruction(AssemblySession& session,
 		int64_t instruction_offset = offset;
 		for (unsigned item = 0; item < sequence.count; item++) {
 			RISCVEncodingResult& encoded = sequence.instructions[item];
+			if (encoded.existing_storage) {
+				uint8_t bytes[4] = {
+					static_cast<uint8_t>(encoded.encoding),
+					static_cast<uint8_t>(encoded.encoding >> 8),
+					static_cast<uint8_t>(encoded.encoding >> 16),
+					static_cast<uint8_t>(encoded.encoding >> 24)
+				};
+				uni::CodeendOutput output {
+					session.Location.segment,
+					bytes,
+					uni::CodeendOutputType::RawData,
+					encoded.size
+				};
+				session.Listing->EmitCode(instruction_offset, output);
+				codeend.Emit(output);
+			}
 			if (encoded.fixup != RISCVFixupKind::None) {
 				bool paired = encoded.pair_role != RISCVFixupPairRole::None;
 				bool pair_fixup = encoded.fixup == RISCVFixupKind::GotHigh ||
 					encoded.fixup == RISCVFixupKind::PcRelativeHigh ||
 					encoded.fixup == RISCVFixupKind::PcRelativeLowI ||
-					encoded.fixup == RISCVFixupKind::PcRelativeLowS;
+					encoded.fixup == RISCVFixupKind::PcRelativeLowS ||
+					encoded.fixup == RISCVFixupKind::TLSGlobalDynamicHigh ||
+					encoded.fixup == RISCVFixupKind::TLSInitialExecHigh;
 				if (paired != pair_fixup) {
 					aasm_log(_LOG_PANIC,
 						"RISC-V paired fixup metadata is inconsistent");
@@ -460,6 +478,26 @@ ArchendLineResult ArchendRISCV::ProcessInstruction(AssemblySession& session,
 					kind = uni::CodeFixupKind::PageOffset;
 					encoding = {32, 12, 7, 0, true};
 					break;
+				case RISCVFixupKind::TLSGlobalDynamicHigh:
+					kind = uni::CodeFixupKind::Tls;
+					encoding = {32, 20, 12, 12, true};
+					break;
+				case RISCVFixupKind::TLSInitialExecHigh:
+					kind = uni::CodeFixupKind::Tls;
+					encoding = {32, 20, 12, 12, true};
+					break;
+				case RISCVFixupKind::TLSLocalExecHigh:
+					kind = uni::CodeFixupKind::Tls;
+					encoding = {32, 20, 12, 12, true};
+					break;
+				case RISCVFixupKind::TLSLocalExecLowI:
+					kind = uni::CodeFixupKind::Tls;
+					encoding = {32, 12, 20, 0, true};
+					break;
+				case RISCVFixupKind::TLSLocalExecAdd:
+					kind = uni::CodeFixupKind::Tls;
+					encoding = {32, 0, 0, 0, false};
+					break;
 				default:
 					aasm_log(_LOG_PANIC, "invalid RISC-V fixup kind");
 					result.valid = false;
@@ -478,7 +516,8 @@ ArchendLineResult ArchendRISCV::ProcessInstruction(AssemblySession& session,
 					encoded.target.wrt,
 					static_cast<uint32_t>(ArchitectureKind::RISCV),
 					{
-						paired ? session.Location.segment : NO_SEG,
+						static_cast<int32_t>(paired ?
+							session.Location.segment : NO_SEG),
 						encoded.pair_offset,
 						encoded.pair_role == RISCVFixupPairRole::Head ?
 							uni::CodeFixupPairRole::Head :
@@ -494,6 +533,20 @@ ArchendLineResult ArchendRISCV::ProcessInstruction(AssemblySession& session,
 					fixup.target.offset = encoded.target.symbol_offset;
 					fixup.target.global = encoded.target.global;
 				}
+				switch (encoded.fixup) {
+				case RISCVFixupKind::TLSGlobalDynamicHigh:
+				case RISCVFixupKind::TLSInitialExecHigh:
+				case RISCVFixupKind::TLSLocalExecHigh:
+				case RISCVFixupKind::TLSLocalExecLowI:
+				case RISCVFixupKind::TLSLocalExecAdd:
+					fixup.architecture_relocation_kind =
+						static_cast<uint32_t>(encoded.fixup);
+					break;
+				default:
+					break;
+				}
+				if (encoded.fixup == RISCVFixupKind::TLSLocalExecAdd)
+					fixup.placement = uni::CodeFixupPlacement::ExistingStorage;
 				session.Listing->EmitFixup(fixup);
 				codeend.EmitFixup(fixup);
 				instruction_offset += encoded.size;

@@ -2435,3 +2435,52 @@ CheckRISCVELFMetadata()
 	Pass "RISC-V ELF ABI and attributes"
 }
 
+CheckRISCVELFTLS()
+{
+	for Bits in 32 64; do
+		if [ "$Bits" -eq 32 ]; then
+			Format=elf32
+		else
+			Format=elf64
+		fi
+		Source="$RepositoryDirectory/demo/test/clover/arch-riscv$Bits/tls.asm"
+		Object="$WorkDirectory/riscv-tls$Bits.o"
+		Provider="$WorkDirectory/riscv-tls-provider$Bits.o"
+		Linked="$WorkDirectory/riscv-tls-linked$Bits.elf"
+		Relocations="$WorkDirectory/riscv-tls$Bits.relocations"
+		Symbols="$WorkDirectory/riscv-tls$Bits.symbols"
+		Sections="$WorkDirectory/riscv-tls$Bits.sections"
+		AssembleSuccess "riscv-tls$Bits" -march=riscv -f "$Format" \
+			-o "$Object" "$Source"
+		AssembleSuccess "riscv-tls-provider$Bits" -march=riscv -f "$Format" \
+			-o "$Provider" \
+			"$RepositoryDirectory/demo/test/clover/arch-riscv$Bits/tls-provider.asm"
+		LC_ALL=C readelf -rW "$Object" > "$Relocations"
+		LC_ALL=C readelf -sW "$Object" > "$Symbols"
+		LC_ALL=C readelf -SW "$Object" > "$Sections"
+		for Relocation in TLS_GD_HI20 TLS_GOT_HI20 TPREL_HI20 \
+			TPREL_ADD TPREL_LO12_I CALL_PLT; do
+			grep -Fq "R_RISCV_$Relocation" "$Relocations" || \
+				Fail "RISC-V ELF$Bits is missing $Relocation relocation"
+		done
+		grep -Eq 'TLS[[:space:]]+GLOBAL[[:space:]]+DEFAULT[[:space:]]+UND[[:space:]]+external_tls$' \
+			"$Symbols" || Fail "RISC-V ELF$Bits external TLS symbol type differs"
+		grep -Eq 'TLS[[:space:]]+GLOBAL[[:space:]]+DEFAULT[[:space:]]+.*local_tls$' \
+			"$Symbols" || Fail "RISC-V ELF$Bits defined TLS symbol type differs"
+		grep -Eq 'TLS[[:space:]]+LOCAL[[:space:]]+DEFAULT[[:space:]]+.*local_only_tls$' \
+			"$Symbols" || Fail "RISC-V ELF$Bits local TLS symbol type differs"
+		grep -Eq '[[:space:]]\.tdata[[:space:]].*WAT' "$Sections" || \
+			Fail "RISC-V ELF$Bits .tdata TLS section flags differ"
+		grep -Eq '[[:space:]]\.tbss[[:space:]].*WAT' "$Sections" || \
+			Fail "RISC-V ELF$Bits .tbss TLS section flags differ"
+		if [ "$Bits" -eq 32 ]; then
+			LinkSuccess "riscv-tls-linked$Bits" ld.lld -m elf32lriscv \
+				-e tls_global_dynamic -o "$Linked" "$Object" "$Provider"
+		else
+			LinkSuccess "riscv-tls-linked$Bits" ld.lld -m elf64lriscv \
+				-e tls_global_dynamic -o "$Linked" "$Object" "$Provider"
+		fi
+	done
+	Pass "RISC-V ELF32/ELF64 TLS relocations and symbols"
+}
+

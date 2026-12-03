@@ -34,7 +34,8 @@ bool IsAlias(const char* name)
 		"beqz", "call", "call_plt", "csrc", "csrci", "csrr", "csrs",
 		"csrsi", "csrw", "csrwi", "j", "jr", "la", "li", "mov",
 		"neg", "nop", "not", "ret", "seqz", "sext.b", "sext.h",
-		"sext.w", "tail", "zext.b", "zext.h", "zext.w"
+		"sext.w", "tail", "zext.b", "zext.h", "zext.w",
+		"la.tls.gd", "la.tls.ie", "la.tls.le"
 	};
 	for (const char* alias : aliases)
 		if (Equal(name, alias)) return true;
@@ -694,6 +695,21 @@ bool RISCVParser::Parse(AssemblySession& session, char* source,
 		instruction.operand_count = 1;
 		return RequireTarget(operands[0], parse_pass,
 			instruction.operands[0], 1);
+	}
+	if (Equal(mnemonic, "la.tls.gd") || Equal(mnemonic, "la.tls.ie") ||
+		Equal(mnemonic, "la.tls.le")) {
+		if (instruction.signedness != AssemblySignedness::Default)
+			goto bad_signedness;
+		if (count != 2) goto bad_count;
+		instruction.kind = Equal(mnemonic, "la.tls.gd") ?
+			RISCVInstructionKind::TLSGlobalDynamic :
+			(Equal(mnemonic, "la.tls.ie") ?
+				RISCVInstructionKind::TLSInitialExec :
+				RISCVInstructionKind::TLSLocalExec);
+		instruction.operand_count = 2;
+		return RequireRegister(operands[0], instruction.operands[0], 1) &&
+			RequireImmediate(operands[1], parse_pass,
+				instruction.operands[1], 2);
 	}
 	if (Equal(mnemonic, "li") || Equal(mnemonic, "la")) {
 		if (instruction.signedness != AssemblySignedness::Default)

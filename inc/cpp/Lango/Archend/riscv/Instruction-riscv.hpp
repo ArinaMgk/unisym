@@ -37,6 +37,9 @@ enum class RISCVInstructionKind : uint8_t {
 	LoadAddress,    // LA pseudo-instruction with an address expression.
 	Call,           // CALL expansion using the standard call relocation.
 	CallPlt,        // CALL_PLT expansion using the PLT call relocation.
+	TLSGlobalDynamic,
+	TLSInitialExec,
+	TLSLocalExec,
 	Tail,           // TAIL expansion using t1 as scratch and zero as link.
 	IntegerExtend   // Extension-aware integer sign or zero extension sequence.
 };
@@ -126,7 +129,12 @@ enum class RISCVFixupKind : uint8_t {
 	GotHigh,          // GOT-relative high relocation.
 	PcRelativeHigh,   // PC-relative high relocation.
 	PcRelativeLowI,   // PC-relative I-type low relocation.
-	PcRelativeLowS    // PC-relative S-type low relocation.
+	PcRelativeLowS,   // PC-relative S-type low relocation.
+	TLSGlobalDynamicHigh,
+	TLSInitialExecHigh,
+	TLSLocalExecHigh,
+	TLSLocalExecLowI,
+	TLSLocalExecAdd
 };
 
 enum class RISCVFixupPairRole : uint8_t {
@@ -142,6 +150,7 @@ struct RISCVEncodingResult {
 	RISCVValue target;
 	uint64_t pair_offset = 0;
 	RISCVFixupPairRole pair_role = RISCVFixupPairRole::None;
+	bool existing_storage = false;
 };
 
 struct RISCVEncodingSequence {

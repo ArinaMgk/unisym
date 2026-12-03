@@ -621,6 +621,7 @@ static void elf_deflabel(char *name, int32_t segment, int64_t offset,
 	int pos = strslen;
 	struct Symbol *sym;
 	bool special_used = false;
+	bool tls_symbol = false;
 
 #if defined(DEBUG) && DEBUG>2
 	fprintf(stderr,
@@ -741,6 +742,8 @@ static void elf_deflabel(char *name, int32_t segment, int64_t offset,
 			if (!n) break;
 			if (!StrCompareNInsensitive(special, "weak", n))
 				sym->weak = true;
+			else if (!StrCompareNInsensitive(special, "tls", n))
+				tls_symbol = true;
 			else if (!StrCompareNInsensitive(special, "hidden", n))
 				sym->other = STV_HIDDEN;
 			else if (!StrCompareNInsensitive(special, "protected", n))
@@ -787,6 +790,8 @@ static void elf_deflabel(char *name, int32_t segment, int64_t offset,
 					sym->type |= STT_OBJECT;
 				else if (!StrCompareNInsensitive(special, "notype", n))
 					sym->type |= STT_NOTYPE;
+				else if (!StrCompareNInsensitive(special, "tls", n))
+					tls_symbol = true;
 				else
 					aasm_log(_LOG_ERROR, "unrecognised symbol type `%.*s'",
 						  n, special);
@@ -846,13 +851,6 @@ static void elf_deflabel(char *name, int32_t segment, int64_t offset,
 				}
 				special_used = true;
 			}
-			/*
-			 * If TLS segment, mark symbol accordingly.
-			 */
-			if (sects[sym->section - 1]->flags & SHF_TLS) {
-				sym->type &= 0xf0;
-				sym->type |= STT_TLS;
-			}
 		}
 		sym->globnum = nglobs;
 		nglobs++;
@@ -861,6 +859,9 @@ static void elf_deflabel(char *name, int32_t segment, int64_t offset,
 
 	if (special && !special_used)
 		aasm_log(_LOG_ERROR, "no special symbol features supported here");
+	if (tls_symbol || (sym->section > 0 && sym->section <= nsects &&
+		(sects[sym->section - 1]->flags & SHF_TLS)))
+		sym->type = (sym->type & 0xf0) | STT_TLS;
 }
 
 static struct Section* elf_find_section(int32_t segment)
@@ -1151,7 +1152,8 @@ static void elf64_emit_riscv_fixup(const uni::CodeFixup& fixup)
 		aasm_log(_LOG_ERROR, "unsupported RISC-V ELF64 relocation");
 		return;
 	}
-	if ((type == R_RISCV_PCREL_HI20 || type == R_RISCV_GOT_HI20) &&
+	if ((type == R_RISCV_PCREL_HI20 || type == R_RISCV_GOT_HI20 ||
+		type == R_RISCV_TLS_GD_HI20 || type == R_RISCV_TLS_GOT_HI20) &&
 		(fixup.pair.role != uni::CodeFixupPairRole::Head ||
 		fixup.pair.section != fixup.section ||
 		fixup.pair.offset != fixup.offset)) {

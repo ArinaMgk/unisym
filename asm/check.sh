@@ -57,6 +57,7 @@ RunRISCVChecks()
 	CheckRISCVPseudoInstructions
 	CheckRISCVFloatingCompressedVector
 	CheckRISCVELFMetadata
+	CheckRISCVELFTLS
 }
 
 RunARM64Checks()

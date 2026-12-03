@@ -6,6 +6,7 @@
 #ifndef _MCCA
 
 #include "../../../../../inc/cpp/Lango/Archend/riscv/Target-riscv.hpp"
+#include "../../../../../inc/cpp/Lango/Archend/riscv/Instruction-riscv.hpp"
 #include "../../../../../inc/cpp/Format/Code.hpp"
 #include "../../../../../inc/cpp/Format/Code/ELF/ELF-riscv.hpp"
 
@@ -30,6 +31,23 @@ bool MatchesFixedWidthEncoding(const CodeFixup& fixup,
 
 int RISCVRelocationType(const CodeFixup& fixup)
 {
+	if (fixup.kind == CodeFixupKind::Tls) {
+		switch (static_cast<lango::RISCVFixupKind>(
+			fixup.architecture_relocation_kind)) {
+		case lango::RISCVFixupKind::TLSGlobalDynamicHigh:
+			return R_RISCV_TLS_GD_HI20;
+		case lango::RISCVFixupKind::TLSInitialExecHigh:
+			return R_RISCV_TLS_GOT_HI20;
+		case lango::RISCVFixupKind::TLSLocalExecHigh:
+			return R_RISCV_TPREL_HI20;
+		case lango::RISCVFixupKind::TLSLocalExecLowI:
+			return R_RISCV_TPREL_LO12_I;
+		case lango::RISCVFixupKind::TLSLocalExecAdd:
+			return R_RISCV_TPREL_ADD;
+		default:
+			return -1;
+		}
+	}
 	if (fixup.encoding.form == CodeFixupEncodingForm::UnsignedLeb128 &&
 		fixup.encoding.storage_bits >= 8 &&
 		fixup.encoding.storage_bits <= 80 &&
@@ -154,6 +172,11 @@ bool RISCVFixupSupportsRelaxation(const CodeFixup& fixup)
 	case R_RISCV_PCREL_HI20:
 	case R_RISCV_PCREL_LO12_I:
 	case R_RISCV_PCREL_LO12_S:
+	case R_RISCV_TLS_GOT_HI20:
+	case R_RISCV_TLS_GD_HI20:
+	case R_RISCV_TPREL_HI20:
+	case R_RISCV_TPREL_LO12_I:
+	case R_RISCV_TPREL_LO12_S:
 	case R_RISCV_HI20:
 	case R_RISCV_LO12_I:
 	case R_RISCV_LO12_S:

@@ -630,6 +630,15 @@ bool RISCVEncoder::Measure(const AssemblySession& session,
 		count = 8;
 		return true;
 	}
+	if (instruction.kind == RISCVInstructionKind::TLSGlobalDynamic) {
+		count = 8;
+		return true;
+	}
+	if (instruction.kind == RISCVInstructionKind::TLSInitialExec ||
+		instruction.kind == RISCVInstructionKind::TLSLocalExec) {
+		count = 12;
+		return true;
+	}
 	const RISCVInstructionInfo& info = DumpRISCVInstruction(instruction.opcode);
 	if (info.format == RISCVEncodingFormat::Jump ||
 		IsCompressedJump(instruction.opcode)) {
@@ -729,6 +738,46 @@ bool RISCVEncoder::Encode(const AssemblySession& session,
 	}
 	if (instruction.kind == RISCVInstructionKind::IntegerExtend)
 		return AppendIntegerExtend(session, instruction, result);
+	if (instruction.kind == RISCVInstructionKind::TLSGlobalDynamic ||
+		instruction.kind == RISCVInstructionKind::TLSInitialExec ||
+		instruction.kind == RISCVInstructionKind::TLSLocalExec) {
+		const uint8_t reg = instruction.operands[0].reg;
+		const RISCVValue& target = instruction.operands[1].value;
+		if (target.unknown || target.wrt != NO_SEG ||
+			(!target.external && target.section == NO_SEG)) {
+			aasm_log(_LOG_ERROR,
+				"RISC-V TLS sequence requires a relocatable symbol");
+			return false;
+		}
+		const uint64_t pair_offset = static_cast<uint64_t>(offset);
+		if (instruction.kind == RISCVInstructionKind::TLSGlobalDynamic) {
+			if (!Append(result, EncodeU(0x00000017, reg, 0),
+				RISCVFixupKind::TLSGlobalDynamicHigh, target, 4,
+				pair_offset, RISCVFixupPairRole::Head) ||
+				!Append(result, EncodeI(0x00000013, reg, reg, 0),
+				RISCVFixupKind::PcRelativeLowI, target, 4,
+				pair_offset, RISCVFixupPairRole::Tail)) return false;
+			return true;
+		}
+		if (instruction.kind == RISCVInstructionKind::TLSInitialExec) {
+			uint32_t load = session.CurrentBits == 64 ? 0x00003003 : 0x00002003;
+			if (!Append(result, EncodeU(0x00000017, reg, 0),
+				RISCVFixupKind::TLSInitialExecHigh, target, 4,
+				pair_offset, RISCVFixupPairRole::Head) ||
+				!Append(result, EncodeI(load, reg, reg, 0),
+				RISCVFixupKind::PcRelativeLowI, target, 4,
+				pair_offset, RISCVFixupPairRole::Tail)) return false;
+			return Append(result, EncodeR(0x00000033, reg, reg, 4));
+		}
+		if (!Append(result, EncodeU(0x00000037, reg, 0),
+			RISCVFixupKind::TLSLocalExecHigh, target) ||
+			!Append(result, EncodeR(0x00000033, reg, reg, 4),
+				RISCVFixupKind::TLSLocalExecAdd, target) ||
+			!Append(result, EncodeI(0x00000013, reg, reg, 0),
+				RISCVFixupKind::TLSLocalExecLowI, target)) return false;
+		result.instructions[result.count - 2].existing_storage = true;
+		return true;
+	}
 	if (instruction.kind == RISCVInstructionKind::MoveExpression ||
 		instruction.kind == RISCVInstructionKind::LoadImmediate ||
 		instruction.kind == RISCVInstructionKind::LoadAddress) {

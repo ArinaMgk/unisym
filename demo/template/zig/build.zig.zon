@@ -1,0 +1,10 @@
+.{
+	.name = .unisym_hello,
+	.version = "0.1.0",
+	.fingerprint = 0x75d61138ce1270e9,
+	.minimum_zig_version = "0.17.0",
+	.dependencies = .{
+		.unisym = .{ .path = "../../../lib/zig/unisym" },
+	},
+	.paths = .{ "build.zig", "build.zig.zon", "src", "README.md" },
+}

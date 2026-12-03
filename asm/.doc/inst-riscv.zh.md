@@ -464,6 +464,9 @@ Zicsr。AASM 不检查指令执行时所处的权限级别。
 | :--- | :---: | :--- |
 | `LI rd, expression` | 32、64 | 按数值范围生成常量构造序列；表达式必须为绝对值 |
 | `LA rd, expression` | 32、64 | 标签使用 `AUIPC + ADDI`，绝对地址使用常量构造序列 |
+| `LA.TLS.GD rd, symbol` | 32、64 | `TLS_GD_HI20` 与 `PCREL_LO12_I` 配对；调用 `__tls_get_addr` 由源程序显式完成 |
+| `LA.TLS.IE rd, symbol` | 32、64 | `TLS_GOT_HI20`、`PCREL_LO12_I` 配对并从 GOT 加载 TLS 偏移 |
+| `LA.TLS.LE rd, symbol` | 32、64 | `TPREL_HI20`、`TPREL_ADD`、`TPREL_LO12_I`，相对 `tp` 取得地址 |
 | `TAIL target` | 32、64 | 使用 `t1` 暂存目标地址，以 `JALR zero` 跳转 |
 | `BEQZ rs, target` | 32、64 | `BEQ rs, zero, target` |
 | `SEQZ rd, rs` | 32、64 | `SLTIU rd, rs, 1` |
@@ -478,6 +481,34 @@ Zicsr。AASM 不检查指令执行时所处的权限级别。
 
 `LA` 的外部或跨 section 符号使用成对的 `PCREL_HI20/PCREL_LO12_I` relocation。
 `TAIL` 的外部目标使用 `CALL_PLT` relocation，但不写入返回地址。
+
+### TLS 地址模型
+
+`tp` 是保存当前线程指针的 RISC-V 寄存器；TLS 地址模型决定如何从 TLS 符号得到当前线程中的变量地址。GOT 是全局偏移表，运行时链接器会在其中写入模块相关的 TLS 偏移。
+
+| 模型 | `LA.TLS.* rd, symbol` 做什么 | 适用场景 |
+| :--- | :--- | :--- |
+| GD（Global Dynamic） | 在 `rd` 中准备运行库解析 TLS 所需的参数；调用 `__tls_get_addr` 后由运行库返回变量地址 | TLS 所属模块或符号需在运行时解析 |
+| IE（Initial Exec） | 从 GOT 读取线程偏移并加到 `tp`，在 `rd` 中得到变量地址 | 动态模块的 TLS 已在程序启动时分配静态 TLS 空间 |
+| LE（Local Exec） | 将链接时确定的线程偏移加到 `tp`，在 `rd` 中直接得到变量地址 | TLS 属于主可执行文件，链接时即可确定偏移 |
+
+GD 模型需要显式调用 `__tls_get_addr`；按 RISC-V ABI，示例用 `a0` 传入解析参数，并由该函数把变量地址返回到 `a0`。IE 和 LE 的伪指令本身把最终变量地址写入目标寄存器。
+
+外部 TLS 符号使用 `EXTERN symbol:tls` 声明；`.tdata` 和 `.tbss` 中定义的符号会标记为 TLS 类型。下面示例展示外部符号的 GD/IE 访问和本地 TLS 符号的 LE 访问：
+
+```asm
+EXTERN external_tls:tls
+EXTERN __tls_get_addr
+SECTION .tdata
+GLOBAL local_tls:data
+local_tls:
+    DD 0
+SECTION .text
+LA.TLS.GD a0, external_tls
+CALL_PLT __tls_get_addr
+LA.TLS.IE a0, external_tls
+LA.TLS.LE a0, local_tls
+```
 
 Zicsr 启用时还支持以下 CSR 别名：
 

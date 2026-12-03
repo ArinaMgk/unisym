@@ -159,6 +159,8 @@ struct CodeFixup {
 	bool relaxable = false;
 	CodeFixupPlacement placement = CodeFixupPlacement::AppendStorage;
 	CodeFixupTarget target;
+	// Format-specific relocation selector; zero means use the generic kind.
+	uint32_t architecture_relocation_kind = 0;
 };
 
 class CodeendInterface {

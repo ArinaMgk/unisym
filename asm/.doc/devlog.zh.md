@@ -39,7 +39,7 @@ AASM 使用 Preprocessor、Assembler、Archend 和 Codeend 描述内部职责。
 Magice 的 Frontend 和 Backend 保持原有含义，其中 Backend 输出汇编文本，再由
 GCC AS 或 AASM 处理。
 
-## 测试
+## 日志
 
 `demo/test/clover/arch-x86_64` 保存 Magice x86-64 汇编输出与 AASM x86-64 汇编
 处理相关的基线例程。测试文件用于观察指令编码、标签、分支、section 和目标格式
@@ -223,4 +223,6 @@ x86 的 16/32/64 位模式和 `bin` 输入，`-h`、`-ha`、`-hf` 会列出架�
 +8=2026112318 ARM32 已增加 `CORE cortex-m7` 与 `INST T32` 目标选择，并支持 T32 的基础 16 位数据处理、访存、短分支和寄存器跳转 Binary 编码。
 
 +8=2026112321 AASM 命令行已支持 `-mcore`、`-minst` 和 `-mbits` 设置初始目标配置；`-ha` 会列出 ARM32 的 `CORE cortex-m7`。当输出格式不支持架构默认位宽且未指定 `-mbits` 时，按格式支持的位宽初始化目标。
+
++8=2026120219 RISC-V ELF32/ELF64 已增加 GD、IE、LE TLS 序列及对应 relocation，并补充 TLS 符号类型和回归覆盖。
 

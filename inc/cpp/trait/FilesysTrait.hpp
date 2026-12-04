@@ -26,6 +26,7 @@
 #include "../trait/BlockTrait.hpp"
 #include "../trait/StorageTrait.hpp"
 #include "../atomic"
+#include "../ISO_IEC_STD/memory"
 
 
 #ifndef _FILESYS_DATETIME
@@ -205,7 +206,7 @@ Harddisk_PATA IDE1_1(0x11);// ... XXX
 	};
 
 	struct FilesysCreateParameter {
-		void* handler = nullptr; // Parent handle on input; created handle on success.
+		SharedPtr<byte> handler; // Parent owner on input; created owner on success, retaining its backend deleter.
 		rostr linkdest = nullptr;
 		const FilesysCreateAttributes* attributes = nullptr;
 		void* exinfo = nullptr; // Optional backend-specific extension information.
@@ -217,7 +218,7 @@ Harddisk_PATA IDE1_1(0x11);// ... XXX
 	{
 	public:
 		virtual ~FilesysTrait() = default;
-		StorageTrait* storage;// set a partition(device)
+		StorageTrait* storage;// Set a partition(device)
 		stduint error_number = 0;
 
 #ifdef _FILESYS_DATETIME
@@ -228,16 +229,16 @@ Harddisk_PATA IDE1_1(0x11);// ... XXX
 
 		virtual bool loadfs(void* moreinfo = 0) { return false; }
 
-		// create file/folder. usize{isfolder}; handler changes only on success, linkdest/attributes are borrowed, and exinfo is backend-specific.
+		// Create file/folder or symlink; handler changes only on success, linkdest/attributes are borrowed, symlink failures set positive error_number (caller defaults to EOPNOTSUPP), and exinfo is backend-specific.
 		virtual bool create(rostr fullpath, stduint flags, FilesysCreateParameter& parameter) = 0;
 
-		// remove file/folder
+		// Remove file/folder
 		virtual bool remove(rostr pathname) = 0;
 
-		// return the handler of the path/file (nullptr for failure) , `args` will contain results or callbacks
+		// Return the handler of the path/file (nullptr for failure); args carries results or callbacks.
 		virtual void* search(rostr fullpath, FilesysSearchArgs* args) = 0;
 
-		virtual bool proper(void* handler, stduint cmd, const void* moreinfo = 0) = 0;// set proper
+		virtual bool proper(void* handler, stduint cmd, const void* moreinfo = 0) = 0;// Set properties
 
 		// False gets native fields, true sets selected fields; callers serialize access and enforce authorization and mount restrictions.
 		virtual bool permit(void* handler, FilesysPermissionResult& result, bool set_or_get = false) {
@@ -247,19 +248,18 @@ Harddisk_PATA IDE1_1(0x11);// ... XXX
 			return false;
 		}
 
-		// _fn(is_folder, flinfo)
+		// Enumerate entries through _fn(is_folder, flinfo).
 		virtual bool enumer(void* dir_handler, _tocall_ft _fn, FilesysEnumState* state = nullptr) = 0;
 
-		// return the bytes read
-		// limit(<= ~0, <= ~0)
-		virtual stduint readfl(void* fil_handler, Slice file_slice, byte*) = 0;// read file
+		// Return bytes read within the slice; symlink handles expose target bytes without following or appending NUL.
+		virtual stduint readfl(void* fil_handler, Slice file_slice, byte*) = 0;// Read file
 
-		// return the bytes written
-		virtual stduint writfl(void* fil_handler, Slice file_slice, const byte*) = 0;// write file
+		// Return the bytes written
+		virtual stduint writfl(void* fil_handler, Slice file_slice, const byte*) = 0;// Write file
 		//
-		virtual rostr nextlink(rostr fullpath) { return NULL; }// if a hard/soft link
+		virtual rostr nextlink(rostr fullpath) { return NULL; }// If a hard/soft link
 
-		virtual bool truncate(void* fil_handler, stduint size) { return false; }// adjust file size
+		virtual bool truncate(void* fil_handler, stduint size) { return false; }// Adjust file size
 
 		// Commit replacement before updating either handle; a null replaced_handler requires an absent destination.
 		virtual bool rename(rostr src_path, rostr dst_path, FilesysRenameParameter& parameter) { return false; }
@@ -280,7 +280,7 @@ Harddisk_PATA IDE1_1(0x11);// ... XXX
 			return false;
 		}
 
-		// end of virtual functions
+		// End of virtual functions
 
 #ifdef _FILESYS_DATETIME
 	protected:

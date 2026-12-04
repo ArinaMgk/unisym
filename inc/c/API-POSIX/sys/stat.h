@@ -19,6 +19,7 @@
 #define S_ISVTX		0001000
 
 #define S_ISDIR(m)	(((m) & S_IFMT) == S_IFDIR)
+#define S_ISLNK(m)	(((m) & S_IFMT) == S_IFLNK)
 #define S_ISREG(m)	(((m) & S_IFMT) == S_IFREG)
 
 #if defined(_INC_CPP) || defined(__cplusplus)
@@ -31,12 +32,15 @@ struct stat {
 	time_t st_mtime;
 	uid_t st_uid;
 	gid_t st_gid;
+	uint32 st_nlink;
+	byte st_nlink_valid;
 };
 
 typedef stduint mode_t;
 
 int fstat(int fd, struct stat *buf);
 int stat(const char *path, struct stat *buf);
+int lstat(const char *path, struct stat *buf);
 int chmod(const char* path, mode_t mode);
 int fchmod(int fd, mode_t mode);
 int mkdir(const char *path, mode_t mode);

@@ -106,6 +106,10 @@ extern "C" {
 	/// @return resulting offset location from beginning, -1 if error
 	off_t lseek(int fd, off_t offset, int whence);
 
+	int link(const char* oldpath, const char* newpath);
+	int symlink(const char* target, const char* linkpath);
+	stdsint readlink(const char* path, char* buffer, stduint capacity);
+
 	/// @brief  delete a name and possibly the file it refers to
 	/// @param  pathname: path to the file
 	/// @return 0 if successful, -1 if error

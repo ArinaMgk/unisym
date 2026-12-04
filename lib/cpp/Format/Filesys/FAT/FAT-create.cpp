@@ -30,6 +30,7 @@ namespace uni {
 	bool FilesysFAT::create(rostr fullpath, stduint flags, FilesysCreateParameter& parameter) {
 		// FAT has no per-file Unix UID/GID/mode storage; creation retains the mount policy.
 		(void)parameter.attributes;
+		if (parameter.linkdest) return false;
 		if (!fs_loaded || getFaultState() != FilesysFaultState::Healthy) return false;
 		Mutation transaction(*this);
 		if (!transaction.IsReady()) return false;
@@ -40,7 +41,7 @@ namespace uni {
 		const char* filename = path.name.data;
 
 		// Retrieve Parent Cluster from the VFS input handle; extension information remains backend-specific.
-		FAT_FileHandle* parent_h = static_cast<FAT_FileHandle*>(parameter.handler);
+		FAT_FileHandle* parent_h = reinterpret_cast<FAT_FileHandle*>(parameter.handler.get());
 		// If VFS passed a valid parent, use its cluster. Otherwise fallback to root.
 		uint32_t parent_cluster = parent_h ? parent_h->start_cluster : root_cluster;
 
@@ -60,16 +61,15 @@ namespace uni {
 			fat_cache = &fat_table_cache;
 		}
 		if (!sector_buffer) return false;
-		FAT_FileHandle* new_fh = nullptr;
+		// Allocate the owning handle before changing any directory or allocation metadata.
+		auto new_owner = make_shared<FAT_FileHandle>();
+		if (!new_owner) return false;
+		auto* new_fh = new_owner.get();
 		auto finish_create = [&](bool ret) -> bool {
 			ret = transaction.Finish(ret);
-			if (ret) parameter.handler = new_fh;
-			if (!ret) delete new_fh;
+			if (ret) parameter.handler = SharedPtr<byte>(new_owner, reinterpret_cast<byte*>(new_fh));
 			return ret;
 		};
-		// Prepare the result before creating an entry, keeping the input handler unchanged on failure.
-		new_fh = new FAT_FileHandle();
-		if (!new_fh) return finish_create(false);
 
 #ifdef _FILESYS_DATETIME
 		uint16_t fat_date = 0;

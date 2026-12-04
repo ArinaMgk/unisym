@@ -1291,11 +1291,14 @@ namespace uni {
 		uint32_t run_sector = 0;
 		uint32_t run_index = 0;
 		stduint run_count = 0;
+		bool past_end = false;
 		for (int guard = 0; sector && guard < 100000; guard++) {
 			if (!ReadBlock(sector, sector_buffer)) return false;
 			for (stduint i = 0; i < slots_per_sector; i++) {
 				FAT_DirEntry* entry = (FAT_DirEntry*)&sector_buffer[i * 32];
-				const bool free_slot = (byte)entry->name[0] == 0x00u ||
+				// FAT's first 0x00 entry ends the directory; later bytes are unused.
+				if ((byte)entry->name[0] == 0x00u) past_end = true;
+				const bool free_slot = past_end ||
 					(byte)entry->name[0] == 0xE5u;
 				if (!free_slot) {
 					run_count = 0;
@@ -1334,13 +1337,18 @@ namespace uni {
 		stduint index = start_index;
 		stduint done = 0;
 		bool ok = true;
+		bool consumed_end = false;
 		while (done < count && ok) {
 			if (!ReadBlock(sector, buffer)) {
 				ok = false;
 				break;
 			}
 			while (index < slots_per_sector && done < count) {
+				if (!buffer[index * 32]) consumed_end = true;
 				MemCopyN(&buffer[index * 32], entries + done * 32, 32);
+				// A spare slot inside a deleted run must not hide later live entries.
+				if (done + 1 == count && !entries[done * 32] && !consumed_end)
+					buffer[index * 32] = 0xE5;
 				index++;
 				done++;
 			}

@@ -26,11 +26,12 @@
 namespace uni {
 
 	bool FilesysFAT::truncate(void* fil_handler, stduint size) {
+		error = FilesysError::Success;
 		FAT_FileHandle* fh = (FAT_FileHandle*)fil_handler;
-		if (!fs_loaded || !fh || !storage || getFaultState() != FilesysFaultState::Healthy) return false;
+		if (!fs_loaded || !fh || !storage || getFaultState() != FilesysFaultState::Healthy) { if (error == FilesysError::Success) error = FilesysError::IoError; return false; }
 		bool metadata_changed = false;
 		const FAT_FileHandle original = *fh;
-		if (fh->is_dir) return false;
+		if (fh->is_dir) { if (error == FilesysError::Success) error = FilesysError::IoError; return false; }
 
 		stduint bytes_per_sector = storage->Block_Size;
 		uint32_t cluster_size = sectors_per_cluster * bytes_per_sector;
@@ -38,7 +39,7 @@ namespace uni {
 		FAT_TableScratch* fat_cache = nullptr;
 		FATBlockBuffer fat_owner(allow_allocate ? bytes_per_sector : 0);
 		if (allow_allocate) {
-			if (!fat_owner) return false;
+			if (!fat_owner) { if (error == FilesysError::Success) error = FilesysError::IoError; return false; }
 			fat_table_cache.buffer = fat_owner.Data();
 			fat_table_cache.current_sector = 0xFFFFFFFF;
 			fat_cache = &fat_table_cache;

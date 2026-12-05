@@ -80,9 +80,69 @@ Harddisk_PATA IDE1_1(0x11);// ... XXX
 #endif
 		FS_CMD_INSPECT_DIRECTORY = 0x04, // moreinfo points to FilesysDirectoryState; true means a result was supplied.
 		FS_CMD_COMPARE_HANDLE = 0x05, // moreinfo points to FilesysHandleComparison; true means a comparison was supplied.
+		FS_CMD_GET_METADATA, // moreinfo points to FilesysMetadataRequest; status distinguishes unsupported fields from errors.
+		FS_CMD_SET_TIMES, // moreinfo points to FilesysMetadataRequest; applied contains committed time fields.
+		FS_CMD_GET_HANDLE_SIZE, // moreinfo points to stduint for output; handler may be null.
+	};
+
+	enum FilesysMetadataField : uint32 {
+		FILESYS_METADATA_ACCESSED = 1,
+		FILESYS_METADATA_MODIFIED = 2,
+		FILESYS_METADATA_CHANGED = 4,
+		FILESYS_METADATA_BLOCK_SIZE = 8,
+		FILESYS_METADATA_ALLOCATION = 16,
+	};
+	enum class FilesysMetadataStatus { Unsupported, Success, IoError, InvalidData, Overflow };
+	struct FilesysTimestamp {
+		sint64 seconds = 0;
+		uint32 nanoseconds = 0;
+	};
+	struct FilesysMetadata {
+		uint32 valid = 0;
+		FilesysTimestamp accessed, modified, changed;
+		uint64 allocated_bytes = 0;
+		uint64 io_block_size = 0;
+	};
+	struct FilesysMetadataRequest {
+		FilesysMetadata metadata;
+		sint32 utc_offset_minutes = 0; // Fixed mount offset, used only by local-calendar backends.
+		uint32 fields = 0; // GET selects fields (zero means all); SET selects timestamps to commit.
+		uint32 applied = 0;
+		FilesysMetadataStatus status = FilesysMetadataStatus::Unsupported;
 	};
 
 #ifdef _FILESYS_DATETIME
+	// Calendar conversion is independent of host CRT types and preserves output on failure.
+	inline bool EncodeFilesysTime(const datime_t& date, sint32 offset, FilesysTimestamp& output) {
+		const int year = date.year, month = date.month + 1;
+		if (year < 1 || year > 9999 || month < 1 || month > 12 ||
+			date.mday < 1 || date.mday > moondays(year, month) || date.hour > 23 ||
+			date.minute > 59 || date.second > 59 || offset < -1440 || offset > 1440) return false;
+		const sint64 previous = year - 1;
+		sint64 days = previous * 365 + previous / 4 - previous / 100 + previous / 400 - 719162;
+		for (int m = 1; m < month; ++m) days += moondays(year, m);
+		output.seconds = (days + date.mday - 1) * 86400 + date.hour * 3600 + date.minute * 60 + date.second - sint64(offset) * 60;
+		output.nanoseconds = 0;
+		return true;
+	}
+	inline bool DecodeFilesysTime(const FilesysTimestamp& input, sint32 offset, datime_t& output) {
+		if (input.nanoseconds >= 1000000000 || offset < -1440 || offset > 1440 ||
+			input.seconds < -62135596800LL - 86400 || input.seconds > 253402300799LL + 86400) return false;
+		const sint64 local = input.seconds + sint64(offset) * 60;
+		if (local < -62135596800LL || local > 253402300799LL) return false;
+		sint64 days = local / 86400, remainder = local % 86400;
+		if (remainder < 0) { remainder += 86400; --days; }
+		days += 719162;
+		int year = 1;
+		while (days >= 365 + (moondays(year, 2) == 29)) { days -= 365 + (moondays(year, 2) == 29); ++year; }
+		int month = 1;
+		while (days >= moondays(year, month)) { days -= moondays(year, month); ++month; }
+		datime_t date = {};
+		date.year = year; date.month = month - 1; date.mday = days + 1;
+		date.hour = remainder / 3600; date.minute = remainder / 60 % 60; date.second = remainder % 60;
+		output = date;
+		return true;
+	}
 	struct FilesysTimeSource {
 		bool (*now)(datime_t& result, void* context);
 		void* context;
@@ -103,6 +163,12 @@ Harddisk_PATA IDE1_1(0x11);// ... XXX
 		stduint time_valid;
 	};
 #endif
+
+	enum class FilesysError {
+		Success, NotFound, AlreadyExists, NotDirectory, IsDirectory, DirectoryNotEmpty,
+		AccessDenied, OperationNotPermitted, ReadOnly, NoSpace, QuotaExceeded,
+		IoError, NoMemory, InvalidArgument, Unsupported, Overflow
+	};
 
 	struct FilesysSearchArgs {
 		void* handle_buffer;     // formerly moreinfo[0]
@@ -219,7 +285,8 @@ Harddisk_PATA IDE1_1(0x11);// ... XXX
 	public:
 		virtual ~FilesysTrait() = default;
 		StorageTrait* storage;// Set a partition(device)
-		stduint error_number = 0;
+		stduint error_number = 0; // Legacy diagnostics; new callers use the per-operation error below.
+		FilesysError error = FilesysError::Success; // Caller serializes the operation and captures this before another backend call.
 
 #ifdef _FILESYS_DATETIME
 		void setTimeSource(FilesysTimeSource source) { time_source = source; }
@@ -259,15 +326,16 @@ Harddisk_PATA IDE1_1(0x11);// ... XXX
 		//
 		virtual rostr nextlink(rostr fullpath) { return NULL; }// If a hard/soft link
 
-		virtual bool truncate(void* fil_handler, stduint size) { return false; }// Adjust file size
+		virtual bool truncate(void* fil_handler, stduint size) { error = FilesysError::Unsupported; return false; }// Adjust file size
 
 		// Commit replacement before updating either handle; a null replaced_handler requires an absent destination.
-		virtual bool rename(rostr src_path, rostr dst_path, FilesysRenameParameter& parameter) { return false; }
+		virtual bool rename(rostr src_path, rostr dst_path, FilesysRenameParameter& parameter) { error = FilesysError::Unsupported; return false; }
 
 		// Remove a namespace entry while retaining data referenced by an open handle.
 		virtual bool unlink(rostr pathname, void* fil_handler) {
 			(void)pathname;
 			(void)fil_handler;
+			error = FilesysError::Unsupported;
 			return false;
 		}
 
@@ -277,6 +345,7 @@ Harddisk_PATA IDE1_1(0x11);// ... XXX
 		// Reclaim data retained for an unlinked open handle.
 		virtual bool reclaim(void* fil_handler) {
 			(void)fil_handler;
+			error = FilesysError::Unsupported;
 			return false;
 		}
 

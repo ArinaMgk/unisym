@@ -32,9 +32,10 @@ namespace uni {
 	}
 
 	bool FilesysFAT::unlink(rostr pathname, void* fil_handler) {
-		if (!fs_loaded || getFaultState() != FilesysFaultState::Healthy) return false;
+		error = FilesysError::Success;
+		if (!fs_loaded || getFaultState() != FilesysFaultState::Healthy) { if (error == FilesysError::Success) error = FilesysError::IoError; return false; }
 		Mutation transaction(*this);
-		if (!transaction.IsReady()) return false;
+		if (!transaction.IsReady()) { if (error == FilesysError::Success) error = FilesysError::IoError; return false; }
 		ploginfo("FATRemove: %s", pathname);
 		FAT_DirEntry entry;
 		uint32_t entry_sector, entry_index;
@@ -42,7 +43,7 @@ namespace uni {
 		// Split path to find parent directory
 		char parent_path[256];
 		FilesysPathParts path;
-		if (!uni::SplitParentAndName(pathname, path) || path.trailing_separator || path.parent.length >= sizeof(parent_path)) return false;
+		if (!uni::SplitParentAndName(pathname, path) || path.trailing_separator || path.parent.length >= sizeof(parent_path)) { if (error == FilesysError::Success) error = FilesysError::IoError; return false; }
 		const char* filename = path.name.data;
 		if (!path.parent.length) StrCopy(parent_path, "/");
 		else {
@@ -54,9 +55,9 @@ namespace uni {
 		FilesysSearchArgs search_args = { &parent_h, nullptr, nullptr, nullptr };
 
 		// A failed parent lookup must not redirect removal to an unrelated root entry.
-		if (!this->search(parent_path, &search_args)) return false;
+		if (!this->search(parent_path, &search_args)) { if (error == FilesysError::Success) error = FilesysError::IoError; return false; }
 
-		if (!parent_h.is_dir) return false;
+		if (!parent_h.is_dir) { if (error == FilesysError::Success) error = FilesysError::IoError; return false; }
 
 		FATBlockBuffer sector_owner(allow_allocate ? storage->Block_Size : 0);
 		byte* sector_buffer = buffer_sector;
@@ -64,13 +65,13 @@ namespace uni {
 		FAT_TableScratch* fat_cache = nullptr;
 		FATBlockBuffer fat_owner(allow_allocate ? storage->Block_Size : 0);
 		if (allow_allocate) {
-			if (!sector_owner || !fat_owner) return false;
+			if (!sector_owner || !fat_owner) { if (error == FilesysError::Success) error = FilesysError::IoError; return false; }
 			sector_buffer = sector_owner.Data();
 			fat_table_cache.buffer = fat_owner.Data();
 			fat_table_cache.current_sector = 0xFFFFFFFF;
 			fat_cache = &fat_table_cache;
 		}
-		if (!sector_buffer) return false;
+		if (!sector_buffer) { if (error == FilesysError::Success) error = FilesysError::IoError; return false; }
 		auto finish_remove = [&](bool ret) -> bool {
 			ret = transaction.Finish(ret);
 			return ret;
@@ -98,7 +99,7 @@ namespace uni {
 		d_entry->name[0] = 0xE5;
 		if (!WriteBlock(entry_sector, sector_buffer)) return finish_remove(false);
 		if (lfn_count && !erase_dir_run(parent_h.start_cluster, lfn_sector, lfn_index, lfn_count)) return finish_remove(false);
-		if (!finish_remove(true)) return false;
+		if (!finish_remove(true)) { if (error == FilesysError::Success) error = FilesysError::IoError; return false; }
 		if (fh) { fh->is_unlinked = true; return true; }
 		// Namespace removal is committed; reclaim in bounded FAT-entry units without undoing unlink success.
 		FAT_FileHandle retired{};
@@ -243,30 +244,31 @@ namespace uni {
 
 	// Validate the complete chain before freeing any cluster; the handle records partial reclamation progress.
 	bool FilesysFAT::reclaim(void* fil_handler) {
-		if (!fs_loaded || getFaultState() != FilesysFaultState::Healthy) return false;
+		error = FilesysError::Success;
+		if (!fs_loaded || getFaultState() != FilesysFaultState::Healthy) { if (error == FilesysError::Success) error = FilesysError::IoError; return false; }
 		auto* fh = static_cast<FAT_FileHandle*>(fil_handler);
-		if (!fh || !fh->is_unlinked || (fh->is_dir && (!fh->start_cluster || (fat_type == 32 && fh->start_cluster == root_cluster)))) return false;
+		if (!fh || !fh->is_unlinked || (fh->is_dir && (!fh->start_cluster || (fat_type == 32 && fh->start_cluster == root_cluster)))) { if (error == FilesysError::Success) error = FilesysError::IoError; return false; }
 		FATBlockBuffer owner(allow_allocate ? storage->Block_Size : 0);
-		if (allow_allocate && !owner) return false;
+		if (allow_allocate && !owner) { if (error == FilesysError::Success) error = FilesysError::IoError; return false; }
 		FAT_TableScratch cache{};
 		cache.buffer = allow_allocate ? owner.Data() : buffer_fatable;
 		cache.current_sector = 0xFFFFFFFF;
 		FAT_TableScratch* fat_cache = allow_allocate ? &cache : nullptr;
-		if (!cache.buffer) return false;
+		if (!cache.buffer) { if (error == FilesysError::Success) error = FilesysError::IoError; return false; }
 		uint32_t cluster = fh->start_cluster;
 		bool complete = cluster == 0;
 		for (uint32_t remaining = total_clusters; !complete && remaining; --remaining) {
-			if (!IsDataCluster(cluster)) return false;
+			if (!IsDataCluster(cluster)) { if (error == FilesysError::Success) error = FilesysError::IoError; return false; }
 			uint32_t next = 0;
-			if (!ReadFatEntry(cluster, next, fat_cache)) return false;
+			if (!ReadFatEntry(cluster, next, fat_cache)) { if (error == FilesysError::Success) error = FilesysError::IoError; return false; }
 			if (next == 0xFFFFFFF8u) complete = true;
 			else cluster = next;
 		}
-		if (!complete) return false;
+		if (!complete) { if (error == FilesysError::Success) error = FilesysError::IoError; return false; }
 		cluster = fh->start_cluster;
 		while (cluster) {
 			uint32_t next = 0;
-			if (!ReadFatEntry(cluster, next, fat_cache) || !set_fat_entry(cluster, 0, fat_cache)) return false;
+			if (!ReadFatEntry(cluster, next, fat_cache) || !set_fat_entry(cluster, 0, fat_cache)) { if (error == FilesysError::Success) error = FilesysError::IoError; return false; }
 			cluster = next == 0xFFFFFFF8u ? 0 : next;
 			fh->start_cluster = cluster;
 		}

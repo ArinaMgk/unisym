@@ -9,6 +9,9 @@
 extern "C" {
 #endif
 
+	#define AT_FDCWD (-100)
+	#define AT_SYMLINK_NOFOLLOW 0x100
+
 	// POSIX.1-2008 standard flags
 	#define O_RDONLY    0
 	#define O_WRONLY    1

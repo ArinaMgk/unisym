@@ -290,10 +290,11 @@ namespace uni {
 		stduint find_free_cluster(FAT_TableScratch* fat_cache = nullptr) {
 			for (uint32_t i = 2; i < total_clusters + 2; i++) {
 				uint32_t value = 0;
-				if (!ReadFatEntry(i, value, fat_cache)) return 0;
+				if (!ReadFatEntry(i, value, fat_cache)) { error = FilesysError::IoError; return 0; }
 				if (value == 0) return i;
 			}
-			return 0; // the part is full
+			error = FilesysError::NoSpace;
+			return 0; // The partition is full.
 		}
 	protected:
 #ifdef _FILESYS_DATETIME

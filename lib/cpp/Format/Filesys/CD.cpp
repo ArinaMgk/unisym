@@ -507,18 +507,21 @@ namespace uni {
 	}
 
 	bool FilesysISO9660::create(rostr fullpath, stduint flags, FilesysCreateParameter& parameter) {
+		error = FilesysError::ReadOnly;
 		(void)fullpath;
 		(void)flags;
 		(void)parameter;
-		return false;
+		{ if (error == FilesysError::Success) error = FilesysError::IoError; return false; }
 	}
 
 	bool FilesysISO9660::remove(rostr pathname) {
+		error = FilesysError::ReadOnly;
 		(void)pathname;
-		return false;
+		{ if (error == FilesysError::Success) error = FilesysError::IoError; return false; }
 	}
 
 	stduint FilesysISO9660::writfl(void* fil_handler, Slice file_slice, const byte* src) {
+		error = FilesysError::ReadOnly;
 		(void)fil_handler;
 		(void)file_slice;
 		(void)src;
@@ -696,7 +699,9 @@ namespace uni {
 	}
 
 	void* FilesysISO9660::search(rostr fullpath, FilesysSearchArgs* args) {
-		if (!fs_loaded || !args || !args->handle_buffer) return nullptr;
+
+		error = FilesysError::Success;
+		if (!fs_loaded || !args || !args->handle_buffer) { if (error == FilesysError::Success) error = FilesysError::NotFound; return nullptr; }
 
 		ISO9660_FileHandle* handle = (ISO9660_FileHandle*)args->handle_buffer;
 		iso_set_root_handle(this, handle);
@@ -710,7 +715,7 @@ namespace uni {
 		while (uni::NextPathComponent(p, component)) {
 			char segment[128];
 			const stduint seg_len = component.length;
-			if (seg_len >= sizeof(segment)) return nullptr;
+			if (seg_len >= sizeof(segment)) { if (error == FilesysError::Success) error = FilesysError::NotFound; return nullptr; }
 			MemCopyN(segment, component.data, seg_len);
 			segment[seg_len] = '\0';
 
@@ -746,7 +751,7 @@ namespace uni {
 			}
 
 			ISO9660_FileHandle next = {};
-			if (!iso_find_in_dir(this, *handle, segment, &next)) return nullptr;
+			if (!iso_find_in_dir(this, *handle, segment, &next)) { if (error == FilesysError::Success) error = FilesysError::NotFound; return nullptr; }
 			next.parent_valid = 1;
 			next.parent_extent_lba = handle->extent_lba;
 			next.parent_data_length = handle->data_length;
@@ -765,7 +770,7 @@ namespace uni {
 				}
 			}
 
-			if (*p && !handle->isDir()) return nullptr;
+			if (*p && !handle->isDir()) { if (error == FilesysError::Success) error = FilesysError::NotFound; return nullptr; }
 		}
 		return handle;
 	}
@@ -780,7 +785,26 @@ namespace uni {
 
 	bool FilesysISO9660::proper(void* handler, stduint cmd, const void* moreinfo) {
 		ISO9660_FileHandle* fh = (ISO9660_FileHandle*)handler;
-		if (!fh || !moreinfo) return false;
+		if ((!fh || !moreinfo) && cmd != stduint(FilesysCmd::FS_CMD_GET_HANDLE_SIZE)) return false;
+
+		if (cmd == stduint(FilesysCmd::FS_CMD_GET_METADATA)) {
+			auto& request = *static_cast<FilesysMetadataRequest*>(const_cast<void*>(moreinfo));
+			request.metadata = {};
+			request.status = FilesysMetadataStatus::InvalidData;
+			if (!logical_block_size) return true;
+			request.metadata.io_block_size = logical_block_size;
+			request.metadata.valid = FILESYS_METADATA_BLOCK_SIZE;
+			if (!(fh->flags & 0x80)) {
+				request.metadata.allocated_bytes = ((uint64(fh->data_length) + logical_block_size - 1) / logical_block_size) * logical_block_size;
+				request.metadata.valid |= FILESYS_METADATA_ALLOCATION;
+			}
+#ifdef _FILESYS_DATETIME
+			datime_t date{};
+			if (iso_decode_recording_time(fh->recording_time, date) && EncodeFilesysTime(date, 0, request.metadata.modified)) request.metadata.valid |= FILESYS_METADATA_MODIFIED;
+#endif
+			request.status = FilesysMetadataStatus::Success;
+			return true;
+		}
 
 		switch ((FilesysCmd)cmd) {
 		case FilesysCmd::FS_CMD_GET_SIZE:
@@ -801,14 +825,19 @@ namespace uni {
 			return true;
 		}
 		#endif
+		case FilesysCmd::FS_CMD_GET_HANDLE_SIZE:
+			if (!moreinfo) { error = FilesysError::InvalidArgument; return false; }
+			*static_cast<stduint*>(const_cast<void*>(moreinfo)) = sizeof(ISO9660_FileHandle);
+			return true;
 		default:
 			return false;
 		}
 	}
 
 	bool FilesysISO9660::enumer(void* dir_handler, _tocall_ft _fn, FilesysEnumState* state) {
+		error = FilesysError::Success;
 		ISO9660_FileHandle* dir = (ISO9660_FileHandle*)dir_handler;
-		if (!dir || !dir->isDir() || !_fn) return false;
+		if (!dir || !dir->isDir() || !_fn) { if (error == FilesysError::Success) error = FilesysError::IoError; return false; }
 		if (state && (state->finished || state->full())) return true;
 
 		uint32 total = dir->data_length;
@@ -817,7 +846,7 @@ namespace uni {
 
 		for (uint32 sec = 0; sec < sector_count; sec++) {
 			uint32 lba = dir->extent_lba + sec;
-			if (!storage->Read(lba, sector_buffer)) return false;
+			if (!storage->Read(lba, sector_buffer)) { if (error == FilesysError::Success) error = FilesysError::IoError; return false; }
 
 			uint32 sector_used = iso_min_u32(logical_block_size, total - processed);
 			uint32 off = 0;
@@ -838,6 +867,7 @@ namespace uni {
 	}
 
 	stduint FilesysISO9660::readfl(void* fil_handler, Slice file_slice, byte* dst) {
+		error = FilesysError::Success;
 		ISO9660_FileHandle* fh = (ISO9660_FileHandle*)fil_handler;
 		if (!fh || !dst || fh->isDir()) return 0;
 		if (file_slice.address >= fh->data_length) {
@@ -861,7 +891,7 @@ namespace uni {
 				plogerro("[%s:%u] iso sector read fail lba=%u off=%u got=%u of %u",
 					__FILE__, __LINE__, (unsigned)(fh->extent_lba + sector_index),
 					(unsigned)offset, (unsigned)total_read, (unsigned)need);
-				break;
+				error = FilesysError::IoError; break;
 			}
 			MemCopyN(dst + total_read, sector_buffer + sector_offset, can_read);
 			total_read += can_read;
@@ -1007,18 +1037,21 @@ namespace uni {
 	}
 
 	bool FilesysUDF::create(rostr fullpath, stduint flags, FilesysCreateParameter& parameter) {
+		error = FilesysError::ReadOnly;
 		(void)fullpath;
 		(void)flags;
 		(void)parameter;
-		return false;
+		{ if (error == FilesysError::Success) error = FilesysError::IoError; return false; }
 	}
 
 	bool FilesysUDF::remove(rostr pathname) {
+		error = FilesysError::ReadOnly;
 		(void)pathname;
-		return false;
+		{ if (error == FilesysError::Success) error = FilesysError::IoError; return false; }
 	}
 
 	stduint FilesysUDF::writfl(void* fil_handler, Slice file_slice, const byte* src) {
+		error = FilesysError::ReadOnly;
 		(void)fil_handler;
 		(void)file_slice;
 		(void)src;
@@ -1156,7 +1189,9 @@ namespace uni {
 	}
 
 	void* FilesysUDF::search(rostr fullpath, FilesysSearchArgs* args) {
-		if (!fs_loaded || !args || !args->handle_buffer) return nullptr;
+
+		error = FilesysError::Success;
+		if (!fs_loaded || !args || !args->handle_buffer) { if (error == FilesysError::Success) error = FilesysError::NotFound; return nullptr; }
 		UDF_FileHandle* handle = (UDF_FileHandle*)args->handle_buffer;
 		udf_set_root_handle(this, handle);
 		if (!fullpath || !*fullpath || !StrCompare(fullpath, "/")) return handle;
@@ -1166,28 +1201,28 @@ namespace uni {
 		while (uni::NextPathComponent(p, component)) {
 			char segment[256];
 			const stduint seg_len = component.length;
-			if (seg_len >= sizeof(segment)) return nullptr;
+			if (seg_len >= sizeof(segment)) { if (error == FilesysError::Success) error = FilesysError::NotFound; return nullptr; }
 			MemCopyN(segment, component.data, seg_len);
 			segment[seg_len] = '\0';
 
 			if (!seg_len || !StrCompare(segment, ".")) continue;
 			if (!StrCompare(segment, "..")) {
 				UDF_FileHandle parent = {};
-				if (!udf_load_parent_handle(this, *handle, &parent)) return nullptr;
+				if (!udf_load_parent_handle(this, *handle, &parent)) { if (error == FilesysError::Success) error = FilesysError::NotFound; return nullptr; }
 				*handle = parent;
 				if (args->on_segment) args->on_segment(handle, segment, 1, handle->length, args->user_data);
 				continue;
 			}
 
 			UDF_FileHandle next = {};
-			if (!udf_find_in_dir(this, *handle, segment, &next)) return nullptr;
+			if (!udf_find_in_dir(this, *handle, segment, &next)) { if (error == FilesysError::Success) error = FilesysError::NotFound; return nullptr; }
 			*handle = next;
 			if (args->on_segment) {
 				if (!args->on_segment(handle, segment, handle->is_dir ? 1 : 0, handle->length, args->user_data)) {
 					return handle;
 				}
 			}
-			if (*p && !handle->is_dir) return nullptr;
+			if (*p && !handle->is_dir) { if (error == FilesysError::Success) error = FilesysError::NotFound; return nullptr; }
 		}
 		return handle;
 	}
@@ -1238,7 +1273,45 @@ namespace uni {
 
 	bool FilesysUDF::proper(void* handler, stduint cmd, const void* moreinfo) {
 		UDF_FileHandle* fh = (UDF_FileHandle*)handler;
-		if (!fh || !moreinfo) return false;
+		if ((!fh || !moreinfo) && cmd != stduint(FilesysCmd::FS_CMD_GET_HANDLE_SIZE)) return false;
+		if (cmd == stduint(FilesysCmd::FS_CMD_GET_METADATA)) {
+			auto& request = *static_cast<FilesysMetadataRequest*>(const_cast<void*>(moreinfo));
+			request.metadata = {};
+			request.status = FilesysMetadataStatus::IoError;
+			if (!logical_block_size || !sector_buffer || (!storage || !storage->Read(fh->entry_lba, sector_buffer))) return true;
+			const auto* tag = reinterpret_cast<const UDF_DescriptorTag*>(sector_buffer);
+			uint64 blocks = 0;
+			const UDF_Timestamp *accessed = nullptr, *modified = nullptr, *changed = nullptr;
+			if (tag->tag_identifier == 261) {
+				const auto* entry = reinterpret_cast<const UDF_FileEntry*>(sector_buffer);
+				blocks = entry->logical_blocks_recorded;
+				accessed = &entry->access_time; modified = &entry->modification_time; changed = &entry->attribute_time;
+			} else if (tag->tag_identifier == 266) {
+				const auto* entry = reinterpret_cast<const UDF_ExtendedFileEntry*>(sector_buffer);
+				blocks = entry->logical_blocks_recorded;
+				accessed = &entry->access_time; modified = &entry->modification_time; changed = &entry->attribute_time;
+			} else { request.status = FilesysMetadataStatus::InvalidData; return true; }
+			if (blocks > ~uint64(0) / logical_block_size) { request.status = FilesysMetadataStatus::Overflow; return true; }
+			request.metadata.allocated_bytes = blocks * logical_block_size;
+			request.metadata.io_block_size = logical_block_size;
+			request.metadata.valid = FILESYS_METADATA_ALLOCATION | FILESYS_METADATA_BLOCK_SIZE;
+#ifdef _FILESYS_DATETIME
+			const auto decode = [](const UDF_Timestamp& source, FilesysTimestamp& target) -> bool {
+				const uint16 type = source.type_and_timezone >> 12;
+				if (type == 1 && (source.type_and_timezone & 0xFFF) == 0x801) return false;
+				datime_t date{};
+				if (!udf_decode_timestamp(source, date) || !EncodeFilesysTime(date, 0, target)) return false;
+				target.nanoseconds = uint32(source.centiseconds) * 10000000 + uint32(source.hundreds_of_microseconds) * 100000 + uint32(source.microseconds) * 1000;
+				return true;
+			};
+			if (decode(*accessed, request.metadata.accessed)) request.metadata.valid |= FILESYS_METADATA_ACCESSED;
+			if (decode(*modified, request.metadata.modified)) request.metadata.valid |= FILESYS_METADATA_MODIFIED;
+			if (decode(*changed, request.metadata.changed)) request.metadata.valid |= FILESYS_METADATA_CHANGED;
+#endif
+			request.status = FilesysMetadataStatus::Success;
+			return true;
+		}
+
 		switch ((FilesysCmd)cmd) {
 		case FilesysCmd::FS_CMD_GET_SIZE:
 			*(stduint*)moreinfo = fh->length;
@@ -1258,14 +1331,19 @@ namespace uni {
 			return true;
 		}
 		#endif
+		case FilesysCmd::FS_CMD_GET_HANDLE_SIZE:
+			if (!moreinfo) { error = FilesysError::InvalidArgument; return false; }
+			*static_cast<stduint*>(const_cast<void*>(moreinfo)) = sizeof(UDF_FileHandle);
+			return true;
 		default:
 			return false;
 		}
 	}
 
 	bool FilesysUDF::enumer(void* dir_handler, _tocall_ft _fn, FilesysEnumState* state) {
+		error = FilesysError::Success;
 		UDF_FileHandle* dir = (UDF_FileHandle*)dir_handler;
-		if (!dir || !dir->is_dir || !_fn) return false;
+		if (!dir || !dir->is_dir || !_fn) { if (error == FilesysError::Success) error = FilesysError::IoError; return false; }
 		if (state && (state->finished || state->full())) return true;
 
 		uint32 total = dir->length;
@@ -1273,7 +1351,7 @@ namespace uni {
 		uint32 sector_count = (total + logical_block_size - 1) / logical_block_size;
 
 		for (uint32 sec = 0; sec < sector_count; sec++) {
-			if (!udf_load_dir_sector(this, *dir, sec)) return false;
+			if (!udf_load_dir_sector(this, *dir, sec)) { if (error == FilesysError::Success) error = FilesysError::IoError; return false; }
 
 			uint32 sector_used = udf_min_u32(logical_block_size, total - processed);
 			uint32 off = 0;
@@ -1310,6 +1388,7 @@ namespace uni {
 	}
 
 	stduint FilesysUDF::readfl(void* fil_handler, Slice file_slice, byte* dst) {
+		error = FilesysError::Success;
 		UDF_FileHandle* fh = (UDF_FileHandle*)fil_handler;
 		if (!fh || !dst || fh->is_dir) return 0;
 		if (file_slice.address >= fh->length) return 0;
@@ -1324,7 +1403,7 @@ namespace uni {
 			uint32 sector_offset = offset % logical_block_size;
 			uint32 can_read = udf_min_u32(logical_block_size - sector_offset, need - total_read);
 
-			if (!udf_load_file_sector(this, *fh, sector_index)) break;
+			if (!udf_load_file_sector(this, *fh, sector_index)) error = FilesysError::IoError; break;
 			MemCopyN(dst + total_read, sector_buffer + sector_offset, can_read);
 			total_read += can_read;
 		}

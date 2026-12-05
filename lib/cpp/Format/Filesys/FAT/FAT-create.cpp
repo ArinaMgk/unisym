@@ -28,16 +28,17 @@
 namespace uni {
 
 	bool FilesysFAT::create(rostr fullpath, stduint flags, FilesysCreateParameter& parameter) {
+		error = FilesysError::Success;
 		// FAT has no per-file Unix UID/GID/mode storage; creation retains the mount policy.
 		(void)parameter.attributes;
-		if (parameter.linkdest) return false;
-		if (!fs_loaded || getFaultState() != FilesysFaultState::Healthy) return false;
+		if (parameter.linkdest) { error = FilesysError::Unsupported; return false; }
+		if (!fs_loaded || getFaultState() != FilesysFaultState::Healthy) { if (error == FilesysError::Success) error = FilesysError::IoError; return false; }
 		Mutation transaction(*this);
-		if (!transaction.IsReady()) return false;
+		if (!transaction.IsReady()) { if (error == FilesysError::Success) error = FilesysError::IoError; return false; }
 
 		// Extract pure filename (Isolate from VFS absolute path)
 		FilesysPathParts path;
-		if (!uni::SplitParentAndName(fullpath, path) || path.trailing_separator) return false;
+		if (!uni::SplitParentAndName(fullpath, path) || path.trailing_separator) { if (error == FilesysError::Success) error = FilesysError::IoError; return false; }
 		const char* filename = path.name.data;
 
 		// Retrieve Parent Cluster from the VFS input handle; extension information remains backend-specific.
@@ -54,16 +55,16 @@ namespace uni {
 		FAT_TableScratch* fat_cache = nullptr;
 		FATBlockBuffer fat_owner(allow_allocate ? storage->Block_Size : 0);
 		if (allow_allocate) {
-			if (!sector_owner || !fat_owner) return false;
+			if (!sector_owner || !fat_owner) { error = FilesysError::NoMemory; return false; }
 			sector_buffer = sector_owner.Data();
 			fat_table_cache.buffer = fat_owner.Data();
 			fat_table_cache.current_sector = 0xFFFFFFFF;
 			fat_cache = &fat_table_cache;
 		}
-		if (!sector_buffer) return false;
+		if (!sector_buffer) { if (error == FilesysError::Success) error = FilesysError::IoError; return false; }
 		// Allocate the owning handle before changing any directory or allocation metadata.
 		auto new_owner = make_shared<FAT_FileHandle>();
-		if (!new_owner) return false;
+		if (!new_owner) { error = FilesysError::NoMemory; return false; }
 		auto* new_fh = new_owner.get();
 		auto finish_create = [&](bool ret) -> bool {
 			ret = transaction.Finish(ret);

@@ -54,14 +54,16 @@ namespace uni {
 	}
 
 	bool FilesysFAT::ReadBlock(stduint block, void* destination) {
-		if (!storage || !destination) return false;
-		return mutation ? mutation->Read(block, destination) : storage->Read(block, destination);
+		if (storage && destination && (mutation ? mutation->Read(block, destination) : storage->Read(block, destination))) return true;
+		error = FilesysError::IoError;
+		return false;
 	}
 
 	bool FilesysFAT::WriteBlock(stduint block, const void* source) {
 		if (!storage || !source || getFaultState() != FilesysFaultState::Healthy) return false;
 		if (mutation) return mutation->Write(block, source);
 		if (storage->Write(block, source)) return true;
+		error = FilesysError::IoError;
 		MarkWriteFault();
 		current_sector = 0xFFFFFFFF;
 		return false;
@@ -474,12 +476,14 @@ namespace uni {
 	}
 
 	void* FilesysFAT::search(rostr fullpath, FilesysSearchArgs* args) {
+
+		error = FilesysError::Success;
 		// args->handle_buffer --> FAT_FileHandle
 		// args->dir_info      --> FAT_DirInfo? (? means optional, set nullptr if not used)
 		//
 		if (!storage || !args || (!buffer_sector && !allow_allocate)) {
 			error_number = 1;
-			return nullptr;
+			{ if (error == FilesysError::Success) error = FilesysError::NotFound; return nullptr; }
 		}
 		FAT_FileHandle* handle = (FAT_FileHandle*)args->handle_buffer;
 
@@ -495,14 +499,14 @@ namespace uni {
 		FATBlockBuffer sector_owner(allow_allocate ? storage->Block_Size : 0);
 		byte* sector_buffer = buffer_sector;
 		if (allow_allocate) {
-			if (!sector_owner) return nullptr;
+			if (!sector_owner) { if (error == FilesysError::Success) error = FilesysError::NotFound; return nullptr; }
 			sector_buffer = sector_owner.Data();
 		}
 		FAT_TableScratch fat_table_cache = {};
 		FAT_TableScratch* fat_cache = nullptr;
 		FATBlockBuffer fat_owner(allow_allocate ? storage->Block_Size : 0);
 		if (allow_allocate) {
-			if (!fat_owner) return nullptr;
+			if (!fat_owner) { if (error == FilesysError::Success) error = FilesysError::NotFound; return nullptr; }
 			fat_table_cache.buffer = fat_owner.Data();
 			fat_table_cache.current_sector = 0xFFFFFFFF;
 			fat_cache = &fat_table_cache;
@@ -511,15 +515,17 @@ namespace uni {
 		FilesysPathComponent component;
 		while (uni::NextPathComponent(path_p, component)) {
 			char segment[256];
-			if (component.length >= sizeof(segment)) return nullptr;
+			if (component.length >= sizeof(segment)) { if (error == FilesysError::Success) error = FilesysError::NotFound; return nullptr; }
 			MemCopyN(segment, component.data, component.length);
 			segment[component.length] = '\0';
 			// NextPathComponent already skipped consecutive slashes.
 
 			FAT_DirEntry entry;
 			uint32_t found_sector, found_index;
-			if (!find_entry_in_dir(handle->start_cluster, segment, &entry, &found_sector, &found_index, sector_buffer, fat_cache)) {
-				return nullptr; // segment not found
+			bool lookup_complete = false;
+			if (!find_entry_in_dir(handle->start_cluster, segment, &entry, &found_sector, &found_index, sector_buffer, fat_cache, nullptr, nullptr, nullptr, &lookup_complete)) {
+				if (error == FilesysError::Success) error = lookup_complete ? FilesysError::NotFound : FilesysError::IoError;
+				{ if (error == FilesysError::Success) error = FilesysError::NotFound; return nullptr; } // segment not found
 			}
 
 			handle->start_cluster = entry.getFirstClusterNumber();
@@ -537,7 +543,7 @@ namespace uni {
 				bool is_dot = (segment[0] == '.' && (segment[1] == '\0' || (segment[1] == '.' && segment[2] == '\0')));
 				uint32_t root_cl = (fat_type == 32) ? root_cluster : 0;
 				if (!is_dot && handle->start_cluster == root_cl) {
-					return nullptr; // Broken FAT structure (sub-directory pointing to root)
+					{ if (error == FilesysError::Success) error = FilesysError::NotFound; return nullptr; } // Broken FAT structure (sub-directory pointing to root)
 				}
 			}
 
@@ -549,7 +555,7 @@ namespace uni {
 				}
 			}
 
-			if (*path_p && !handle->is_dir) return nullptr; // trying to traverse into file
+			if (*path_p && !handle->is_dir) { if (error == FilesysError::Success) error = FilesysError::NotFound; return nullptr; } // trying to traverse into file
 		}
 
 		if (args->dir_info) {
@@ -618,7 +624,7 @@ namespace uni {
 			return true;
 		}
 		FAT_FileHandle* fh = (FAT_FileHandle*)handler;
-		if (!fh || !moreinfo) return false;
+		if ((!fh || !moreinfo) && cmd != stduint(FilesysCmd::FS_CMD_GET_HANDLE_SIZE)) return false;
 		if (cmd == stduint(FilesysCmd::FS_CMD_COMPARE_HANDLE)) {
 			auto& comparison = *static_cast<FilesysHandleComparison*>(const_cast<void*>(moreinfo));
 			comparison.same = false;
@@ -627,6 +633,68 @@ namespace uni {
 			const uint32_t mask = fat_type == 32 ? 0x0FFFFFFFu : 0xFFFFu;
 			comparison.same = fh->dir_sector == other->dir_sector && fh->dir_index == other->dir_index &&
 				fh->is_dir == other->is_dir && (fh->start_cluster & mask) == (other->start_cluster & mask);
+			return true;
+		}
+
+		if (cmd == stduint(FilesysCmd::FS_CMD_GET_METADATA) || cmd == stduint(FilesysCmd::FS_CMD_SET_TIMES)) {
+			auto& request = *static_cast<FilesysMetadataRequest*>(const_cast<void*>(moreinfo));
+			request.applied = 0;
+			request.status = FilesysMetadataStatus::IoError;
+			if (!storage || !fs_loaded) return true;
+			if (cmd == stduint(FilesysCmd::FS_CMD_SET_TIMES)) {
+#ifdef _FILESYS_DATETIME
+				const uint32 selected = request.fields & (FILESYS_METADATA_ACCESSED | FILESYS_METADATA_MODIFIED);
+				if (!selected || fh->is_unlinked || !fh->dir_sector) { request.status = FilesysMetadataStatus::Unsupported; return true; }
+				if (getFaultState() != FilesysFaultState::Healthy || fh->dir_index >= storage->Block_Size / sizeof(FAT_DirEntry)) return true;
+				datime_t accessed{}, modified{};
+				if (((selected & FILESYS_METADATA_ACCESSED) && (!DecodeFilesysTime(request.metadata.accessed, request.utc_offset_minutes, accessed) || accessed.year < 1980 || accessed.year > 2107)) ||
+					((selected & FILESYS_METADATA_MODIFIED) && (!DecodeFilesysTime(request.metadata.modified, request.utc_offset_minutes, modified) || modified.year < 1980 || modified.year > 2107))) {
+					request.status = FilesysMetadataStatus::InvalidData; return true;
+				}
+				FATBlockBuffer owner(storage->Block_Size);
+				if (!owner || !ReadBlock(fh->dir_sector, owner.Data())) return true;
+				auto* entry = reinterpret_cast<FAT_DirEntry*>(owner.Data()) + fh->dir_index;
+				if (!entry->name[0] || byte(entry->name[0]) == 0xE5 || entry->attribute.isLongName()) { request.status = FilesysMetadataStatus::InvalidData; return true; }
+				const auto date = [](const datime_t& value) -> uint16 { return uint16(((value.year - 1980) << 9) | ((value.month + 1) << 5) | value.mday); };
+				const uint16 old_access = entry->access_date, old_date = entry->write_date, old_time = entry->write_time;
+				if (selected & FILESYS_METADATA_ACCESSED) entry->access_date = date(accessed);
+				if (selected & FILESYS_METADATA_MODIFIED) setFatWriteTime(*entry, date(modified), uint16((modified.hour << 11) | (modified.minute << 5) | modified.second / 2));
+				if ((entry->access_date != old_access || entry->write_date != old_date || entry->write_time != old_time) &&
+					!WriteBlock(fh->dir_sector, owner.Data())) { MarkWriteFault(); return true; }
+				request.applied = selected;
+				request.status = FilesysMetadataStatus::Success;
+#endif
+				return true;
+			}
+			request.metadata = {};
+			const uint64 cluster_bytes = uint64(sectors_per_cluster) * storage->Block_Size;
+			if (!cluster_bytes) { request.status = FilesysMetadataStatus::InvalidData; return true; }
+			request.metadata.io_block_size = cluster_bytes;
+			request.metadata.valid = FILESYS_METADATA_BLOCK_SIZE;
+			if (!request.fields || (request.fields & FILESYS_METADATA_ALLOCATION)) {
+				uint64 clusters = 0;
+				uint32 cluster = fh->start_cluster;
+				const uint32 eoc = fat_type == 12 ? 0xFF8 : fat_type == 16 ? 0xFFF8 : 0x0FFFFFF8;
+				while (cluster) {
+					if (cluster < 2 || cluster >= eoc - 1 || uint64(cluster) >= uint64(total_clusters) + 2 || ++clusters > total_clusters) { request.status = FilesysMetadataStatus::InvalidData; return true; }
+					const uint32 next = get_fat_entry(cluster);
+					if (next == 0xFFFFFFFFu) return true;
+					if (next >= eoc) break;
+					if (!next) { request.status = FilesysMetadataStatus::InvalidData; return true; }
+					cluster = next;
+				}
+				if (clusters > ~uint64(0) / cluster_bytes) { request.status = FilesysMetadataStatus::Overflow; return true; }
+				request.metadata.allocated_bytes = clusters * cluster_bytes;
+				if (fh->is_dir && !fh->start_cluster && fat_type != 32) request.metadata.allocated_bytes = uint64(root_dir_sectors) * storage->Block_Size;
+				request.metadata.valid |= FILESYS_METADATA_ALLOCATION;
+			}
+#ifdef _FILESYS_DATETIME
+			FilesysFileInfo info{};
+			if (!proper(handler, stduint(FilesysCmd::FS_CMD_GET_INFO), &info)) return true;
+			if ((info.time_valid & FILESYS_TIME_ACCESSED) && EncodeFilesysTime(info.accessed, request.utc_offset_minutes, request.metadata.accessed)) request.metadata.valid |= FILESYS_METADATA_ACCESSED;
+			if ((info.time_valid & FILESYS_TIME_MODIFIED) && EncodeFilesysTime(info.modified, request.utc_offset_minutes, request.metadata.modified)) request.metadata.valid |= FILESYS_METADATA_MODIFIED;
+#endif
+			request.status = FilesysMetadataStatus::Success;
 			return true;
 		}
 
@@ -664,36 +732,41 @@ namespace uni {
 			return ok;
 		}
 #endif
+		case FilesysCmd::FS_CMD_GET_HANDLE_SIZE:
+			if (!moreinfo) { error = FilesysError::InvalidArgument; return false; }
+			*static_cast<stduint*>(const_cast<void*>(moreinfo)) = sizeof(FAT_FileHandle);
+			return true;
 		default:
 			return false;
 		}
 	}
 
 	bool FilesysFAT::enumer(void* dir_handler, _tocall_ft _fn, FilesysEnumState* state) {
+		error = FilesysError::Success;
 		FAT_FileHandle* fh = (FAT_FileHandle*)dir_handler;
-		if (!fh || !fh->is_dir) return false;
+		if (!fh || !fh->is_dir) { if (error == FilesysError::Success) error = FilesysError::IoError; return false; }
 		if (!_fn) return true;
 		if (state && (state->finished || state->full())) return true;
 
 		FATBlockBuffer sector_owner(allow_allocate ? storage->Block_Size : 0);
 		byte* sector_buffer = buffer_sector;
 		if (allow_allocate) {
-			if (!sector_owner) return false;
+			if (!sector_owner) { if (error == FilesysError::Success) error = FilesysError::IoError; return false; }
 			sector_buffer = sector_owner.Data();
 		}
-		if (!sector_buffer) return false;
+		if (!sector_buffer) { if (error == FilesysError::Success) error = FilesysError::IoError; return false; }
 		FAT_TableScratch fat_table_cache = {};
 		FAT_TableScratch* fat_cache = nullptr;
 		FATBlockBuffer fat_owner(allow_allocate ? storage->Block_Size : 0);
 		if (allow_allocate) {
-			if (!fat_owner) return false;
+			if (!fat_owner) { if (error == FilesysError::Success) error = FilesysError::IoError; return false; }
 			fat_table_cache.buffer = fat_owner.Data();
 			fat_table_cache.current_sector = 0xFFFFFFFF;
 			fat_cache = &fat_table_cache;
 		}
 
 		uni::UniquePtr<FAT_LfnState> lfn_state_holder(new FAT_LfnState);// ~1.3KB: keep it off the stack
-		if (!lfn_state_holder) return false;
+		if (!lfn_state_holder) { if (error == FilesysError::Success) error = FilesysError::IoError; return false; }
 		FAT_LfnState& lfn_state = *lfn_state_holder;
 		fat_reset_lfn_state(lfn_state);
 
@@ -786,7 +859,7 @@ namespace uni {
 			for (uint32_t s = cursor_sector_offset; s < root_dir_sectors; s++) {
 				DirWalkResult res = process_sector(start_sec + s, 0, s, (s == cursor_sector_offset) ? cursor_entry_index : 0);
 				if (res == WALK_ERROR) {
-					return false;
+					{ if (error == FilesysError::Success) error = FilesysError::IoError; return false; }
 				}
 				if (res == WALK_END || res == WALK_LIMIT) break;
 				save_cursor(0, s + 1, 0);
@@ -802,7 +875,7 @@ namespace uni {
 				for (uint32_t s = cursor_sector_offset; s < sectors_per_cluster; s++) {
 					res = process_sector(cluster_sec + s, cluster, s, (s == cursor_sector_offset) ? cursor_entry_index : 0);
 					if (res == WALK_ERROR) {
-						return false;
+						{ if (error == FilesysError::Success) error = FilesysError::IoError; return false; }
 					}
 					if (res == WALK_END || res == WALK_LIMIT) break;
 					save_cursor(cluster, s + 1, 0);
@@ -819,8 +892,11 @@ namespace uni {
 	}
 
 	stduint FilesysFAT::readfl(void* fil_handler, Slice file_slice, byte* dest) {
+		error = FilesysError::Success;
 		FAT_FileHandle* fh = (FAT_FileHandle*)fil_handler;
-		if (fh->is_dir) return 0;
+		if (!fh || !storage || (!dest && file_slice.length)) { error = FilesysError::InvalidArgument; return 0; }
+		if (fh->is_dir) { error = FilesysError::IsDirectory; return 0; }
+		if (!file_slice.length) return 0;
 		auto [offset, to_read] = file_slice; // C++17 structured binding
 		uint64_t total_read = 0; // ret
 
@@ -836,13 +912,13 @@ namespace uni {
 		FAT_TableScratch* fat_cache = nullptr;
 		FATBlockBuffer fat_owner(allow_allocate ? storage->Block_Size : 0);
 		if (allow_allocate) {
-			if (!sector_owner || !fat_owner) return total_read;
+			if (!sector_owner || !fat_owner) { error = FilesysError::NoMemory; { if (error == FilesysError::Success) error = FilesysError::IoError; return total_read; } }
 			sector_buffer = sector_owner.Data();
 			fat_table_cache.buffer = fat_owner.Data();
 			fat_table_cache.current_sector = 0xFFFFFFFF;
 			fat_cache = &fat_table_cache;
 		}
-		if (!sector_buffer) return total_read;
+		if (!sector_buffer) { if (error == FilesysError::Success) error = FilesysError::IoError; return total_read; }
 		// evaluate the start cluster
 		uint32_t cluster_size = sectors_per_cluster * storage->Block_Size;
 		uint32_t cluster;
@@ -858,7 +934,7 @@ namespace uni {
 				skip -= cluster_size;
 				cluster_file_offset += cluster_size;
 				cluster = get_fat_entry(cluster, fat_cache);
-				if (cluster >= 0xFFFFFFF8) return total_read;
+				if (cluster >= 0xFFFFFFF8) { if (error == FilesysError::Success) error = FilesysError::IoError; return total_read; }
 			}
 			offset = skip; // cluster-local offset
 		} else {
@@ -868,7 +944,7 @@ namespace uni {
 				offset -= cluster_size;
 				cluster_file_offset += cluster_size;
 				cluster = get_fat_entry(cluster, fat_cache);
-				if (cluster >= 0xFFFFFFF8) return total_read; // over the file
+				if (cluster >= 0xFFFFFFF8) { if (error == FilesysError::Success) error = FilesysError::IoError; return total_read; } // over the file
 			}
 		}
 
@@ -878,12 +954,12 @@ namespace uni {
 			uint32_t sector_index = offset / storage->Block_Size;
 			if (sector + sector_index == 0) {
 				plogerro("[%s:%u] Bad sec id", __FILE__, __LINE__);
-				return total_read;
+				{ if (error == FilesysError::Success) error = FilesysError::IoError; return total_read; }
 			}
 
 			if (!ReadBlock(sector + sector_index, sector_buffer)) {
 				plogerro("[%s:%u] storage read fail sector=%u off=%u", __FILE__, __LINE__, sector + sector_index, offset);
-				return total_read;
+				{ if (error == FilesysError::Success) error = FilesysError::IoError; return total_read; }
 			}
 			uint32_t can_read = storage->Block_Size - sector_offset;
 			if (can_read > to_read) can_read = (uint32_t)to_read;
@@ -905,7 +981,7 @@ namespace uni {
 					// Fix 3: Return the total accumulated bytes, not the last chunk
 					fh->current_cluster = old;
 					fh->current_offset = cluster_file_offset - cluster_size;
-					return total_read;
+					{ if (error == FilesysError::Success) error = FilesysError::IoError; return total_read; }
 				}
 			}
 		}

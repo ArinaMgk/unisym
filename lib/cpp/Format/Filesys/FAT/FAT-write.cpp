@@ -26,9 +26,11 @@
 namespace uni {
 
 	stduint FilesysFAT::writfl(void* fil_handler, Slice file_slice, const byte* sors) {
+		error = FilesysError::Success;
 		FAT_FileHandle* fh = (FAT_FileHandle*)fil_handler;
-		if (!fs_loaded || !fh || !sors || !storage || getFaultState() != FilesysFaultState::Healthy) return 0;
-		if (fh->is_dir || !file_slice.length) return 0;
+		if (!fs_loaded || !fh || !sors || !storage || getFaultState() != FilesysFaultState::Healthy) { if (error == FilesysError::Success) error = FilesysError::IoError; return 0; }
+		if (fh->is_dir) { error = FilesysError::IsDirectory; { if (error == FilesysError::Success) error = FilesysError::IoError; return 0; } }
+		if (!file_slice.length) return stduint(0);
 		
 		uint64_t start_offset = file_slice.address;
 		uint64_t to_write = file_slice.length;
@@ -54,7 +56,7 @@ namespace uni {
 		FAT_TableScratch* fat_cache = nullptr;
 		FATBlockBuffer fat_owner(allow_allocate ? bytes_per_sector : 0);
 		if (allow_allocate) {
-			if (!sector_owner || !fat_owner) return total_written;
+			if (!sector_owner || !fat_owner) { error = FilesysError::NoMemory; { if (error == FilesysError::Success) error = FilesysError::IoError; return total_written; } }
 			fat_table_cache.buffer = fat_owner.Data();
 			fat_table_cache.current_sector = 0xFFFFFFFF;
 			fat_cache = &fat_table_cache;
@@ -71,8 +73,8 @@ namespace uni {
 		// If it's a new empty file, allocate first cluster
 		if (is_eof(cluster)) {
 			cluster = find_free_cluster(fat_cache);
-			if (cluster == 0) return 0;
-			if (!set_fat_entry(cluster, eoc_mark, fat_cache)) return 0;
+			if (cluster == 0) { if (error == FilesysError::Success) error = FilesysError::IoError; return 0; }
+			if (!set_fat_entry(cluster, eoc_mark, fat_cache)) { if (error == FilesysError::Success) error = FilesysError::IoError; return 0; }
 			fh->start_cluster = cluster;
 			fh->current_cluster = cluster;
 
@@ -80,14 +82,14 @@ namespace uni {
 			// Use dynamically allocated buffer to prevent stack overflow on large sector sizes
 			if (!fh->is_unlinked) {
 				FATBlockBuffer dir_owner(bytes_per_sector);
-				if (!dir_owner) { MarkWriteFault(); return 0; }
+				if (!dir_owner) { MarkWriteFault(); { if (error == FilesysError::Success) error = FilesysError::IoError; return 0; } }
 				byte* dir_buf = dir_owner.Data();
-				if (!ReadBlock(fh->dir_sector, dir_buf)) { MarkWriteFault(); return 0; }
+				if (!ReadBlock(fh->dir_sector, dir_buf)) { MarkWriteFault(); { if (error == FilesysError::Success) error = FilesysError::IoError; return 0; } }
 				{
 					FAT_DirEntry* entry = (FAT_DirEntry*)&dir_buf[fh->dir_index * 32];
 					entry->cluster_low = (uint16_t)(cluster & 0xFFFF);
 					entry->cluster_high = (uint16_t)(cluster >> 16);
-					if (!WriteBlock(fh->dir_sector, dir_buf)) return 0;
+					if (!WriteBlock(fh->dir_sector, dir_buf)) { if (error == FilesysError::Success) error = FilesysError::IoError; return 0; }
 				}
 			}
 		}
@@ -102,7 +104,7 @@ namespace uni {
 			uint32_t last = fh->start_cluster;
 			while (true) {
 				uint32_t next = get_fat_entry(last, fat_cache);
-				if (next == 0xFFFFFFFFu) return 0;
+				if (next == 0xFFFFFFFFu) { if (error == FilesysError::Success) error = FilesysError::IoError; return 0; }
 				if (is_eof(next)) break;
 				last = next;
 			}
@@ -110,8 +112,8 @@ namespace uni {
 			for (uint32_t i = current_cluster_count; i < clusters_needed; i++) {
 				uint32_t next = find_free_cluster(fat_cache);
 				if (next == 0) break; // disk full
-				if (!set_fat_entry(last, next, fat_cache)) return 0;
-				if (!set_fat_entry(next, eoc_mark, fat_cache)) { MarkWriteFault(); return 0; }
+				if (!set_fat_entry(last, next, fat_cache)) { if (error == FilesysError::Success) error = FilesysError::IoError; return 0; }
+				if (!set_fat_entry(next, eoc_mark, fat_cache)) { MarkWriteFault(); { if (error == FilesysError::Success) error = FilesysError::IoError; return 0; } }
 				last = next;
 			}
 		}
@@ -124,7 +126,7 @@ namespace uni {
 		uint64_t seek_pos = current_pos;
 		while (seek_pos >= cluster_size) {
 			cluster = get_fat_entry(cluster, fat_cache);
-			if (cluster == 0xFFFFFFFFu) return 0;
+			if (cluster == 0xFFFFFFFFu) { if (error == FilesysError::Success) error = FilesysError::IoError; return 0; }
 			if (is_eof(cluster)) break;
 			seek_pos -= cluster_size;
 		}

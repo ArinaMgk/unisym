@@ -3,7 +3,7 @@
 
 #include "../../stdinc.h"
 #include "../../ISO_IEC_STD/time.h"
-#include "../api_posix.h"
+#include "types.h"
 
 #define S_IFMT		0170000
 #define S_IFDIR		0040000
@@ -21,22 +21,48 @@
 #define S_ISDIR(m)	(((m) & S_IFMT) == S_IFDIR)
 #define S_ISLNK(m)	(((m) & S_IFMT) == S_IFLNK)
 #define S_ISREG(m)	(((m) & S_IFMT) == S_IFREG)
+#define S_ISCHR(m)	(((m) & S_IFMT) == S_IFCHR)
+#define S_ISBLK(m)	(((m) & S_IFMT) == S_IFBLK)
+#define S_ISFIFO(m)	(((m) & S_IFMT) == S_IFIFO)
+#define S_ISSOCK(m)	(((m) & S_IFMT) == S_IFSOCK)
+
+#define S_IRUSR 0400
+#define S_IWUSR 0200
+#define S_IXUSR 0100
+#define S_IRWXU 0700
+#define S_IRGRP 0040
+#define S_IWGRP 0020
+#define S_IXGRP 0010
+#define S_IRWXG 0070
+#define S_IROTH 0004
+#define S_IWOTH 0002
+#define S_IXOTH 0001
+#define S_IRWXO 0007
 
 #if defined(_INC_CPP) || defined(__cplusplus)
 extern "C" {
 #endif
 
+// POSIX.1 sys/stat.h: https://pubs.opengroup.org/onlinepubs/9799919799/basedefs/sys_stat.h.html.
 struct stat {
-	stduint st_size;
-	stduint st_mode;
-	time_t st_mtime;
+	dev_t st_dev;
+	ino_t st_ino;
+	mode_t st_mode;
+	nlink_t st_nlink;
 	uid_t st_uid;
 	gid_t st_gid;
-	uint32 st_nlink;
-	byte st_nlink_valid;
+	dev_t st_rdev;
+	off_t st_size;
+	struct timespec st_atim;
+	struct timespec st_mtim;
+	struct timespec st_ctim;
+	blksize_t st_blksize;
+	blkcnt_t st_blocks;
 };
 
-typedef stduint mode_t;
+#define st_atime st_atim.tv_sec
+#define st_mtime st_mtim.tv_sec
+#define st_ctime st_ctim.tv_sec
 
 int fstat(int fd, struct stat *buf);
 int stat(const char *path, struct stat *buf);

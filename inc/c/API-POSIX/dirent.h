@@ -2,7 +2,7 @@
 #define _INC_POSIX_DIRENT_H
 
 #include "../stdinc.h"
-#include "api_posix.h"
+#include "sys/types.h"
 
 #define DT_UNKNOWN	0
 #define DT_FIFO		1
@@ -18,7 +18,7 @@ extern "C" {
 #endif
 
 struct dirent {
-	stduint d_ino;			// Inode number
+	ino_t d_ino;			// Inode number
 	stduint d_off;			// Offset
 	unsigned short d_reclen;	// Record length
 	unsigned char d_type;		// Type of file
@@ -34,6 +34,10 @@ DIR *opendir(const char *name);
 DIR *fdopendir(int fd);
 struct dirent *readdir(DIR *dirp);
 int closedir(DIR *dirp);
+int dirfd(DIR *dirp);
+void rewinddir(DIR *dirp);
+long telldir(DIR *dirp);
+void seekdir(DIR *dirp, long location);
 
 #if defined(_INC_CPP) || defined(__cplusplus)
 }

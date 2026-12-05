@@ -154,6 +154,7 @@ typedef struct {
 
 static uint32_t cpu;            /* CPU level for the current assembly */
 static uni::CodeendInterface* codeend;
+static uni::DebuginfoInterface* debuginfo;
 static AssemblyListing* listing;
 
 static int64_t calcsize(int32_t, int64_t, int, insn *, const uint8_t *);
@@ -221,7 +222,7 @@ static void SetOutputDebugLine(int32_t section)
 	static int32_t lineno = 0;
 	static char *lnfname = NULL;
 	if (src_get(&lineno, &lnfname))
-		codeend->SetDebugLine(lnfname, lineno, section);
+		debuginfo->setLine(lnfname, lineno, section);
 }
 
 static void Output(int64_t offset, int32_t section, const void* data,
@@ -235,6 +236,7 @@ static void Output(int64_t offset, int32_t section, const void* data,
 	};
 	listing->EmitCode(offset, output);
 	SetOutputDebugLine(section);
+	debuginfo->setCodePosition({section, static_cast<uint64_t>(offset)});
 	codeend->Emit(output);
 }
 
@@ -440,6 +442,7 @@ int64_t X86Assemble(int32_t segment, int64_t offset, int bits, uint32_t cp,
 
 	cpu = cp;
 	codeend = output;
+	debuginfo = &uni::DebugInfoFor(*output);
 	listing = assembly_listing;
 
 	if (instruction->prefix_only) {

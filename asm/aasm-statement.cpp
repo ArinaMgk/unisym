@@ -164,7 +164,7 @@ void SetStatementDebugLine(AssemblySession& session)
 	static int32_t line_number = 0;
 	static char* line_filename = nullptr;
 	if (src_get(&line_number, &line_filename))
-		session.Options->Target.Codeend().SetDebugLine(
+		session.ActiveDebuginfo->setLine(
 			line_filename, line_number, session.Location.segment);
 }
 
@@ -543,7 +543,7 @@ bool AssemblyStatementParser::ProcessCommonStatement(
 		result.size = unit_size * repeat;
 		if (parse_pass == 1) {
 			if (using_debug_info)
-				codeend.SetDebugType(TYS_ELEMENTS(unit_size) | TY_BYTE);
+				SetAssemblySymbolType(Session.Options->Target.Codeend(), TYS_ELEMENTS(unit_size) | TY_BYTE);
 		}
 		else if (result.size > 0) {
 			EmitStatementData(Session, Session.Location.offset, nullptr,
@@ -602,7 +602,7 @@ bool AssemblyStatementParser::ProcessCommonStatement(
 		result.size = length * repeat;
 
 		if (parse_pass == 1) {
-			if (using_debug_info) codeend.SetDebugType(TY_LABEL);
+			if (using_debug_info) SetAssemblySymbolType(Session.Options->Target.Codeend(), TY_LABEL);
 			fclose(file);
 			return true;
 		}
@@ -818,7 +818,7 @@ bool AssemblyStatementParser::ProcessCommonStatement(
 
 	if (parse_pass == 1) {
 		if (using_debug_info)
-			codeend.SetDebugType(unsigned_leb128 ? TY_LABEL :
+			SetAssemblySymbolType(Session.Options->Target.Codeend(), unsigned_leb128 ? TY_LABEL :
 				(TYS_ELEMENTS(operand_number) | DataDebugType(width, floating)));
 		FreeDataItems(first);
 		return true;

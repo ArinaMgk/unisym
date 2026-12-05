@@ -161,24 +161,37 @@ CheckBinaryOutputChain()
 
 CheckDebugOutput()
 {
-	ObjectFile="$WorkDirectory/debug.o"
-	SectionFile="$WorkDirectory/debug.sections"
+	local ObjectFile="$WorkDirectory/debug.o"
+	local SectionFile="$WorkDirectory/debug.sections"
+	local DumpFile="$WorkDirectory/debug.dwarf"
+	local ErrorFile="$WorkDirectory/debug.dwarf.stderr"
 
-	"$AasmExecutable" -Ox -f elf64 -g -F dwarf -o "$ObjectFile" \
-		"$TestDirectory/basic.asm" \
-		>"$WorkDirectory/debug.stdout" 2>"$WorkDirectory/debug.stderr" || \
-		Fail "debug input did not assemble"
+	AssembleSuccess debug -f elf64 -F dwarf -o "$ObjectFile" \
+		"$TestDirectory/debug.asm"
+	LC_ALL=C readelf -wi -wl -wf -wa "$ObjectFile" \
+		> "$DumpFile" 2> "$ErrorFile" || Fail "DWARF did not decode"
+	[ ! -s "$ErrorFile" ] || Fail "DWARF decoding produced diagnostics"
+	grep -Fq 'DW_TAG_compile_unit' "$DumpFile" || Fail "missing DWARF compilation unit"
+	grep -Eq 'DWARF Version:[[:space:]]+3' "$DumpFile" || Fail "default DWARF version differs"
+	grep -Fq 'DW_CFA_def_cfa_offset: 32' "$DumpFile" || Fail "DWARF CFI differs"
 
-	[ ! -s "$WorkDirectory/debug.stderr" ] || \
-		Fail "debug input produced diagnostics"
-
-	LC_ALL=C readelf -SW "$ObjectFile" > "$SectionFile" 2> /dev/null
+	LC_ALL=C readelf -SW "$ObjectFile" > "$SectionFile"
 	grep -Eq '[[:space:]]\.debug_info[[:space:]]+PROGBITS' "$SectionFile" || \
 		Fail "missing .debug_info section"
 	grep -Eq '[[:space:]]\.debug_line[[:space:]]+PROGBITS' "$SectionFile" || \
 		Fail "missing .debug_line section"
 	grep -Eq '[[:space:]]\.rela\.debug_line[[:space:]]+RELA' "$SectionFile" || \
 		Fail "missing .rela.debug_line section"
+	LC_ALL=C readelf -sW "$ObjectFile" > "$WorkDirectory/debug.symbols"
+	awk '$3 == 2 && $4 == "OBJECT" && $5 == "LOCAL" && $8 == "debug_value" { found = 1 }
+		END { exit !found }' "$WorkDirectory/debug.symbols" || Fail "debug data symbol attributes differ"
+	AssembleSuccess debug-stabs -f elf64 -F stabs -o "$ObjectFile" "$TestDirectory/debug.asm"
+	LC_ALL=C readelf -SW "$ObjectFile" > "$SectionFile"
+	grep -Eq '[[:space:]]\.stab[[:space:]]+PROGBITS' "$SectionFile" || Fail "missing legacy debug section"
+	AssembleFailure debug-invalid-cfi -f elf64 -DDEBUG_INVALID_CFI -o "$ObjectFile" "$TestDirectory/debug.asm"
+	grep -Fq 'CFI directive requires an open procedure' "$WorkDirectory/debug-invalid-cfi.stderr" || \
+		Fail "invalid CFI diagnostic differs"
+	[ ! -e "$ObjectFile" ] || Fail "invalid CFI left an output file"
 	Pass "ELF debug output"
 }
 

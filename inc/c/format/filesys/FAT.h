@@ -164,7 +164,7 @@ namespace uni {
 		byte* data;
 	public:
 		explicit FATBlockBuffer(stduint size = 0)
-			: data(size ? new (std::align_val_t(32)) byte[size] : nullptr) {}
+			: data(size ? static_cast<byte*>(::operator new[](size, std::align_val_t(32))) : nullptr) {}
 		~FATBlockBuffer() { ::operator delete[](data, std::align_val_t(32)); }
 		FATBlockBuffer(const FATBlockBuffer&) = delete;
 		FATBlockBuffer& operator=(const FATBlockBuffer&) = delete;

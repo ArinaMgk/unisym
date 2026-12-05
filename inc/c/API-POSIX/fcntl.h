@@ -3,7 +3,7 @@
 #ifndef _INC_API_POSIX_FCNTL
 #define _INC_API_POSIX_FCNTL
 
-#include "./api_posix.h"
+#include "sys/types.h"
 
 #if defined(_INC_CPP) || defined(__cplusplus)
 extern "C" {

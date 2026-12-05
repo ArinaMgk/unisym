@@ -24,7 +24,7 @@ void SetStatementDebugLine(AssemblySession& session)
 	static int32_t line_number = 0;
 	static char* line_filename = nullptr;
 	if (src_get(&line_number, &line_filename))
-		session.Options->Target.Codeend().SetDebugLine(
+		session.ActiveDebuginfo->setLine(
 			line_filename, line_number, session.Location.segment);
 }
 

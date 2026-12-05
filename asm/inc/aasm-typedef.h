@@ -2,6 +2,7 @@
 #ifndef _AASM_TYPEDEF
 #define _AASM_TYPEDEF
 
+#include "../../inc/c/stdinc.h"
 #include "../../inc/c/ustdbool.h"
 #include "../../inc/c/ustring.h"
 #include "stdio.h"
@@ -230,8 +231,7 @@ struct outffmt {
 	unsigned flags;
 	// to the first element of the debug information
 	struct dbgffmt** debug_formats;
-	// to the element that is being used
-	// (set by -F)
+	// Selected legacy debug callbacks; independent C++ backends use the adapter state.
 	struct dbgffmt* current_dfmt;
 	// if non-NULL, is a NULL-terminated list of `char *'s pointing to extra standard macros supplied by the object format
 	// e.g. a sensible initial default value of __SECT__, and user-level equivalents for any format-specific directives

@@ -2,7 +2,7 @@
 #define _INC_POSIX_SYS_MMAN_H
 
 #include "../../stdinc.h"
-#include "../api_posix.h"
+#include "types.h"
 
 #if !defined(_OFF_T_DECLARED) && !defined(__off_t_defined) && !defined(_OFF_T_DEFINED)
 typedef stdsint off_t;

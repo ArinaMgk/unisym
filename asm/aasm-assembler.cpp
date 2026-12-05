@@ -457,12 +457,14 @@ void Assembler::AssembleFile(char* fname, StrList** depend_ptr)
 					while (*p && ascii_isspace(*p))
 						p++;
 					if (pass0 == 2) {
-						codeend.ProcessDebugDirective({
+						Session.ActiveDebuginfo->ProcessDirective({
 							debugid,
 							p,
 							Session.Location.segment,
 							static_cast<uint64_t>(CurrentOffset())
 						});
+						if (Session.ActiveDebuginfo->getDiagnostic())
+							ReportDebugFailure(*Session.ActiveDebuginfo, "invalid debug directive");
 					}
 					break;
 				case Directive::Warning:		/* [WARNING {+|-|*}warn-name] */

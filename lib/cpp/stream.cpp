@@ -19,6 +19,7 @@
 	limitations under the License.
 */
 
+#include "../../inc/c/stdinc.h"
 #include "../../inc/cpp/unisym"
 #include "../../inc/c/consio.h"
 #include "../../inc/c/arith.h"
@@ -97,6 +98,7 @@ namespace uni {
 		stduint end = 0;
 		char dotted = 0;
 		bool tmp_zero_padding = false;
+		bool tmp_left_alignment = false;
 
 		if (fmt == 0) return 0;
 
@@ -123,7 +125,10 @@ namespace uni {
 				tmp_signed = 1;
 				c = '%'; tmp_percent_feed = 1;
 				break;
-			// '-'
+			case '-':
+				tmp_left_alignment = true;
+				c = '%'; tmp_percent_feed = 1;
+				break;
 			case 'l':// no mixed with 'h'
 				if (sizlevel >= 0) sizlevel++;
 				c = '%'; tmp_percent_feed = 1;
@@ -206,10 +211,18 @@ namespace uni {
 				out_integer(pnext(stduint), -16, false, false, __BITS__ / 4, true, intlog2_iexpo(byteof(stduint)));
 				break;
 			case 's':
+			{
 				s = pnext(char*);
 				if (!s) s = (char*)"(null)";
-				outs(s);
+				stduint length = StrLength(s);
+				stduint padding = ent > length ? ent - length : 0;
+				if (!tmp_left_alignment)
+					for (stduint index = 0; index < padding; ++index) outc(' ');
+				localout(s, length);
+				if (tmp_left_alignment)
+					for (stduint index = 0; index < padding; ++index) outc(' ');
 				break;
+			}
 			case 'n':
 				if (int* count = pnext(int*)) *count = (int)out_count;
 				break;
@@ -278,6 +291,7 @@ namespace uni {
 				tmp_signed = 0;
 				ent = 0;
 				tmp_zero_padding = false;
+				tmp_left_alignment = false;
 				sizlevel = 0;
 			}
 			i++;

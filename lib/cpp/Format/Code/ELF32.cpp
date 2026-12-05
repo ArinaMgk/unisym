@@ -24,12 +24,14 @@
 // ---- ---- AASM ---- ---- //
 #define ELFBIT 32
 
+#include "../../../../inc/c/stdinc.h"
 #include "../../../../inc/c/strbuff.h"
 #include "../../../../inc/cpp/Datype/Map/SparseMap.hpp"
 #include "../../../../inc/c/format/ELF.h"
-#include "../../../../inc/c/format/DWARF.h"
 #include "../../../../inc/cpp/endian"
 #include "../../../../inc/cpp/Format/Code.hpp"
+#include "../../../../inc/cpp/Format/Debug.hpp"
+#include "../../../../inc/cpp/Format/Debug/DWARF.hpp"
 #include "../../../../inc/cpp/Format/Code/ELF/ELF-riscv.hpp"
 #include "../../../../asm/inc/aasm.h"
 #include "../../../../asm/inc/rbtree.hpp"
@@ -234,7 +236,6 @@ void elf32_configure_target(const uni::lango::AssemblyTargetProfile& target)
 _ESYM_C struct outffmt of_elf32;
 _ESYM_C struct outffmt of_elf;
 
-#define SOC(ln,aa) ln - line_base + (line_range * aa) + opcode_base
 
 static struct ELF_SECTDATA {
 	void* data;
@@ -283,16 +284,6 @@ struct linelist {
 	struct linelist* last;
 };
 
-struct sectlist {
-	Strbuff* psaa;
-	int section;
-	int line;
-	int offset;
-	int file;
-	struct sectlist* next;
-	struct sectlist* last;
-};
-
 /* common debug variables */
 static int currentline = 1;
 static int debug_immcall = 0;
@@ -304,42 +295,331 @@ static char* stabs_filename = 0;
 static uint8_t* stabbuf = 0, * stabstrbuf = 0, * stabrelbuf = 0;
 static int stablen, stabStrLength, stabrellen;
 
-/* dwarf debug variables */
-static struct linelist* dwarf_flist = 0, * dwarf_clist = 0, * dwarf_elist = 0;
-static struct sectlist* dwarf_fsect = 0, * dwarf_csect = 0, * dwarf_esect = 0;
-struct DwarfCFIEvent32 {
-	DwarfCFIEvent32* next;
-	uint64_t offset;
-	uint32_t cfa_offset;
-};
-struct DwarfCFIProcedure32 {
-	DwarfCFIProcedure32* next;
-	int32_t section;
-	uint64_t begin;
-	uint64_t end;
-	DwarfCFIEvent32* first;
-	DwarfCFIEvent32** tail;
-	bool closed;
-};
-static DwarfCFIProcedure32* dwarf_cfi_first = 0;
-static DwarfCFIProcedure32** dwarf_cfi_tail = &dwarf_cfi_first;
-static DwarfCFIProcedure32* dwarf_cfi_current = 0;
-static int dwarf_numfiles = 0, dwarf_nsections;
-static uint8_t* arangesbuf = 0, * arangesrelbuf = 0, * pubnamesbuf = 0, * infobuf = 0, * inforelbuf = 0,
-* abbrevbuf = 0, * linebuf = 0, * linerelbuf = 0, * framebuf = 0, * locbuf = 0;
-static Strbuff* framerelbuf = 0;
-static struct Reloc* framerelhead = 0, ** framereltail = &framerelhead;
-static int8_t line_base = -5, line_range = 14, opcode_base = 13;
-static int arangeslen, arangesrellen, pubnameslen, infolen, inforellen,
-abbrevlen, linelen, linerellen, framelen, framerellen, loclen;
-static int32_t dwarf_infosym, dwarf_abbrevsym, dwarf_linesym;
 
-static struct Symbol* lastsym;
+static bool elf_find_reloc_symbol(int32_t, int32_t, bool, int32_t&);
+namespace {
 
-/* common debugging routines */
-static void debug32_typevalue(int32_t);
-static void debug32_deflabel(char*, int32_t, int64_t, int, char*);
-static void debug32_directive(const char*, const char*);
+/* Container storage for independently generated DWARF sections. */
+static constexpr unsigned DwarfSectionCount =
+	static_cast<unsigned>(uni::DwarfSectionKind::Loc) + 1;
+struct DwarfContainerSection {
+	byte* Data;
+	uint64 Size;
+	uint64 Alignment;
+	bool Present;
+	int Index;
+	int SymbolIndex;
+	Reloc* Head;
+	Reloc* Last;
+	Strbuff* Relocations;
+	int32 RelocationSize;
+};
+struct DwarfPendingReference {
+	uni::DwarfReference Value;
+	DwarfPendingReference* Next;
+};
+static DwarfContainerSection dwarf_sections[DwarfSectionCount] {};
+static DwarfPendingReference* dwarf_references = 0;
+static DwarfPendingReference* dwarf_last_reference = 0;
+static uni::DebuginfoInterface* debug_backend = 0;
+static uni::DebuginfoDiagnostic dwarf_diagnostic {};
+static bool dwarf_prepared = false;
+
+}
+
+static const char* DwarfSectionName(unsigned kind)
+{
+	switch (static_cast<uni::DwarfSectionKind>(kind)) {
+	case uni::DwarfSectionKind::Aranges: return ".debug_aranges";
+	case uni::DwarfSectionKind::Pubnames: return ".debug_pubnames";
+	case uni::DwarfSectionKind::Info: return ".debug_info";
+	case uni::DwarfSectionKind::Abbrev: return ".debug_abbrev";
+	case uni::DwarfSectionKind::Line: return ".debug_line";
+	case uni::DwarfSectionKind::Frame: return ".debug_frame";
+	case uni::DwarfSectionKind::Loc: return ".debug_loc";
+	default: return "";
+	}
+}
+
+void elf32_set_debuginfo(uni::DebuginfoInterface* backend)
+{
+	debug_backend = backend;
+}
+
+void elf32_describe_debug_sections(uni::DebuginfoInterface& backend)
+{
+	for (int index = 0; index < nsects; ++index)
+		backend.setSection({ sects[index]->index, sects[index]->len,
+			!!(sects[index]->flags & SHF_EXECINSTR) });
+}
+
+const uni::DebuginfoDiagnostic* elf32_dwarf_diagnostic()
+{
+	return dwarf_diagnostic.code == uni::DebuginfoErrorCode::None ? nullptr : &dwarf_diagnostic;
+}
+
+static bool FailDwarf(uni::DebuginfoErrorCode code, const char* message,
+	int32 section = -1, uint64 offset = 0)
+{
+	if (dwarf_diagnostic.code == uni::DebuginfoErrorCode::None)
+		dwarf_diagnostic = { code, message, section, offset };
+	return false;
+}
+
+static void CleanupDwarfSections()
+{
+	debug_backend = 0;
+	dwarf_diagnostic = {};
+	dwarf_prepared = false;
+	for (unsigned index = 0; index < DwarfSectionCount; ++index) {
+		DwarfContainerSection& section = dwarf_sections[index];
+		delete[] section.Data;
+		if (section.Relocations) StrbuffFree(section.Relocations);
+		while (section.Head) {
+			Reloc* relocation = section.Head;
+			section.Head = relocation->next;
+			memf(relocation);
+		}
+		section = {};
+	}
+	while (dwarf_references) {
+		DwarfPendingReference* reference = dwarf_references;
+		dwarf_references = reference->Next;
+		delete reference;
+	}
+	dwarf_last_reference = 0;
+}
+
+bool elf32_dwarf_submit_section(const uni::DwarfSectionData& value)
+{
+	unsigned kind = static_cast<unsigned>(value.kind);
+	if (dwarf_prepared || kind >= DwarfSectionCount || dwarf_sections[kind].Present ||
+		value.size > INT32_MAX || (value.size && !value.data) ||
+		!value.alignment || (value.alignment & (value.alignment - 1)) ||
+		value.alignment > SEG_ALIGN_1 + 1)
+		return FailDwarf(uni::DebuginfoErrorCode::OutputRejected,
+			"invalid, duplicate, or late DWARF section");
+	DwarfContainerSection& section = dwarf_sections[kind];
+	section.Data = new byte[value.size ? value.size : 1];
+	for (uint64 index = 0; index < value.size; ++index)
+		section.Data[index] = value.data[index];
+	section.Size = value.size;
+	section.Alignment = value.alignment;
+	section.Present = true;
+	return true;
+}
+
+static bool EnsureDwarfLocation(const uni::DwarfCodeLocation& location)
+{
+	int section_index = 0;
+	for (int index = 0; index < nsects; ++index)
+		if (sects[index]->index == location.section) {
+			if (location.offset > sects[index]->len)
+				return FailDwarf(uni::DebuginfoErrorCode::InvalidLocation,
+					"DWARF address exceeds the code section size", location.section, location.offset);
+			section_index = index + 1;
+			break;
+		}
+	if (!section_index || location.offset > UINT32_MAX)
+		return FailDwarf(uni::DebuginfoErrorCode::InvalidLocation,
+			"DWARF code section or offset is invalid", location.section, location.offset);
+	if (elf_machine != EM_RISCV) return true;
+	int32 existing;
+	if (!elf_find_reloc_symbol(location.section,
+		static_cast<int32>(location.offset), false, existing)) {
+		Symbol* symbol = static_cast<Symbol*>(StrbuffEalloc(syms));
+		MemSet(symbol, 0, sizeof(*symbol));
+		symbol->section = section_index;
+		symbol->type = STT_NOTYPE;
+		symbol->other = STV_DEFAULT;
+		symbol->symv.key = static_cast<int32>(location.offset);
+		nlocals++;
+	}
+	return true;
+}
+
+bool elf32_dwarf_submit_reference(const uni::DwarfReference& reference)
+{
+	if (dwarf_prepared || static_cast<unsigned>(reference.source_section) >= DwarfSectionCount ||
+		!reference.storage_bits || reference.storage_bits > 64 ||
+		reference.storage_bits % 8 || !reference.value_bits ||
+		reference.value_bits > reference.storage_bits || reference.bit_offset)
+		return FailDwarf(uni::DebuginfoErrorCode::UnsupportedOperation,
+			"unsupported or late DWARF reference encoding");
+	switch (reference.kind) {
+	case uni::DwarfReferenceKind::DebugSectionOffset:
+		if (static_cast<unsigned>(reference.target_section) >= DwarfSectionCount)
+			return FailDwarf(uni::DebuginfoErrorCode::InvalidLocation,
+				"invalid DWARF target section kind");
+		break;
+	case uni::DwarfReferenceKind::CodeAddress:
+		if (!EnsureDwarfLocation(reference.first_location)) return false;
+		break;
+	case uni::DwarfReferenceKind::AddressDifference:
+	case uni::DwarfReferenceKind::AddressRange:
+		if (reference.first_location.section != reference.second_location.section ||
+			reference.first_location.offset < reference.second_location.offset ||
+			!EnsureDwarfLocation(reference.first_location) ||
+			!EnsureDwarfLocation(reference.second_location))
+			return FailDwarf(uni::DebuginfoErrorCode::InvalidLocation,
+				"invalid DWARF address range", reference.first_location.section,
+				reference.first_location.offset);
+		break;
+	default:
+		return FailDwarf(uni::DebuginfoErrorCode::UnsupportedOperation,
+			"unsupported DWARF reference kind");
+	}
+	DwarfPendingReference* pending = new DwarfPendingReference { reference, 0 };
+	if (dwarf_last_reference) dwarf_last_reference->Next = pending;
+	else dwarf_references = pending;
+	dwarf_last_reference = pending;
+	return true;
+}
+
+static bool PatchDwarfValue(DwarfContainerSection& section,
+	const uni::DwarfReference& reference, uint64 value)
+{
+	unsigned size = reference.storage_bits / 8;
+	if (reference.source_offset > section.Size ||
+		size > section.Size - reference.source_offset)
+		return FailDwarf(uni::DebuginfoErrorCode::InvalidLocation,
+			"DWARF reference lies outside its source section");
+	uint64 mask = reference.value_bits == 64 ? UINT64_MAX :
+		(uint64(1) << reference.value_bits) - 1;
+	if (value & ~mask)
+		return FailDwarf(uni::DebuginfoErrorCode::UnsupportedOperation,
+			"DWARF reference value does not fit its field");
+	for (unsigned index = 0; index < size; ++index) {
+		uint8 part_mask = static_cast<uint8>(mask >> (index * 8));
+		byte& part = section.Data[reference.source_offset + index];
+		part = (part & ~part_mask) | (static_cast<uint8>(value >> (index * 8)) & part_mask);
+	}
+	return true;
+}
+
+static int DwarfRelocationType(uni::CodeFixupKind kind,
+	const uni::DwarfReference& reference)
+{
+	if (elf_machine == EM_RISCV) {
+		uni::CodeFixup fixup {};
+		fixup.kind = kind;
+		fixup.encoding.storage_bits = reference.storage_bits;
+		fixup.encoding.value_bits = reference.value_bits;
+		return uni::RISCVRelocationType(fixup);
+	}
+	if (kind != uni::CodeFixupKind::Absolute ||
+		reference.value_bits != reference.storage_bits) return -1;
+	if (reference.storage_bits == 32) {
+		if (elf_machine == EM_386) return R_386_32;
+		if (elf_machine == EM_ARM) return R_ARM_ABS32;
+	}
+	return -1;
+}
+
+static bool AddDwarfRelocation(DwarfContainerSection& section,
+	const uni::DwarfReference& reference, uni::CodeFixupKind kind,
+	const uni::DwarfCodeLocation& location, bool debug_section = false)
+{
+	int type = DwarfRelocationType(kind, reference);
+	if (type < 0)
+		return FailDwarf(uni::DebuginfoErrorCode::UnsupportedOperation,
+			"target does not support this DWARF relocation");
+	Reloc* relocation = malcof(Reloc);
+	MemSet(relocation, 0, sizeof(*relocation));
+	relocation->address = reference.source_offset;
+	relocation->type = type;
+	relocation->offset = kind == uni::CodeFixupKind::Subtract ? 0 : reference.addend;
+	if (debug_section) {
+		const DwarfContainerSection& target = dwarf_sections[
+			static_cast<unsigned>(reference.target_section)];
+		if (!target.Present || reference.target_offset > target.Size) {
+			memf(relocation);
+			return FailDwarf(uni::DebuginfoErrorCode::InvalidLocation,
+				"DWARF relocation target section or offset does not exist");
+		}
+		relocation->symbol = target.SymbolIndex;
+		relocation->offset += reference.target_offset;
+	}
+	else if (elf_machine == EM_RISCV) {
+		relocation->symbol_by_location = true;
+		relocation->symbol_section = location.section;
+		relocation->symbol_offset = location.offset;
+	}
+	else {
+		for (int index = 0; index < nsects; ++index)
+			if (sects[index]->index == location.section) {
+				relocation->symbol = index + 2;
+				break;
+			}
+		if (!relocation->symbol) {
+			memf(relocation);
+			return FailDwarf(uni::DebuginfoErrorCode::InvalidLocation,
+				"DWARF relocation target code section does not exist", location.section, location.offset);
+		}
+		relocation->offset += location.offset;
+	}
+	if (!elf_uses_rela() && !PatchDwarfValue(section, reference,
+		static_cast<uint64>(relocation->offset))) {
+		memf(relocation);
+		return false;
+	}
+	if (section.Last) section.Last->next = relocation;
+	else section.Head = relocation;
+	section.Last = relocation;
+	return true;
+}
+
+bool elf32_finalize_dwarf(uni::DebuginfoDiagnostic& diagnostic)
+{
+	if (dwarf_diagnostic.code != uni::DebuginfoErrorCode::None) {
+		diagnostic = dwarf_diagnostic;
+		return false;
+	}
+	if (dwarf_prepared) return true;
+	auto prepare = [&]() -> bool {
+		ndebugs = 0;
+		for (unsigned index = 0; index < DwarfSectionCount; ++index)
+			if (dwarf_sections[index].Present)
+				dwarf_sections[index].SymbolIndex = nsects + nlocals + 2 + ndebugs++;
+		for (DwarfPendingReference* pending = dwarf_references; pending; pending = pending->Next) {
+			const uni::DwarfReference& reference = pending->Value;
+			DwarfContainerSection& section = dwarf_sections[
+				static_cast<unsigned>(reference.source_section)];
+			if (!section.Present || reference.source_offset > section.Size ||
+				reference.storage_bits / 8 > section.Size - reference.source_offset)
+				return FailDwarf(uni::DebuginfoErrorCode::InvalidLocation,
+					"DWARF reference source section or offset does not exist");
+			if (reference.kind == uni::DwarfReferenceKind::DebugSectionOffset) {
+				if (!AddDwarfRelocation(section, reference,
+					uni::CodeFixupKind::Absolute, {}, true)) return false;
+			}
+			else if (reference.kind == uni::DwarfReferenceKind::CodeAddress) {
+				if (!AddDwarfRelocation(section, reference,
+					uni::CodeFixupKind::Absolute, reference.first_location)) return false;
+			}
+			else if (elf_machine == EM_RISCV) {
+				// RISC-V psABI: SET/SUB advances and ADD/SUB ranges survive relaxation.
+				uni::CodeFixupKind first = reference.kind == uni::DwarfReferenceKind::AddressDifference ?
+					uni::CodeFixupKind::Set : uni::CodeFixupKind::Add;
+				if (!AddDwarfRelocation(section, reference, first, reference.first_location) ||
+					!AddDwarfRelocation(section, reference, uni::CodeFixupKind::Subtract,
+						reference.second_location)) return false;
+			}
+			else if (!PatchDwarfValue(section, reference,
+				reference.first_location.offset - reference.second_location.offset + reference.addend))
+				return false;
+		}
+		return true;
+	};
+	bool result = prepare();
+	if (result) dwarf_prepared = true;
+	else {
+		if (dwarf_diagnostic.code == uni::DebuginfoErrorCode::None)
+			FailDwarf(uni::DebuginfoErrorCode::OutputRejected, "unable to resolve DWARF references");
+		diagnostic = dwarf_diagnostic;
+	}
+	return result;
+}
 
 /* stabs debugging routines */
 static void stabs32_linenum(const char* filename, int32_t linenumber, int32_t);
@@ -347,40 +627,19 @@ static void stabs32_output(int, void*);
 static void stabs32_generate(void);
 static void stabs32_cleanup(void);
 
-/* dwarf debugging routines */
-static void dwarf32_init(struct outffmt*, void*, FILE*);
-static void dwarf32_linenum(const char* filename, int32_t linenumber, int32_t);
-static void dwarf32_output(int, void*);
-static void dwarf32_generate(void);
-static void dwarf32_generate_frame(void);
-static void dwarf32_cleanup(void);
-static void dwarf32_findfile(const char*);
-static void dwarf32_findsect(const int);
-
-static struct dbgffmt df_dwarf = {
-	"ELF32 (i386) dwarf debug format for Linux/Unix",
-	"dwarf",
-	dwarf32_init,
-	dwarf32_linenum,
-	debug32_deflabel,
-	debug32_directive,
-	debug32_typevalue,
-	dwarf32_output,
-	dwarf32_cleanup
-};
 static struct dbgffmt df_stabs = {
 	"ELF32 (i386) stabs debug format for Linux/Unix",
 	"stabs",
 	null_debug_init,
 	stabs32_linenum,
-	debug32_deflabel,
-	debug32_directive,
-	debug32_typevalue,
+	null_debug_deflabel,
+	null_debug_routine,
+	null_debug_typevalue,
 	stabs32_output,
 	stabs32_cleanup
 };
 
-struct dbgffmt* elf32_debugs_arr[3] = { &df_dwarf, &df_stabs, NULL };
+struct dbgffmt* elf32_debugs_arr[2] = { &df_stabs, NULL };
 _ESYM_C macros_t elf_stdmac[];
 static void elf_init(FILE* fp, ldfunc ldef, evalfunc eval);
 static void elf_init_hack(FILE* fp, ldfunc ldef, evalfunc eval);
@@ -450,6 +709,7 @@ static void elf_init(FILE* fp, ldfunc ldef, evalfunc eval)
 	nsects = sectlen = 0;
 	syms = StrbuffNew((int32_t)sizeof(struct Symbol));
 	nlocals = nglobs = ndebugs = 0;
+	CleanupDwarfSections();
 	bsym.Clear();
 	strs = StrbuffNew(1L);
 	StrbuffSend(strs, (pureptr_t)"\0", 1L);
@@ -529,9 +789,7 @@ static void elf_cleanup(int debuginfo)
 	if (of_elf32.current_dfmt) {
 		of_elf32.current_dfmt->cleanup();
 	}
-	if (of_elf32.current_dfmt != &df_dwarf &&
-		(framebuf || dwarf_cfi_first))
-		dwarf32_cleanup();
+	CleanupDwarfSections();
 }
 
 static void add_sectname(rostr firsthalf, rostr secondhalf)
@@ -768,7 +1026,7 @@ static void elf_deflabel(char* name, int32_t segment, int64_t offset,
 	StrbuffSend(strs, name, (int32_t)(1 + StrLength(name)));
 	strslen += 1 + StrLength(name);
 
-	lastsym = sym = (Symbol*)StrbuffEalloc(syms);
+	sym = (Symbol*)StrbuffEalloc(syms);
 
 	MemSet(&sym->symv, 0, sizeof(struct rbtree));
 
@@ -1394,6 +1652,8 @@ static void elf32_emit_riscv_fixup(const uni::CodeFixup& fixup)
 
 void elf32_emit_fixup(const uni::CodeFixup& fixup)
 {
+	if (debug_backend && fixup.placement == uni::CodeFixupPlacement::AppendStorage)
+		debug_backend->setCodePosition({ fixup.section, fixup.offset });
 	switch (static_cast<uni::lango::ArchitectureKind>(
 		fixup.architecture_kind)) {
 	case uni::lango::ArchitectureKind::RISCV:
@@ -1529,6 +1789,7 @@ static void elf_out(int32_t segto, const void* data,
 	}
 
 	/* again some stabs debugging stuff */
+	if (debug_backend) debug_backend->setCodePosition({ segto, s->len });
 	if (of_elf32.current_dfmt) {
 		sinfo.offset = s->len;
 		sinfo.section = i;
@@ -1696,11 +1957,6 @@ static void elf_write(void)
 	int align;
 	char* p;
 	int i;
-	bool has_frame_relocations =
-		elf_machine == EM_RISCV && dwarf_cfi_first != 0;
-	bool frame_with_dwarf = has_frame_relocations &&
-		of_elf32.current_dfmt == &df_dwarf;
-	bool separate_frame = has_frame_relocations && !frame_with_dwarf;
 
 	Strbuff* symtab;
 	int32_t symtablen, symtablocal;
@@ -1724,51 +1980,31 @@ static void elf_write(void)
 	 * relocation sections for the user sections.
 	 */
 	nsections = sec_numspecial + 1;
-	if (of_elf32.current_dfmt == &df_stabs)
-		nsections += 3;
-	else if (of_elf32.current_dfmt == &df_dwarf)
-		nsections += frame_with_dwarf ? 11 : 10;
-	if (separate_frame)
-		nsections += 2;
-
 	add_sectname("", ".shstrtab");
 	add_sectname("", ".symtab");
 	add_sectname("", ".strtab");
-	for (i = 0; i < nsects; i++) {
-		nsections++;            /* for the section itself */
+	for (i = 0; i < nsects; ++i) {
+		++nsections;
 		if (sects[i]->head) {
-			nsections++;        /* for its relocations */
-			add_sectname(elf_uses_rela() ? ".rela" : ".rel",
-				sects[i]->name);
+			++nsections;
+			add_sectname((elf_uses_rela() ? ".rela" : ".rel"), sects[i]->name);
 		}
 	}
-	if (separate_frame) {
-		add_sectname("", ".debug_frame");
-		add_sectname(".rela", ".debug_frame");
+	for (unsigned kind = 0; kind < DwarfSectionCount; ++kind) {
+		DwarfContainerSection& section = dwarf_sections[kind];
+		if (!section.Present) continue;
+		section.Index = nsections++;
+		add_sectname("", DwarfSectionName(kind));
+		if (section.Head) {
+			++nsections;
+			add_sectname((elf_uses_rela() ? ".rela" : ".rel"), DwarfSectionName(kind));
+		}
 	}
-
 	if (of_elf32.current_dfmt == &df_stabs) {
-		/* in case the debug information is wanted, just add these three sections... */
+		nsections += 3;
 		add_sectname("", ".stab");
 		add_sectname("", ".stabstr");
 		add_sectname(".rel", ".stab");
-	}
-	else if (of_elf32.current_dfmt == &df_dwarf) {
-		/* the dwarf debug standard specifies the following ten sections,
-		   not all of which are currently implemented,
-		   although all of them are defined. */
-		if (frame_with_dwarf)
-			add_sectname(".rela", ".debug_frame");
-		add_sectname("", ".debug_aranges");
-		add_sectname(".rela", ".debug_aranges");
-		add_sectname("", ".debug_pubnames");
-		add_sectname("", ".debug_info");
-		add_sectname(".rela", ".debug_info");
-		add_sectname("", ".debug_abbrev");
-		add_sectname("", ".debug_line");
-		add_sectname(".rela", ".debug_line");
-		add_sectname("", ".debug_frame");
-		add_sectname("", ".debug_loc");
 	}
 
 	/*
@@ -1805,6 +2041,11 @@ static void elf_write(void)
 		if (sects[i]->head)
 			sects[i]->rel = elf_build_reltab(&sects[i]->rellen,
 				sects[i]->head);
+	for (unsigned kind = 0; kind < DwarfSectionCount; ++kind) {
+		DwarfContainerSection& section = dwarf_sections[kind];
+		if (section.Head)
+			section.Relocations = elf_build_reltab(&section.RelocationSize, section.Head);
+	}
 
 	/*
 	 * Now output the section header table.
@@ -1854,16 +2095,18 @@ static void elf_write(void)
 			p += StrLength(p) + 1;
 
 		}
-	if (separate_frame) {
-		dwarf32_generate_frame();
-		int frame_section = elf_nsect;
-		elf_section_header(p - shstrtab, SHT_PROGBITS, 0,
-			framebuf, false, framelen, 0, 0, 4, 0);
+	for (unsigned kind = 0; kind < DwarfSectionCount; ++kind) {
+		DwarfContainerSection& section = dwarf_sections[kind];
+		if (!section.Present) continue;
+		elf_section_header(p - shstrtab, SHT_PROGBITS, 0, section.Data,
+			false, section.Size, 0, 0, section.Alignment, 0);
 		p += StrLength(p) + 1;
-		elf_section_header(p - shstrtab, SHT_RELA, 0,
-			framerelbuf, true, framerellen, sec_symtab,
-			frame_section, 4, 12);
-		p += StrLength(p) + 1;
+		if (section.Head) {
+			elf_section_header(p - shstrtab, (elf_uses_rela() ? SHT_RELA : SHT_REL), 0,
+				section.Relocations, true, section.RelocationSize,
+				sec_symtab, section.Index, 4, (elf_uses_rela() ? 12 : 8));
+			p += StrLength(p) + 1;
+		}
 	}
 
 	if (of_elf32.current_dfmt == &df_stabs) {
@@ -1888,61 +2131,7 @@ static void elf_write(void)
 			p += StrLength(p) + 1;
 		}
 	}
-	else if (of_elf32.current_dfmt == &df_dwarf) {
-		/* for dwarf debugging information, create the ten dwarf sections */
 
-		/* this function call creates the dwarf sections in memory */
-		if (dwarf_fsect)
-			dwarf32_generate();
-
-		if (frame_with_dwarf) {
-			elf_section_header(p - shstrtab, SHT_RELA, 0,
-				framerelbuf, true, framerellen, sec_symtab,
-				sec_debug_frame, 4, 12);
-			p += StrLength(p) + 1;
-		}
-
-		elf_section_header(p - shstrtab, SHT_PROGBITS, 0, arangesbuf, false,
-			arangeslen, 0, 0, 1, 0);
-		p += StrLength(p) + 1;
-
-		elf_section_header(p - shstrtab, SHT_RELA, 0, arangesrelbuf, false,
-			arangesrellen, sec_symtab, sec_debug_aranges,
-			1, 12);
-		p += StrLength(p) + 1;
-
-		elf_section_header(p - shstrtab, SHT_PROGBITS, 0, pubnamesbuf,
-			false, pubnameslen, 0, 0, 1, 0);
-		p += StrLength(p) + 1;
-
-		elf_section_header(p - shstrtab, SHT_PROGBITS, 0, infobuf, false,
-			infolen, 0, 0, 1, 0);
-		p += StrLength(p) + 1;
-
-		elf_section_header(p - shstrtab, SHT_RELA, 0, inforelbuf, false,
-			inforellen, sec_symtab, sec_debug_info, 1, 12);
-		p += StrLength(p) + 1;
-
-		elf_section_header(p - shstrtab, SHT_PROGBITS, 0, abbrevbuf, false,
-			abbrevlen, 0, 0, 1, 0);
-		p += StrLength(p) + 1;
-
-		elf_section_header(p - shstrtab, SHT_PROGBITS, 0, linebuf, false,
-			linelen, 0, 0, 1, 0);
-		p += StrLength(p) + 1;
-
-		elf_section_header(p - shstrtab, SHT_RELA, 0, linerelbuf, false,
-			linerellen, sec_symtab, sec_debug_line, 1, 12);
-		p += StrLength(p) + 1;
-
-		elf_section_header(p - shstrtab, SHT_PROGBITS, 0, framebuf, false,
-			framelen, 0, 0, 8, 0);
-		p += StrLength(p) + 1;
-
-		elf_section_header(p - shstrtab, SHT_PROGBITS, 0, locbuf, false,
-			loclen, 0, 0, 1, 0);
-		p += StrLength(p) + 1;
-	}
 	fwritezero(align, elffp);
 
 	/*
@@ -2011,33 +2200,15 @@ static Strbuff* elf_build_symtab(int32_t* len, int32_t* local)
 		*len += 16;
 		(*local)++;
 	}
-	/*
-	 * dwarf needs symbols for debug sections
-	 * which are relocation targets.
-	 */
-	 //*** fix for 32 bit
-	if (of_elf32.current_dfmt == &df_dwarf) {
-		dwarf_infosym = *local;
+	for (unsigned kind = 0; kind < DwarfSectionCount; ++kind) {
+		const DwarfContainerSection& section = dwarf_sections[kind];
+		if (!section.Present) continue;
 		entry = {};
 		entry.Info = STT_SECTION;
-		entry.Section = sec_debug_info;
+		entry.Section = section.Index;
 		StrbuffSend(s, &entry, sizeof(entry));
-		*len += 16;
-		(*local)++;
-		dwarf_abbrevsym = *local;
-		entry = {};
-		entry.Info = STT_SECTION;
-		entry.Section = sec_debug_abbrev;
-		StrbuffSend(s, &entry, sizeof(entry));
-		*len += 16;
-		(*local)++;
-		dwarf_linesym = *local;
-		entry = {};
-		entry.Info = STT_SECTION;
-		entry.Section = sec_debug_line;
-		StrbuffSend(s, &entry, sizeof(entry));
-		*len += 16;
-		(*local)++;
+		*len += sizeof(entry);
+		++*local;
 	}
 
 	/*
@@ -2250,210 +2421,33 @@ static void stabs32_linenum(const char* filename, int32_t linenumber,
 	currentline = linenumber;
 }
 
-static void debug32_deflabel(char* name, int32_t segment, int64_t offset, int is_global,
-	char* special)
+void elf32_set_symbol_info(const uni::CodeSymbolInfo& info)
 {
-	(void)name;
-	(void)segment;
-	(void)offset;
-	(void)is_global;
-	(void)special;
-}
-
-static bool dwarf32_parse_cfa_offset(const char* params, uint32_t& value)
-{
-	while (ascii_isspace(*params)) params++;
-	if (!aasm_isdigit(*params)) return false;
-	uint64_t parsed = 0;
-	while (aasm_isdigit(*params)) {
-		parsed = parsed * 10 + (*params++ - '0');
-		if (parsed > UINT32_MAX) return false;
-	}
-	while (ascii_isspace(*params)) params++;
-	if (*params) return false;
-	value = static_cast<uint32_t>(parsed);
-	return true;
-}
-
-static bool dwarf32_add_cfi_symbol(int32_t segment, uint64_t offset)
-{
-	if (offset > UINT32_MAX) return false;
-	int32_t unused;
-	if (elf_find_reloc_symbol(segment, static_cast<int32_t>(offset),
-		false, unused)) return true;
-	int32_t section = SHN_UNDEF;
-	for (int index = 0; index < nsects; index++)
-		if (segment == sects[index]->index) {
+	if (!info.name || info.kind != uni::CodeSymbolKind::Object || info.size > INT32_MAX) return;
+	int32 section = info.section == NO_SEG ? SHN_ABS : SHN_UNDEF;
+	for (int index = 0; index < nsects; ++index)
+		if (sects[index]->index == info.section) {
 			section = index + 1;
 			break;
 		}
-	if (section == SHN_UNDEF) return false;
-	Symbol* symbol = (Symbol*)StrbuffEalloc(syms);
-	MemSet(symbol, 0, sizeof(*symbol));
-	symbol->section = section;
-	symbol->type = STT_NOTYPE;
-	symbol->other = STV_DEFAULT;
-	symbol->symv.key = static_cast<int32_t>(offset);
-	nlocals++;
-	return true;
-}
-
-bool elf32_process_cfi(const uni::CodeendDebugDirective& directive_info)
-{
-	const char* directive = directive_info.name;
-	const char* params = directive_info.parameters;
-	int32_t section = directive_info.section;
-	uint64_t offset = directive_info.offset;
-	if (StrCompareInsensitive(directive, "cfi_startproc") == 0) {
-		if (elf_machine != EM_RISCV) {
-			aasm_log(_LOG_ERROR,
-				"CFI directives are not supported by this ELF32 target");
-			return true;
+	if (section == SHN_UNDEF) return;
+	stduint length = StrLength(info.name) + 1;
+	char* name = new char[length];
+	StrbuffRewind(syms);
+	while (Symbol* symbol = static_cast<Symbol*>(StrbuffEread(syms))) {
+		if (symbol->section != section || symbol->symv.key != info.offset ||
+			symbol->strpos <= 0 || static_cast<uint64>(symbol->strpos) >= strslen ||
+			length > strslen - symbol->strpos) continue;
+		StrbuffPopx(strs, symbol->strpos, name, length);
+		if (MemCompare(name, info.name, length)) continue;
+		// Preserve the legacy rule: explicit attributes and global binding take precedence.
+		if (!symbol->type) {
+			symbol->size = static_cast<int32>(info.size);
+			symbol->type = STT_OBJECT;
 		}
-		if (dwarf_cfi_current && !dwarf_cfi_current->closed) {
-			aasm_log(_LOG_ERROR, "nested CFI procedures are not supported");
-			return true;
-		}
-		if (!dwarf32_add_cfi_symbol(section, offset)) {
-			aasm_log(_LOG_ERROR, "invalid ELF32 CFI location");
-			return true;
-		}
-		DwarfCFIProcedure32* procedure = malcof(DwarfCFIProcedure32);
-		procedure->next = 0;
-		procedure->section = section;
-		procedure->begin = offset;
-		procedure->end = offset;
-		procedure->first = 0;
-		procedure->tail = &procedure->first;
-		procedure->closed = false;
-		*dwarf_cfi_tail = procedure;
-		dwarf_cfi_tail = &procedure->next;
-		dwarf_cfi_current = procedure;
-		return true;
-	}
-	if (StrCompareInsensitive(directive, "cfi_def_cfa_offset") == 0) {
-		if (!dwarf_cfi_current || dwarf_cfi_current->closed) {
-			aasm_log(_LOG_ERROR,
-				"CFI CFA offset appears outside a procedure");
-			return true;
-		}
-		if (section != dwarf_cfi_current->section ||
-			offset < dwarf_cfi_current->begin) {
-			aasm_log(_LOG_ERROR,
-				"CFI procedure cannot cross ELF sections");
-			return true;
-		}
-		uint32_t cfa_offset;
-		if (!dwarf32_parse_cfa_offset(params, cfa_offset)) {
-			aasm_log(_LOG_ERROR, "invalid CFI CFA offset");
-			return true;
-		}
-		if (!dwarf32_add_cfi_symbol(section, offset)) {
-			aasm_log(_LOG_ERROR, "invalid ELF32 CFI location");
-			return true;
-		}
-		DwarfCFIEvent32* event = malcof(DwarfCFIEvent32);
-		event->next = 0;
-		event->offset = offset;
-		event->cfa_offset = cfa_offset;
-		*dwarf_cfi_current->tail = event;
-		dwarf_cfi_current->tail = &event->next;
-		return true;
-	}
-	if (StrCompareInsensitive(directive, "cfi_endproc") == 0) {
-		if (!dwarf_cfi_current || dwarf_cfi_current->closed) {
-			aasm_log(_LOG_ERROR, "CFI end appears outside a procedure");
-			return true;
-		}
-		if (section != dwarf_cfi_current->section ||
-			offset < dwarf_cfi_current->begin) {
-			aasm_log(_LOG_ERROR,
-				"CFI procedure cannot cross ELF sections");
-			return true;
-		}
-		if (!dwarf32_add_cfi_symbol(section, offset)) {
-			aasm_log(_LOG_ERROR, "invalid ELF32 CFI location");
-			return true;
-		}
-		dwarf_cfi_current->end = offset;
-		dwarf_cfi_current->closed = true;
-		dwarf_cfi_current = 0;
-		return true;
-	}
-	return false;
-}
-
-static void debug32_directive(const char* directive, const char* params)
-{
-	(void)directive;
-	(void)params;
-}
-
-static void debug32_typevalue(int32_t type)
-{
-	int32_t stype, ssize;
-	switch (TYM_TYPE(type)) {
-	case TY_LABEL:
-		ssize = 0;
-		stype = STT_NOTYPE;
-		break;
-	case TY_BYTE:
-		ssize = 1;
-		stype = STT_OBJECT;
-		break;
-	case TY_WORD:
-		ssize = 2;
-		stype = STT_OBJECT;
-		break;
-	case TY_DWORD:
-		ssize = 4;
-		stype = STT_OBJECT;
-		break;
-	case TY_FLOAT:
-		ssize = 4;
-		stype = STT_OBJECT;
-		break;
-	case TY_QWORD:
-		ssize = 8;
-		stype = STT_OBJECT;
-		break;
-	case TY_TBYTE:
-		ssize = 10;
-		stype = STT_OBJECT;
-		break;
-	case TY_OWORD:
-		ssize = 16;
-		stype = STT_OBJECT;
-		break;
-	case TY_YWORD:
-		ssize = 32;
-		stype = STT_OBJECT;
-		break;
-	case TY_COMMON:
-		ssize = 0;
-		stype = STT_COMMON;
-		break;
-	case TY_SEG:
-		ssize = 0;
-		stype = STT_SECTION;
-		break;
-	case TY_EXTERN:
-		ssize = 0;
-		stype = STT_NOTYPE;
-		break;
-	case TY_EQU:
-		ssize = 0;
-		stype = STT_NOTYPE;
-		break;
-	default:
-		ssize = 0;
-		stype = STT_NOTYPE;
 		break;
 	}
-	if (stype == STT_OBJECT && lastsym && !lastsym->type) {
-		lastsym->size = ssize;
-		lastsym->type = stype;
-	}
+	delete[] name;
 }
 
 static void stabs32_output(int type, void* param)
@@ -2668,651 +2662,6 @@ static void stabs32_cleanup(void)
 		memf(stabrelbuf);
 	if (stabstrbuf)
 		memf(stabstrbuf);
-}
-
-/* dwarf routines */
-
-static void dwarf32_init(struct outffmt* of, void* id, FILE* fp)
-{
-	(void)of;
-	(void)id;
-	(void)fp;
-
-	ndebugs = 3;		/* 3 debug symbols */
-}
-
-static void dwarf32_linenum(const char* filename, int32_t linenumber,
-	int32_t segto)
-{
-	(void)segto;
-	dwarf32_findfile(filename);
-	debug_immcall = 1;
-	currentline = linenumber;
-}
-
-/* called from elf_out with type == TY_DEBUGSYMLIN */
-static void dwarf32_output(int type, void* param)
-{
-	int ln, aa, inx, maxln, soc;
-	struct symlininfo* s;
-	Strbuff* plinep;
-
-	(void)type;
-
-	s = (struct symlininfo*)param;
-	/* line number info is only gathered for executable sections */
-	if (!(sects[s->section]->flags & SHF_EXECINSTR))
-		return;
-	/* Check if section index has changed */
-	if (!(dwarf_csect && (dwarf_csect->section) == (s->section)))
-	{
-		dwarf32_findsect(s->section);
-	}
-	/* do nothing unless line or file has changed */
-	if (debug_immcall)
-	{
-		ln = currentline - dwarf_csect->line;
-		aa = s->offset - dwarf_csect->offset;
-		inx = dwarf_clist->line;
-		plinep = dwarf_csect->psaa;
-		/* check for file change */
-		if (!(inx == dwarf_csect->file))
-		{
-			StrbuffSend8(plinep, DW_LNS_set_file);
-			StrbuffSend8(plinep, inx);
-			dwarf_csect->file = inx;
-		}
-		/* check for line change */
-		if (ln)
-		{
-			/* test if in range of special op code */
-			maxln = line_base + line_range;
-			soc = (ln - line_base) + (line_range * aa) + opcode_base;
-			if (ln >= line_base && ln < maxln && soc < 256)
-			{
-				StrbuffSend8(plinep, soc);
-			}
-			else
-			{
-				if (ln)
-				{
-					StrbuffSend8(plinep, DW_LNS_advance_line);
-					StrbuffSendWleb128s(plinep, ln);
-				}
-				if (aa)
-				{
-					StrbuffSend8(plinep, DW_LNS_advance_pc);
-					StrbuffSendWleb128u(plinep, aa);
-				}
-			}
-			dwarf_csect->line = currentline;
-			dwarf_csect->offset = s->offset;
-		}
-		/* show change handled */
-		debug_immcall = 0;
-	}
-}
-
-static int dwarf32_frame_relocation_type(
-	uni::CodeFixupKind kind, unsigned storage_bits, unsigned value_bits)
-{
-	uni::CodeFixup fixup {};
-	fixup.kind = kind;
-	fixup.encoding.storage_bits = static_cast<uint16_t>(storage_bits);
-	fixup.encoding.value_bits = static_cast<uint16_t>(value_bits);
-	int type = uni::RISCVRelocationType(fixup);
-	if (type < 0)
-		aasm_log(_LOG_PANIC, "invalid RISC-V ELF32 CFI relocation");
-	return type;
-}
-
-static void dwarf32_add_frame_relocation(uint32_t address,
-	int32_t section, int32_t offset, int type)
-{
-	Reloc* relocation = *framereltail = malcof(Reloc);
-	framereltail = &relocation->next;
-	relocation->next = 0;
-	relocation->address = address;
-	relocation->symbol = 0;
-	relocation->offset = 0;
-	relocation->type = type;
-	relocation->symbol_by_location = true;
-	relocation->symbol_section = section;
-	relocation->symbol_offset = offset;
-	relocation->symbol_global = false;
-}
-
-static void dwarf32_append_frame_record(Strbuff* frame, Strbuff* body)
-{
-	while ((body->total_len + 4) & 3)
-		StrbuffSend8(body, 0);
-	StrbuffSend32(frame, body->total_len);
-	size_t length = body->total_len;
-	uint8_t bytes[256];
-	while (length) {
-		size_t chunk = length < sizeof(bytes) ? length : sizeof(bytes);
-		StrbuffPop(body, bytes, chunk);
-		StrbuffSend(frame, bytes, chunk);
-		length -= chunk;
-	}
-	StrbuffFree(body);
-}
-
-static void dwarf32_emit_frame_advance(Strbuff* body,
-	uint32_t record_start, int32_t section,
-	uint64_t begin, uint64_t end)
-{
-	if (end < begin || end - begin > UINT32_MAX) {
-		aasm_log(_LOG_ERROR, "RISC-V ELF32 CFI advance is out of range");
-		return;
-	}
-	uint32_t delta = static_cast<uint32_t>(end - begin);
-	unsigned storage_bits;
-	unsigned value_bits;
-	uint32_t relocation_address;
-	if (delta <= 0x3f) {
-		relocation_address = record_start + 4 + body->total_len;
-		StrbuffSend8(body, DW_CFA_advance_loc | delta);
-		storage_bits = 8;
-		value_bits = 6;
-	}
-	else if (delta <= UINT8_MAX) {
-		StrbuffSend8(body, DW_CFA_advance_loc1);
-		relocation_address = record_start + 4 + body->total_len;
-		StrbuffSend8(body, delta);
-		storage_bits = value_bits = 8;
-	}
-	else if (delta <= UINT16_MAX) {
-		StrbuffSend8(body, DW_CFA_advance_loc2);
-		relocation_address = record_start + 4 + body->total_len;
-		StrbuffSend16(body, delta);
-		storage_bits = value_bits = 16;
-	}
-	else {
-		StrbuffSend8(body, DW_CFA_advance_loc4);
-		relocation_address = record_start + 4 + body->total_len;
-		StrbuffSend32(body, delta);
-		storage_bits = value_bits = 32;
-	}
-	dwarf32_add_frame_relocation(relocation_address, section,
-		static_cast<int32_t>(end), dwarf32_frame_relocation_type(
-			uni::CodeFixupKind::Set, storage_bits, value_bits));
-	dwarf32_add_frame_relocation(relocation_address, section,
-		static_cast<int32_t>(begin), dwarf32_frame_relocation_type(
-			uni::CodeFixupKind::Subtract, storage_bits, value_bits));
-}
-
-static void dwarf32_generate_frame(void)
-{
-	Strbuff* frame = StrbuffNew(1L);
-	if (!dwarf_cfi_first) {
-		StrbuffSend32(frame, 0);
-	}
-	else {
-		Strbuff* cie = StrbuffNew(1L);
-		StrbuffSend32(cie, UINT32_MAX);
-		StrbuffSend8(cie, 3);
-		StrbuffSend8(cie, 0);
-		StrbuffSendWleb128u(cie, 1);
-		StrbuffSendWleb128s(cie, -4);
-		StrbuffSendWleb128u(cie, 1);
-		StrbuffSend8(cie, DW_CFA_def_cfa);
-		StrbuffSendWleb128u(cie, 2);
-		StrbuffSendWleb128u(cie, 0);
-		dwarf32_append_frame_record(frame, cie);
-
-		for (DwarfCFIProcedure32* procedure = dwarf_cfi_first;
-			procedure; procedure = procedure->next) {
-			if (!procedure->closed) {
-				aasm_log(_LOG_ERROR, "unterminated CFI procedure");
-				continue;
-			}
-			if (procedure->begin > UINT32_MAX ||
-				procedure->end > UINT32_MAX) {
-				aasm_log(_LOG_ERROR,
-					"RISC-V ELF32 CFI procedure is out of range");
-				continue;
-			}
-			uint32_t record_start = frame->total_len;
-			Strbuff* fde = StrbuffNew(1L);
-			StrbuffSend32(fde, 0);
-			uint32_t initial_location = record_start + 4 + fde->total_len;
-			StrbuffSend32(fde, 0);
-			dwarf32_add_frame_relocation(initial_location,
-				procedure->section, static_cast<int32_t>(procedure->begin),
-				R_RISCV_32);
-			uint32_t range_location = record_start + 4 + fde->total_len;
-			StrbuffSend32(fde, 0);
-			dwarf32_add_frame_relocation(range_location,
-				procedure->section, static_cast<int32_t>(procedure->end),
-				R_RISCV_ADD32);
-			dwarf32_add_frame_relocation(range_location,
-				procedure->section, static_cast<int32_t>(procedure->begin),
-				R_RISCV_SUB32);
-
-			uint64_t previous = procedure->begin;
-			for (DwarfCFIEvent32* event = procedure->first;
-				event; event = event->next) {
-				if (event->offset < previous || event->offset > procedure->end) {
-					aasm_log(_LOG_ERROR,
-						"RISC-V ELF32 CFI events are not ordered");
-					continue;
-				}
-				if (event->offset != previous)
-					dwarf32_emit_frame_advance(fde, record_start,
-						procedure->section, previous, event->offset);
-				StrbuffSend8(fde, DW_CFA_def_cfa_offset);
-				StrbuffSendWleb128u(fde, event->cfa_offset);
-				previous = event->offset;
-			}
-			dwarf32_append_frame_record(frame, fde);
-		}
-	}
-	framelen = frame->total_len;
-	framebuf = (uint8_t*)malc(framelen);
-	size_t length = framelen;
-	StrbuffPop(frame, framebuf, length);
-	StrbuffFree(frame);
-	if (framerelhead)
-		framerelbuf = elf_build_reltab(&framerellen, framerelhead);
-}
-
-
-static void dwarf32_generate(void)
-{
-	uint8_t* pbuf;
-	LitEndian<uint16_t, true>* field16;
-	LitEndian<uint32_t, true>* field32;
-	int indx;
-	struct linelist* ftentry;
-	Strbuff* paranges, * ppubnames, * pinfo, * pabbrev, * plines, * plinep;
-	Strbuff* parangesrel, * plinesrel, * pinforel;
-	struct sectlist* psect;
-	size_t saalen, linepoff, totlen, highaddr;
-
-	/* write epilogues for each line program range */
-	/* and build aranges section */
-	paranges = StrbuffNew(1L);
-	parangesrel = StrbuffNew(1L);
-	StrbuffSend16(paranges, 2);		/* dwarf version */
-	StrbuffSend32(parangesrel, paranges->total_len + 4);
-	StrbuffSend32(parangesrel, (dwarf_infosym << 8) + R_386_32); /* reloc to info */
-	StrbuffSend32(parangesrel, 0);
-	StrbuffSend32(paranges, 0);		/* offset into info */
-	StrbuffSend8(paranges, 4);		/* pointer size */
-	StrbuffSend8(paranges, 0);		/* not segmented */
-	StrbuffSend32(paranges, 0);		/* padding */
-	/* iterate though sectlist entries */
-	psect = dwarf_fsect;
-	totlen = 0;
-	highaddr = 0;
-	for (indx = 0; indx < dwarf_nsections; indx++)
-	{
-		plinep = psect->psaa;
-		/* Line Number Program Epilogue */
-		StrbuffSend8(plinep, 2);			/* std op 2 */
-		StrbuffSend8(plinep, (sects[psect->section]->len) - psect->offset);
-		StrbuffSend8(plinep, DW_LNS_extended_op);
-		StrbuffSend8(plinep, 1);			/* operand length */
-		StrbuffSend8(plinep, DW_LNE_end_sequence);
-		totlen += plinep->total_len;
-		/* range table relocation entry */
-		StrbuffSend32(parangesrel, paranges->total_len + 4);
-		StrbuffSend32(parangesrel, ((uint32_t)(psect->section + 2) << 8) + R_386_32);
-		StrbuffSend32(parangesrel, (uint32_t)0);
-		/* range table entry */
-		StrbuffSend32(paranges, 0x0000);		/* range start */
-		StrbuffSend32(paranges, sects[psect->section]->len);	/* range length */
-		highaddr += sects[psect->section]->len;
-		/* done with this entry */
-		psect = psect->next;
-	}
-	StrbuffSend32(paranges, 0);		/* null address */
-	StrbuffSend32(paranges, 0);		/* null length */
-	saalen = paranges->total_len;
-	arangeslen = saalen + 4;
-	arangesbuf = pbuf = (uint8*)malc(arangeslen);
-	field32 = (LitEndian<uint32_t, true>*)pbuf;
-	*field32 = saalen;			/* initial length */
-	pbuf += sizeof(*field32);
-	StrbuffPop(paranges, pbuf, saalen);
-	StrbuffFree(paranges);
-
-	/* build rela.aranges section */
-	arangesrellen = saalen = parangesrel->total_len;
-	arangesrelbuf = pbuf = (uint8*)malc(arangesrellen);
-	StrbuffPop(parangesrel, pbuf, saalen);
-	StrbuffFree(parangesrel);
-
-	/* build pubnames section */
-	ppubnames = StrbuffNew(1L);
-	StrbuffSend16(ppubnames, 3);			/* dwarf version */
-	StrbuffSend32(ppubnames, 0);			/* offset into info */
-	StrbuffSend32(ppubnames, 0);			/* space used in info */
-	StrbuffSend32(ppubnames, 0);			/* end of list */
-	saalen = ppubnames->total_len;
-	pubnameslen = saalen + 4;
-	pubnamesbuf = pbuf = (uint8*)malc(pubnameslen);
-	field32 = (LitEndian<uint32_t, true>*)pbuf;
-	*field32 = saalen;	/* initial length */
-	pbuf += sizeof(*field32);
-	StrbuffPop(ppubnames, pbuf, saalen);
-	StrbuffFree(ppubnames);
-
-	/* build info section */
-	pinfo = StrbuffNew(1L);
-	pinforel = StrbuffNew(1L);
-	StrbuffSend16(pinfo, 2);			/* dwarf version */
-	StrbuffSend32(pinforel, pinfo->total_len + 4);
-	StrbuffSend32(pinforel, (dwarf_abbrevsym << 8) + R_386_32); /* reloc to abbrev */
-	StrbuffSend32(pinforel, 0);
-	StrbuffSend32(pinfo, 0);			/* offset into abbrev */
-	StrbuffSend8(pinfo, 4);			/* pointer size */
-	StrbuffSend8(pinfo, 1);			/* abbrviation number LEB128u */
-	StrbuffSend32(pinforel, pinfo->total_len + 4);
-	StrbuffSend32(pinforel, ((dwarf_fsect->section + 2) << 8) + R_386_32);
-	StrbuffSend32(pinforel, 0);
-	StrbuffSend32(pinfo, 0);			/* DW_AT_low_pc */
-	StrbuffSend32(pinforel, pinfo->total_len + 4);
-	StrbuffSend32(pinforel, ((dwarf_fsect->section + 2) << 8) + R_386_32);
-	StrbuffSend32(pinforel, 0);
-	StrbuffSend32(pinfo, highaddr);		/* DW_AT_high_pc */
-	StrbuffSend32(pinforel, pinfo->total_len + 4);
-	StrbuffSend32(pinforel, (dwarf_linesym << 8) + R_386_32); /* reloc to line */
-	StrbuffSend32(pinforel, 0);
-	StrbuffSend32(pinfo, 0);			/* DW_AT_stmt_list */
-	StrbuffSend(pinfo, elf_module, StrLength(elf_module) + 1);
-	StrbuffSend(pinfo, (pureptr_t)aasm_signature, StrLength(aasm_signature) + 1);
-	StrbuffSend16(pinfo, DW_LANG_Mips_Assembler);
-	StrbuffSend8(pinfo, 2);			/* abbrviation number LEB128u */
-	StrbuffSend32(pinforel, pinfo->total_len + 4);
-	StrbuffSend32(pinforel, ((dwarf_fsect->section + 2) << 8) + R_386_32);
-	StrbuffSend32(pinforel, 0);
-	StrbuffSend32(pinfo, 0);			/* DW_AT_low_pc */
-	StrbuffSend32(pinfo, 0);			/* DW_AT_frame_base */
-	StrbuffSend8(pinfo, 0);			/* end of entries */
-	saalen = pinfo->total_len;
-	infolen = saalen + 4;
-	infobuf = pbuf = (uint8*)malc(infolen);
-	field32 = (LitEndian<uint32_t, true>*)pbuf;
-	*field32 = saalen;		/* initial length */
-	pbuf += sizeof(*field32);
-	StrbuffPop(pinfo, pbuf, saalen);
-	StrbuffFree(pinfo);
-
-	/* build rela.info section */
-	inforellen = saalen = pinforel->total_len;
-	inforelbuf = pbuf = (uint8*)malc(inforellen);
-	StrbuffPop(pinforel, pbuf, saalen);
-	StrbuffFree(pinforel);
-
-	/* build abbrev section */
-	pabbrev = StrbuffNew(1L);
-	StrbuffSend8(pabbrev, 1);			/* entry number LEB128u */
-	StrbuffSend8(pabbrev, DW_TAG_compile_unit);	/* tag LEB128u */
-	StrbuffSend8(pabbrev, 1);			/* has children */
-	/* the following attributes and forms are all LEB128u values */
-	StrbuffSend8(pabbrev, DW_AT_low_pc);
-	StrbuffSend8(pabbrev, DW_FORM_addr);
-	StrbuffSend8(pabbrev, DW_AT_high_pc);
-	StrbuffSend8(pabbrev, DW_FORM_addr);
-	StrbuffSend8(pabbrev, DW_AT_stmt_list);
-	StrbuffSend8(pabbrev, DW_FORM_data4);
-	StrbuffSend8(pabbrev, DW_AT_name);
-	StrbuffSend8(pabbrev, DW_FORM_string);
-	StrbuffSend8(pabbrev, DW_AT_producer);
-	StrbuffSend8(pabbrev, DW_FORM_string);
-	StrbuffSend8(pabbrev, DW_AT_language);
-	StrbuffSend8(pabbrev, DW_FORM_data2);
-	StrbuffSend16(pabbrev, 0);			/* end of entry */
-	/* LEB128u usage same as above */
-	StrbuffSend8(pabbrev, 2);			/* entry number */
-	StrbuffSend8(pabbrev, DW_TAG_subprogram);
-	StrbuffSend8(pabbrev, 0);			/* no children */
-	StrbuffSend8(pabbrev, DW_AT_low_pc);
-	StrbuffSend8(pabbrev, DW_FORM_addr);
-	StrbuffSend8(pabbrev, DW_AT_frame_base);
-	StrbuffSend8(pabbrev, DW_FORM_data4);
-	StrbuffSend16(pabbrev, 0);			/* end of entry */
-	abbrevlen = saalen = pabbrev->total_len;
-	abbrevbuf = pbuf = (uint8*)malc(saalen);
-	StrbuffPop(pabbrev, pbuf, saalen);
-	StrbuffFree(pabbrev);
-
-	/* build line section */
-	/* prolog */
-	plines = StrbuffNew(1L);
-	StrbuffSend8(plines, 1);			/* Minimum Instruction Length */
-	StrbuffSend8(plines, 1);			/* Initial value of 'is_stmt' */
-	StrbuffSend8(plines, line_base);		/* Line Base */
-	StrbuffSend8(plines, line_range);	/* Line Range */
-	StrbuffSend8(plines, opcode_base);	/* Opcode Base */
-	/* standard opcode lengths (# of LEB128u operands) */
-	StrbuffSend8(plines, 0);			/* Std opcode 1 length */
-	StrbuffSend8(plines, 1);			/* Std opcode 2 length */
-	StrbuffSend8(plines, 1);			/* Std opcode 3 length */
-	StrbuffSend8(plines, 1);			/* Std opcode 4 length */
-	StrbuffSend8(plines, 1);			/* Std opcode 5 length */
-	StrbuffSend8(plines, 0);			/* Std opcode 6 length */
-	StrbuffSend8(plines, 0);			/* Std opcode 7 length */
-	StrbuffSend8(plines, 0);			/* Std opcode 8 length */
-	StrbuffSend8(plines, 1);			/* Std opcode 9 length */
-	StrbuffSend8(plines, 0);			/* Std opcode 10 length */
-	StrbuffSend8(plines, 0);			/* Std opcode 11 length */
-	StrbuffSend8(plines, 1);			/* Std opcode 12 length */
-	/* Directory Table */
-	StrbuffSend8(plines, 0);			/* End of table */
-	/* File Name Table */
-	ftentry = dwarf_flist;
-	for (indx = 0; indx < dwarf_numfiles; indx++)
-	{
-		StrbuffSend(plines, ftentry->filename, (int32_t)(StrLength(ftentry->filename) + 1));
-		StrbuffSend8(plines, 0);			/* directory  LEB128u */
-		StrbuffSend8(plines, 0);			/* time LEB128u */
-		StrbuffSend8(plines, 0);			/* size LEB128u */
-		ftentry = ftentry->next;
-	}
-	StrbuffSend8(plines, 0);			/* End of table */
-	linepoff = plines->total_len;
-	linelen = linepoff + totlen + 10;
-	linebuf = pbuf = (uint8*)malc(linelen);
-	field32 = (LitEndian<uint32_t, true>*)pbuf;
-	*field32 = linelen - 4;		/* initial length */
-	pbuf += sizeof(*field32);
-	field16 = (LitEndian<uint16_t, true>*)pbuf;
-	*field16 = 3;			/* dwarf version */
-	pbuf += sizeof(*field16);
-	field32 = (LitEndian<uint32_t, true>*)pbuf;
-	*field32 = linepoff;		/* offset to line number program */
-	pbuf += sizeof(*field32);
-	/* write line header */
-	saalen = linepoff;
-	StrbuffPop(plines, pbuf, saalen);   /* read a given no. of bytes */
-	pbuf += linepoff;
-	StrbuffFree(plines);
-	/* concatonate line program ranges */
-	linepoff += 13;
-	plinesrel = StrbuffNew(1L);
-	psect = dwarf_fsect;
-	for (indx = 0; indx < dwarf_nsections; indx++)
-	{
-		StrbuffSend32(plinesrel, linepoff);
-		StrbuffSend32(plinesrel, ((uint32_t)(psect->section + 2) << 8) + R_386_32);
-		StrbuffSend32(plinesrel, (uint32_t)0);
-		plinep = psect->psaa;
-		saalen = plinep->total_len;
-		StrbuffPop(plinep, pbuf, saalen);
-		pbuf += saalen;
-		linepoff += saalen;
-		StrbuffFree(plinep);
-		/* done with this entry */
-		psect = psect->next;
-	}
-
-
-	/* build rela.lines section */
-	linerellen = saalen = plinesrel->total_len;
-	linerelbuf = pbuf = (uint8*)malc(linerellen);
-	StrbuffPop(plinesrel, pbuf, saalen);
-	StrbuffFree(plinesrel);
-
-	/* build frame section */
-	dwarf32_generate_frame();
-
-	/* build loc section */
-	loclen = 16;
-	locbuf = pbuf = (uint8*)malc(loclen);
-	field32 = (LitEndian<uint32_t, true>*)pbuf;
-	*field32++ = 0;		/* null beginning offset */
-	*field32++ = 0;		/* null ending offset */
-	pbuf = (uint8_t*)field32;
-}
-
-static void dwarf32_cleanup(void)
-{
-	if (arangesbuf)
-		memf(arangesbuf);
-	if (arangesrelbuf)
-		memf(arangesrelbuf);
-	if (pubnamesbuf)
-		memf(pubnamesbuf);
-	if (infobuf)
-		memf(infobuf);
-	if (inforelbuf)
-		memf(inforelbuf);
-	if (abbrevbuf)
-		memf(abbrevbuf);
-	if (linebuf)
-		memf(linebuf);
-	if (linerelbuf)
-		memf(linerelbuf);
-	if (framebuf)
-		memf(framebuf);
-	framebuf = 0;
-	if (framerelbuf)
-		StrbuffFree(framerelbuf);
-	framerelbuf = 0;
-	framerellen = 0;
-	while (framerelhead) {
-		Reloc* relocation = framerelhead;
-		framerelhead = relocation->next;
-		memf(relocation);
-	}
-	framereltail = &framerelhead;
-	while (dwarf_cfi_first) {
-		DwarfCFIProcedure32* procedure = dwarf_cfi_first;
-		dwarf_cfi_first = procedure->next;
-		while (procedure->first) {
-			DwarfCFIEvent32* event = procedure->first;
-			procedure->first = event->next;
-			memf(event);
-		}
-		memf(procedure);
-	}
-	dwarf_cfi_tail = &dwarf_cfi_first;
-	dwarf_cfi_current = 0;
-	if (locbuf)
-		memf(locbuf);
-}
-static void dwarf32_findfile(const char* fname)
-{
-	int finx;
-	struct linelist* match;
-
-	/* return if fname is current file name */
-	if (dwarf_clist && !(StrCompare(fname, dwarf_clist->filename))) return;
-	/* search for match */
-	else
-	{
-		match = 0;
-		if (dwarf_flist)
-		{
-			match = dwarf_flist;
-			for (finx = 0; finx < dwarf_numfiles; finx++)
-			{
-				if (!(StrCompare(fname, match->filename)))
-				{
-					dwarf_clist = match;
-					return;
-				}
-			}
-		}
-		/* add file name to end of list */
-		dwarf_clist = (struct linelist*)malc(sizeof(struct linelist));
-		dwarf_numfiles++;
-		dwarf_clist->line = dwarf_numfiles;
-		dwarf_clist->filename = (char*)malc(StrLength(fname) + 1);
-		StrCopy(dwarf_clist->filename, fname);
-		dwarf_clist->next = 0;
-		/* if first entry */
-		if (!dwarf_flist)
-		{
-			dwarf_flist = dwarf_elist = dwarf_clist;
-			dwarf_clist->last = 0;
-		}
-		/* chain to previous entry */
-		else
-		{
-			dwarf_elist->next = dwarf_clist;
-			dwarf_elist = dwarf_clist;
-		}
-	}
-}
-/*  */
-static void dwarf32_findsect(const int index)
-{
-	int sinx;
-	struct sectlist* match;
-	Strbuff* plinep;
-	/* return if index is current section index */
-	if (dwarf_csect && (dwarf_csect->section == index))
-	{
-		return;
-	}
-	/* search for match */
-	else
-	{
-		match = 0;
-		if (dwarf_fsect)
-		{
-			match = dwarf_fsect;
-			for (sinx = 0; sinx < dwarf_nsections; sinx++)
-			{
-				if (match->section == index)
-				{
-					dwarf_csect = match;
-					return;
-				}
-				match = match->next;
-			}
-		}
-		/* add entry to end of list */
-		dwarf_csect = (struct sectlist*)malc(sizeof(struct sectlist));
-		dwarf_nsections++;
-		dwarf_csect->psaa = plinep = StrbuffNew(1L);
-		dwarf_csect->line = 1;
-		dwarf_csect->offset = 0;
-		dwarf_csect->file = 1;
-		dwarf_csect->section = index;
-		dwarf_csect->next = 0;
-		/* set relocatable address at start of line program */
-		StrbuffSend8(plinep, DW_LNS_extended_op);
-		StrbuffSend8(plinep, 5);			/* operand length */
-		StrbuffSend8(plinep, DW_LNE_set_address);
-		StrbuffSend32(plinep, 0);		/* Start Address */
-		/* if first entry */
-		if (!dwarf_fsect)
-		{
-			dwarf_fsect = dwarf_esect = dwarf_csect;
-			dwarf_csect->last = 0;
-		}
-		/* chain to previous entry */
-		else
-		{
-			dwarf_esect->next = dwarf_csect;
-			dwarf_esect = dwarf_csect;
-		}
-	}
 }
 
 #endif

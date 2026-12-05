@@ -22,6 +22,7 @@
 #include "inc/aasm.h"
 #include "inc/hashtbl.hpp"
 #include "../inc/cpp/Format/Code.hpp"
+#include "../inc/cpp/Format/Debug.hpp"
 
 
 /*
@@ -253,19 +254,28 @@ void Labelsys::Define(rostr label, int32_t segment, int64_t offset,
 			snprintf(xsymbol, slen, "%s%s%s", lprefix, lptr->defn.label,
 					 lpostfix);
 
-			format->symdef(xsymbol, segment, offset, exi,
-						 special ? special : lptr->defn.special);
-			format->current_dfmt->debug_deflabel(xsymbol, segment, offset,
-											   exi,
-											   special ? special : lptr->
-											   defn.special);
+			uni::CodeendInterface* codeend = uni::FindCodeend(format->shortname);
+			if (codeend) {
+				codeend->DefineSymbol(xsymbol, segment, offset, exi,
+					special ? special : lptr->defn.special);
+				uni::DebugInfoFor(*codeend).DefineSymbol(xsymbol, segment,
+					offset, exi, special ? special : lptr->defn.special);
+			}
+			else format->symdef(xsymbol, segment, offset, exi,
+				special ? special : lptr->defn.special);
 /**	memf(xsymbol);  ! outobj.c stores the pointer; ouch!!! **/
 		} else {
 			if ((lptr->defn.is_global & (GLOBAL_BIT | EXTERN_BIT)) !=
 				EXTERN_BIT) {
-				format->symdef(lptr->defn.label, segment, offset, exi,
-							 special ? special : lptr->defn.special);
-				format->current_dfmt->debug_deflabel((char*)label, segment, offset, exi, special ? special : lptr->defn.special);
+				uni::CodeendInterface* codeend = uni::FindCodeend(format->shortname);
+				if (codeend) {
+					codeend->DefineSymbol(lptr->defn.label, segment, offset, exi,
+						special ? special : lptr->defn.special);
+					uni::DebugInfoFor(*codeend).DefineSymbol((char*)label,
+						segment, offset, exi, special ? special : lptr->defn.special);
+				}
+				else format->symdef(lptr->defn.label, segment, offset, exi,
+					special ? special : lptr->defn.special);
 			}
 		}
 	}                           /* if (pass0 == 1) */
@@ -276,7 +286,7 @@ static void EmitCodeendSymbol(uni::CodeendInterface& codeend,
 	char* special)
 {
 	codeend.DefineSymbol(name, segment, value, binding, special);
-	codeend.DefineDebugSymbol(name, segment, value, binding, special);
+	uni::DebugInfoFor(codeend).DefineSymbol(name, segment, value, binding, special);
 }
 
 void Labelsys::Redefine(rostr label, int32_t segment, int64_t offset,

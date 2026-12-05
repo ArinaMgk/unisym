@@ -47,6 +47,15 @@ CheckCodeends()
 	AssembleFailure invalid-format -f invalid-codeend "$TestDirectory/basic.asm"
 	grep -Fq "unrecognised output format \`invalid-codeend'" "$InvalidError" || \
 		Fail "invalid output format diagnostic differs"
+	"$AasmExecutable" -hf -f elf64 -F dwarf2 > "$DebugOutput" 2> "$FormatError" || \
+		Fail "ELF64 debug help failed"
+	[ ! -s "$FormatError" ] || Fail "ELF64 debug help produced diagnostics"
+	grep -Fq "valid debug formats for 'elf64'" "$DebugOutput" || \
+		Fail "-hf ignored the selected output format"
+	grep -Eq '^  [*] dwarf2[[:space:]]' "$DebugOutput" || \
+		Fail "-hf omits the selected DWARF format"
+	grep -Eq '^    dwarf[[:space:]]+DWARF [(]default: dwarf3[)]$' "$DebugOutput" || \
+		Fail "-hf default DWARF formatting differs"
 	Pass "Codeend selection"
 }
 

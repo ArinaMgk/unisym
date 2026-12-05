@@ -2,7 +2,9 @@
 // @ArinaMgk
 // Command Line Parameter Parsing and Processing
 
+#include "../inc/c/stdinc.h"
 #include "inc/aasm.h"
+#include "../inc/c/file.h"
 #include "../inc/cpp/Format/Code.hpp"
 #include "../inc/cpp/Lango/Archend.hpp"
 #include "../inc/cpp/string"
@@ -196,6 +198,86 @@ static char* GetLongOptionParam(char* argument, char* next,
 	return NULL;
 }
 
+static void ShowAssemblerHelp(const AssemblerOptions& options)
+{
+	int i;
+	if (options.HelpMode == 'y') {
+		printf("\nvalid debug formats for '%s' output format are"
+			" ('*' denotes selected):\n",
+			options.Target.Codeend().DumpCodeend().shortname);
+		uni::HostFile output(stdout, uni::FileOpenType::WriteText);
+		uni::ListDebugFormats(options.Target.Codeend(), &output);
+	}
+	else {
+		printf
+		("usage: aasm [-@ response file] [-o outfile] [-f format] "
+			"[-l listfile]\n"
+			"            [options...] [--] filename\n"
+			"    or aasm -v   for version info\n\n"
+			"    -t          assemble in SciTech TASM compatible mode\n"
+			"    -g          generate debug information in selected format.\n");
+		printf
+		("    -E (or -e)  preprocess only (writes output to stdout by default)\n"
+			"    -a          don't preprocess (assemble only)\n"
+			"    -M          generate Makefile dependencies on stdout\n"
+			"    -MG         d:o, missing files assumed generated\n\n"
+			"    -Z<file>    redirect error messages to file\n"
+			"    -s          redirect error messages to stdout\n\n"
+			"    -F format   select a debugging format (dwarf, dwarf2, dwarf3, ...)\n\n"
+			"    -I<path>    adds a pathname to the include file path\n"
+			"    -ha         list architectures, BITS, and INST/CPU choices\n"
+			"    -hf         list output formats, architectures, and current debug formats\n");
+		printf
+		("    -O<digit>   optimize branch offsets (-O0 disables, default)\n"
+			"    -mrelax     emit RISC-V linker-relaxation hints\n"
+			"    -march=name select the instruction architecture\n"
+			"    -mcore=name select the processor core\n"
+			"    -minst=name select the instruction set or CPU level\n"
+			"    -mbits=bits select the code bit width\n"
+			"    --arch name select the instruction architecture\n"
+			"    -P<file>    pre-includes a file\n"
+			"    -D<macro>[=<value>] pre-defines a macro\n"
+			"    -U<macro>   undefines a macro\n"
+			"    -X<format>  specifies error reporting format (gnu or vc)\n"
+			"    -w+foo      enables warning foo (equiv. -Wfoo)\n"
+			"    -w-foo      disable warning foo (equiv. -Wno-foo)\n"
+			"Warnings:\n");
+		for (i = 0; i <= ERR_WARN_MAX; i++)
+			printf("    %-23s %s (default %s)\n",
+				warnings[i].name, warnings[i].help,
+				warnings[i].enabled ? "on" : "off");
+		printf
+		("\nresponse files should contain command line parameters"
+			", one per line.\n");
+		if (options.HelpMode == 'a') {
+			printf("\nvalid architectures for -march are"
+				" (`*' denotes default):\n");
+			uni::lango::ListArchends(
+				options.Target.Archend(), stdout);
+		}
+		else if (options.HelpMode == 'f') {
+			printf("\nvalid output formats for -f are"
+				" (`*' denotes default):\n");
+			uni::ListCodeends(options.Target.Codeend(), stdout);
+			printf("\nvalid debug formats for '%s' output format are"
+				" ('*' denotes selected):\n",
+				options.Target.Codeend().DumpCodeend().shortname);
+			uni::HostFile output(stdout, uni::FileOpenType::WriteText);
+			uni::ListDebugFormats(options.Target.Codeend(), &output);
+		}
+		else {
+			printf("\nSupported architectures and INST/CPU choices:\n");
+			uni::lango::ListArchends(
+				options.Target.Archend(), stdout);
+			printf("\nFor a list of valid output formats, use -hf.\n");
+			printf("For an architecture list, use -ha.\n");
+			printf("For a list of debug formats, use -f <form> -y.\n");
+		}
+	}
+	drop();
+	exit(0);
+}
+
 bool ProcessArgument(AssemblerOptions& options, char* p, char* q)
 {
 	char* param;
@@ -368,7 +450,7 @@ bool ProcessArgument(AssemblerOptions& options, char* p, char* q)
 			break;
 
 		case 'F':			/* specify debug format */
-			if (!options.Target.Codeend().SelectDebugFormat(param)) {
+			if (!ParseDebugFormat(options, param)) {
 				//--auto clean flag
 				log_0file = 1;
 				want_usage = 1;
@@ -395,74 +477,11 @@ bool ProcessArgument(AssemblerOptions& options, char* p, char* q)
 			break;
 
 		case 'h':
-			printf
-			("usage: aasm [-@ response file] [-o outfile] [-f format] "
-				"[-l listfile]\n"
-				"            [options...] [--] filename\n"
-				"    or aasm -v   for version info\n\n"
-				"    -t          assemble in SciTech TASM compatible mode\n"
-				"    -g          generate debug information in selected format.\n");
-			printf
-			("    -E (or -e)  preprocess only (writes output to stdout by default)\n"
-				"    -a          don't preprocess (assemble only)\n"
-				"    -M          generate Makefile dependencies on stdout\n"
-				"    -MG         d:o, missing files assumed generated\n\n"
-				"    -Z<file>    redirect error messages to file\n"
-				"    -s          redirect error messages to stdout\n\n"
-				"    -F format   select a debugging format\n\n"
-				"    -I<path>    adds a pathname to the include file path\n"
-				"    -ha         list architectures, BITS, and INST/CPU choices\n"
-				"    -hf         list output formats and supported architectures\n");
-			printf
-			("    -O<digit>   optimize branch offsets (-O0 disables, default)\n"
-				"    -mrelax     emit RISC-V linker-relaxation hints\n"
-				"    -march=name select the instruction architecture\n"
-				"    -mcore=name select the processor core\n"
-				"    -minst=name select the instruction set or CPU level\n"
-				"    -mbits=bits select the code bit width\n"
-				"    --arch name select the instruction architecture\n"
-				"    -P<file>    pre-includes a file\n"
-				"    -D<macro>[=<value>] pre-defines a macro\n"
-				"    -U<macro>   undefines a macro\n"
-				"    -X<format>  specifies error reporting format (gnu or vc)\n"
-				"    -w+foo      enables warning foo (equiv. -Wfoo)\n"
-				"    -w-foo      disable warning foo (equiv. -Wno-foo)\n"
-				"Warnings:\n");
-			for (i = 0; i <= ERR_WARN_MAX; i++)
-				printf("    %-23s %s (default %s)\n",
-					warnings[i].name, warnings[i].help,
-					warnings[i].enabled ? "on" : "off");
-			printf
-			("\nresponse files should contain command line parameters"
-				", one per line.\n");
-			if (p[2] == 'a') {
-				printf("\nvalid architectures for -march are"
-					" (`*' denotes default):\n");
-				uni::lango::ListArchends(
-					options.Target.Archend(), stdout);
-			}
-			else if (p[2] == 'f') {
-				printf("\nvalid output formats for -f are"
-					" (`*' denotes default):\n");
-				uni::ListCodeends(options.Target.Codeend(), stdout);
-			}
-			else {
-				printf("\nSupported architectures and INST/CPU choices:\n");
-				uni::lango::ListArchends(
-					options.Target.Archend(), stdout);
-				printf("\nFor a list of valid output formats, use -hf.\n");
-				printf("For an architecture list, use -ha.\n");
-				printf("For a list of debug formats, use -f <form> -y.\n");
-			}
-			drop();	exit(0); // never need usage message here
+			options.HelpMode = p[2] ? p[2] : 'h';
 			break;
 
 		case 'y':
-			printf("\nvalid debug formats for '%s' output format are"
-				" ('*' denotes default):\n",
-				options.Target.Codeend().DumpCodeend().shortname);
-			options.Target.Codeend().ListDebugFormats(stdout);
-			drop(); exit(0);// exit(drop());
+			options.HelpMode = 'y';
 			break;
 
 		case 't':
@@ -738,6 +757,14 @@ void ParseCommandLine(AssemblerOptions& options, int argc, char** argv)
 			advance = ProcessArgument(options, argv[0], argc > 1 ? argv[1] : NULL);
 		argv += advance, argc -= advance;
 	}
+
+	if (!ApplyDebugFormat(options)) {
+		log_0file = 1;
+		want_usage = 1;
+		aasm_log(_LOG_FATAL, "unrecognized debug format `%s' for output format `%s'",
+			options.DebugFormatName, options.Target.Codeend().DumpCodeend().shortname);
+	}
+	if (options.HelpMode) ShowAssemblerHelp(options);
 
 	/* Look for basic command line typos.  This definitely doesn't
 	   catch all errors, but it might help cases of fumbled fingers. */

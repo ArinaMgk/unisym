@@ -22,8 +22,8 @@
 #ifndef UNISYM_FORMAT_CODE_HPP
 #define UNISYM_FORMAT_CODE_HPP
 
-#include <stdio.h>
 #include "../../c/stdinc.h"
+#include <stdio.h>
 #include "../Lango/Target.hpp"
 
 namespace uni {
@@ -63,13 +63,6 @@ struct CodeendOutput {
 	const void* data;
 	CodeendOutputType type;
 	uint64_t size;
-};
-
-struct CodeendDebugDirective {
-	const char* name;
-	const char* parameters;
-	int32_t section;
-	uint64_t offset;
 };
 
 enum class CodeFixupKind : uint8_t {
@@ -163,6 +156,20 @@ struct CodeFixup {
 	uint32_t architecture_relocation_kind = 0;
 };
 
+enum class CodeSymbolKind : uint8 {
+	Unspecified,
+	Object,
+	Function
+};
+
+struct CodeSymbolInfo {
+	const char* name;
+	int32 section;
+	int64 offset;
+	CodeSymbolKind kind;
+	uint64 size;
+};
+
 class CodeendInterface {
 public:
 	virtual ~CodeendInterface() = default;
@@ -178,25 +185,15 @@ public:
 		const uni::lango::AssemblyTargetProfile& target) = 0;
 	virtual void ConfigureTarget(
 		const uni::lango::AssemblyTargetProfile& target) = 0;
-	virtual void InitializeDebug(FILE* output) = 0;
 	virtual void Cleanup(bool debug_info) = 0;
 	virtual int32_t SelectSection(
 		const char* name, int pass, int& bits) = 0;
 	virtual void DefineSymbol(char* name, int32_t section,
 		int64_t value, int binding, char* attributes) = 0;
-	virtual void DefineDebugSymbol(char* name, int32_t section,
-		int64_t value, int binding, char* attributes) = 0;
+	virtual void setSymbolInfo(const CodeSymbolInfo& info) {}
 	virtual bool ProcessDirective(
 		char* directive, char* value, int pass) = 0;
 	virtual bool ProcessOption(char** option) = 0;
-	virtual bool SelectDebugFormat(const char* name) = 0;
-	virtual void ListDebugFormats(FILE* output) const = 0;
-	virtual void DisableDebug() = 0;
-	virtual void ProcessDebugDirective(
-		const CodeendDebugDirective& directive) = 0;
-	virtual void SetDebugType(int32_t type) = 0;
-	virtual void SetDebugLine(
-		const char* filename, int32_t line, int32_t section) = 0;
 	virtual void Emit(const CodeendOutput& output) = 0;
 	virtual void EmitFixup(const CodeFixup& fixup) = 0;
 	virtual int32_t ResolveSegmentBase(int32_t section) = 0;

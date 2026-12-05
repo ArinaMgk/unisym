@@ -20,6 +20,23 @@
 	limitations under the License.
 */
 
+// Reuse toolchain types outside Mecocoa; do not mix hosted and target ABI definitions.
+#if !defined(_ACCM) && !defined(_MCCA) && defined(_MSC_VER)
+#	ifndef _INC_TIME_NATIVE
+#		define _INC_TIME_NATIVE
+#		include <time.h>
+#	endif
+#elif !defined(_ACCM) && !defined(_MCCA) && defined(__has_include_next)
+#	if __has_include_next(<time.h>)
+#		include_next <time.h>
+#		define _INC_TIME_NATIVE
+#	endif
+#elif !defined(_ACCM) && !defined(_MCCA) && (defined(__GNUC__) || defined(__clang__))
+#	include_next <time.h>
+#	define _INC_TIME_NATIVE
+#endif
+
+#ifndef _INC_TIME_NATIVE
 #ifndef _HER_TIME_H
 #define _HER_TIME_H
 
@@ -35,6 +52,15 @@ typedef stduint clock_t;
 #ifndef _TIME_T_DEFINED
 #define _TIME_T_DEFINED
 typedef sint64 time_t;
+#endif
+
+// POSIX.1 time.h: nanoseconds are in the range 0..999999999.
+#ifndef _TIMESPEC_DEFINED
+#define _TIMESPEC_DEFINED
+struct timespec {
+	time_t tv_sec;
+	long tv_nsec;
+};
 #endif
 
 struct tm;
@@ -55,6 +81,8 @@ size_t strftime(char* s, size_t maxsize, const char* format, const struct tm* ti
 
 #ifdef __cplusplus
 }
+#endif
+
 #endif
 
 #endif

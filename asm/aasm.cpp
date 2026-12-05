@@ -24,6 +24,7 @@
 #include <c/stdinc.h>
 #include <c/ustring.h>
 #include <cpp/string>
+#include <c/file.h>
 
 #include <time.h>
 #include <c/datime.h>
@@ -420,6 +421,8 @@ static void InitializeAssemblySession(AssemblySession& session,
 	session = AssemblySession{};
 	session.Options = &options;
 	session.ActiveArchend = &options.Target.Archend();
+	ConfigureDebugInfo(options);
+	session.ActiveDebuginfo = &uni::DebugInfoFor(options.Target.Codeend());
 	session.Listing = &aasmlist;
 	session.CurrentBits = options.Target.DefaultBits();
 	session.SectionBits = options.Target.DefaultBits();
@@ -503,8 +506,8 @@ int main(int argc, char** argv) {
 	}
 
 	uni::CodeendInterface& codeend = assembler_options.Target.Codeend();
-	if (!using_debug_info)// If debugging info is disabled, suppress any debug calls
-		codeend.DisableDebug();
+	if (!using_debug_info)
+		uni::DisableDebugFormat(codeend);
 
 	if (codeend.StandardMacros())
 		Preprocessor::extra_stdmac(codeend.StandardMacros());
@@ -618,12 +621,17 @@ int main(int argc, char** argv) {
 			0,
 			false
 		});
-		codeend.InitializeDebug(outfile);
+		uni::HostFile debug_output(outfile,
+			text_output ? uni::FileOpenType::WriteText : uni::FileOpenType::Write);
+		if (!assembly_session.ActiveDebuginfo->Initialize(&debug_output))
+			ReportDebugFailure(*assembly_session.ActiveDebuginfo, "unable to initialize debug information");
 
 		Assembler assembler(assembly_session);
 		assembler.AssembleFile(inname, depend_ptr);
 
 		if (!terminate_after_phase) {
+			if (!assembly_session.ActiveDebuginfo->Finalize())
+				ReportDebugFailure(*assembly_session.ActiveDebuginfo, "unable to finalize debug information");
 			codeend.Cleanup(using_debug_info);
 			Labelsys::Cleanup();
 		}

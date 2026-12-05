@@ -35,6 +35,7 @@ extern "C" {
 } //: C++ Area
 #include "../cpp/string"
 #include "../cpp/trait/XstreamTrait.hpp"
+#include "../cpp/trait/BlockTrait.hpp"
 namespace uni {
 
 	// depend { String }
@@ -42,15 +43,21 @@ namespace uni {
 		Read, Write, Append,
 		ReadText, WriteText, AppendText
 	};
-	class HostFile : public OstreamTrait, public IstreamTrait
+	enum class FileSeekOrigin {
+		Begin, Current, End
+	};
+	class HostFile : public OstreamTrait, public IstreamTrait, public BlockTrait
 	// not inherited from File(FileSystem(BlockTraitObject))
 	{
 	public:
 		void* fptr;
 	public:
-		~HostFile();
-		HostFile() : fptr(nullptr) {}
+		~HostFile() override;
+		HostFile();
+		HostFile(const HostFile&) = delete;
+		HostFile& operator=(const HostFile&) = delete;
 		HostFile(rostr filepath, FileOpenType fopen_type = FileOpenType::Read);
+		HostFile(void* native_handle, FileOpenType fopen_type);
 		HostFile(rostr filepath, rostr mode);
 		explicit operator bool() const { return nullptr != fptr; }
 		//
@@ -68,6 +75,30 @@ namespace uni {
 		// ---
 		//
 		bool FetchLine(char* buf, stduint len);
+
+		// ISO C 7.21.9 positioning rules apply to text streams.
+		bool Seek(int64_t offset, FileSeekOrigin origin = FileSeekOrigin::Begin);
+		bool getPosition(uint64_t& position) const;
+		// Binary size queries preserve position; output parameters change only on success.
+		bool getSize(uint64_t& size) const;
+		bool Flush();
+
+		using BlockTrait::Read;
+		using BlockTrait::Write;
+		// Byte-addressed binary access preserves the sequential file position.
+		bool Read(stduint offset, void* destination, stduint count = 1) override;
+		bool Write(stduint offset, const void* source, stduint count = 1) override;
+		// Zero also indicates failure or a size that cannot fit in stduint.
+		stduint getUnits() override;
+
+	private:
+		bool OwnHandle = false;
+		bool BinaryMode = false;
+		bool AppendMode = false;
+		mutable bool LastRead = false;
+		mutable bool LastWrite = false;
+		bool PrepareRead();
+		bool PrepareWrite();
 	};
 
 	

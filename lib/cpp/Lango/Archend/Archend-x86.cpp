@@ -193,7 +193,7 @@ ArchendLineResult ArchendX86::ProcessInstruction(AssemblySession& session,
 		int64_t size = X86InstructionSize(session.Location.segment,
 			session.Location.offset, session.SectionBits,
 			session.CurrentCpu, &instruction);
-		if (using_debug_info) codeend.SetDebugType(TY_LABEL);
+		if (using_debug_info) SetAssemblySymbolType(codeend, TY_LABEL);
 		if (size != -1) result.size = size;
 		else result.valid = false;
 	}

@@ -150,6 +150,7 @@ _ESYM_C enum warn_t log_warnt;
 #define AASM_FILENAME_MAX 260
 
 #ifdef _INC_CPP
+#include "../../inc/cpp/Format/Debug.hpp"
 #include "../../inc/cpp/Datype/Map/SparseMap.hpp"
 
 namespace uni {
@@ -253,6 +254,9 @@ struct AssemblerOptions {
 	char ErrorName[AASM_FILENAME_MAX];
 	int OptimizationLevel;
 	bool EnableDebugInfo;
+	// Canonical names refer to static format descriptors, including response-file arguments.
+	const char* DebugFormatName;
+	char HelpMode;
 	bool EnableRISCVRelax;
 	bool TasmCompatible;
 	bool StopOptionParsing;
@@ -264,9 +268,16 @@ struct AssemblerOptions {
 	bool WarningEnabled[ERR_WARN_MAX + 1];
 };
 
+bool ParseDebugFormat(AssemblerOptions& options, const char* name);
+bool ApplyDebugFormat(const AssemblerOptions& options);
+void ConfigureDebugInfo(const AssemblerOptions& options);
+void SetAssemblySymbolType(uni::CodeendInterface& codeend, int32 type);
+void ReportDebugFailure(const uni::DebuginfoInterface& backend, const char* fallback);
+
 struct AssemblySession {
 	AssemblerOptions* Options;
 	uni::lango::ArchendInterface* ActiveArchend;
+	uni::DebuginfoInterface* ActiveDebuginfo;
 	AssemblyListing* Listing;
 	FILE* OutputFile;
 	uni::SparseMap Offsets;
@@ -573,7 +584,6 @@ extern "C" {
 	extern struct dbgffmt* null_debug_arr[2];
 
 	struct outffmt *ofmt_find(char *);
-	struct dbgffmt *dfmt_find(struct outffmt *, char *);
 	void ofmt_list(struct outffmt *, FILE *);
 	void dfmt_list(struct outffmt *ofmt, FILE * fp);
 	struct outffmt *ofmt_register(void);

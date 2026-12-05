@@ -360,17 +360,6 @@ struct elf_known_section {
 #define sec_stabstr		(nsections-2)
 #define sec_rel_stab		(nsections-1)
 
-/* dwarf */
-#define sec_debug_aranges      (nsections-10)
-#define sec_rela_debug_aranges (nsections-9)
-#define sec_debug_pubnames     (nsections-8)
-#define sec_debug_info         (nsections-7)
-#define sec_rela_debug_info    (nsections-6)
-#define sec_debug_abbrev       (nsections-5)
-#define sec_debug_line         (nsections-4)
-#define sec_rela_debug_line    (nsections-3)
-#define sec_debug_frame        (nsections-2)
-#define sec_debug_loc          (nsections-1)
 
 
 // ---- ---- ---- ---- //

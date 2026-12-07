@@ -135,7 +135,7 @@ namespace {
 
 	bool IsTypeSpecifier(const uni::Nnode* node) {
 		if (!node || node->type != tok_identy || !node->addr) return false;
-		return IsKeyword(node, "const") ||
+		return IsKeyword(node, "para_list") || IsKeyword(node, "const") ||
 			IsKeyword(node, "signed") || IsKeyword(node, "unsigned") ||
 			IsKeyword(node, "_Bool") ||
 			IsKeyword(node, "char") || IsKeyword(node, "short") ||
@@ -147,7 +147,7 @@ namespace {
 
 	bool IsTypeSpecifierName(const char* name) {
 		if (!name) return false;
-		return !StrCompare(name, "const") || !StrCompare(name, "signed") ||
+		return !StrCompare(name, "para_list") || !StrCompare(name, "const") || !StrCompare(name, "signed") ||
 			!StrCompare(name, "unsigned") || !StrCompare(name, "_Bool") ||
 			!StrCompare(name, "char") || !StrCompare(name, "short") ||
 			!StrCompare(name, "int") || !StrCompare(name, "long") ||
@@ -201,18 +201,34 @@ namespace {
 		const FrontendCTypeInfo& type_info) {
 		return IsTypeSpecifier(node) || IsKeyword(node, "static") ||
 			IsKeyword(node, "extern") || IsKeyword(node, "typedef") ||
+			IsKeyword(node, "inline") ||
 			(node && node->type == tok_identy && node->addr &&
 				type_info.FindTypedef(node->addr, node));
 	}
 
 	bool ExtractStorageClass(uni::Nchain& syntax_tree, uni::Nnode*& node,
-		FrontendCStorageClass& storage_class,
+		FrontendCStorageClass& storage_class, bool& inline_specifier,
 		const FrontendCDiagnostics& diagnostics) {
 		storage_class = FrontendCStorageClass::None;
+		inline_specifier = false;
 		uni::Nnode* cursor = node;
 		while (cursor && cursor->type == tok_identy && cursor->addr &&
 			(IsTypeSpecifier(cursor) || IsKeyword(cursor, "static") ||
-				IsKeyword(cursor, "extern") || IsKeyword(cursor, "typedef"))) {
+				IsKeyword(cursor, "extern") || IsKeyword(cursor, "typedef") ||
+				IsKeyword(cursor, "inline"))) {
+			if (IsKeyword(cursor, "inline")) {
+				if (inline_specifier) {
+					diagnostics.Report(DiagnosticStage::Parser,
+						"duplicate inline function specifier", cursor);
+					return false;
+				}
+				inline_specifier = true;
+				uni::Nnode* next = cursor->next;
+				if (cursor == node) node = next;
+				syntax_tree.Remove(cursor);
+				cursor = next;
+				continue;
+			}
 			bool is_static = IsKeyword(cursor, "static");
 			bool is_extern = IsKeyword(cursor, "extern");
 			bool is_typedef = IsKeyword(cursor, "typedef");
@@ -236,6 +252,19 @@ namespace {
 		return true;
 	}
 
+	bool PrepareRecordTypeBody(uni::Nchain& syntax_tree,
+		uni::Nnode* source, uni::Nnode* keyword, uni::Nnode* tag,
+		uni::Nnode* body, const uni::Nnode* scope, bool is_union,
+		FrontendCRecordLayout layout, stduint explicit_align_bits,
+		const FrontendCDiagnostics& diagnostics,
+		const FrontendCTargetInfo& target, FrontendCTypeInfo& type_info,
+		stduint& record_id);
+
+	bool PrepareEnumTypeBody(uni::Nnode* source, uni::Nnode* tag,
+		uni::Nnode* body, const uni::Nnode* scope,
+		const FrontendCDiagnostics& diagnostics,
+		FrontendCTypeInfo& type_info, stduint& enum_id);
+
 	// Consume one C99 scalar type-specifier sequence before its declarator.
 	bool ParseTypeSpecifiers(uni::Nchain& syntax_tree, uni::Nnode*& node,
 		FrontendCType& type, const FrontendCDiagnostics& diagnostics,
@@ -249,6 +278,20 @@ namespace {
 		while (IsKeyword(after_type, "const")) {
 			const_count++;
 			after_type = after_type->next;
+		}
+		if (IsKeyword(after_type, "para_list")) {
+			if (const_count > 1) {
+				diagnostics.Report(DiagnosticStage::Parser,
+					"duplicate const qualifier", after_type);
+				return false;
+			}
+			after_type = after_type->next;
+			while (node != after_type) node = syntax_tree.Remove(node);
+			type = FrontendCType();
+			type.is_va_list = true;
+			type.scalar_kind = FrontendCScalarKind::VaList;
+			type.base_qualifiers.is_const = const_count != 0;
+			return true;
 		}
 		bool is_union = IsKeyword(after_type, "union");
 		bool is_enum = IsKeyword(after_type, "enum");
@@ -272,6 +315,51 @@ namespace {
 		}
 		if (IsKeyword(after_type, "struct") || is_union || is_enum) {
 			uni::Nnode* tag = after_type->next;
+			if (is_enum) {
+				uni::Nnode* enum_tag = nullptr;
+				uni::Nnode* enum_body = nullptr;
+				if (tag && tag->type == tok_block) enum_body = tag;
+				else if (tag && tag->type == tok_identy && tag->addr &&
+					tag->next && tag->next->type == tok_block) {
+					enum_tag = tag;
+					enum_body = tag->next;
+				}
+				if (enum_body) {
+					if (const_count > 1) {
+						diagnostics.Report(DiagnosticStage::Parser,
+							"duplicate const qualifier", after_type);
+						return false;
+					}
+					stduint type_id = 0;
+					if (!PrepareEnumTypeBody(after_type, enum_tag, enum_body,
+						EnclosingBlock(after_type), diagnostics, type_info, type_id))
+						return false;
+					after_type = enum_body->next;
+					while (node != after_type) node = syntax_tree.Remove(node);
+					type = FrontendCType();
+					type.enum_id = type_id;
+					type.base_qualifiers.is_const = const_count != 0;
+					return true;
+				}
+			}
+			if (!is_enum && tag && tag->type == tok_block) {
+				if (const_count > 1) {
+					diagnostics.Report(DiagnosticStage::Parser,
+						"duplicate const qualifier", after_type);
+					return false;
+				}
+				stduint type_id = 0;
+				if (!PrepareRecordTypeBody(syntax_tree, after_type, after_type,
+					nullptr, tag, EnclosingBlock(after_type), is_union,
+					FrontendCRecordLayout::Default, 0, diagnostics, target,
+					type_info, type_id)) return false;
+				after_type = tag->next;
+				while (node != after_type) node = syntax_tree.Remove(node);
+				type = FrontendCType();
+				type.record_id = type_id;
+				type.base_qualifiers.is_const = const_count != 0;
+				return true;
+			}
 			if (const_count > 1 || !tag || tag->type != tok_identy || !tag->addr) {
 				diagnostics.Report(DiagnosticStage::Parser,
 					is_enum ? "expected enum tag" : "expected record tag", after_type);
@@ -294,6 +382,7 @@ namespace {
 					FrontendCRecord incomplete;
 					incomplete.tag = tag->addr;
 					incomplete.is_union = is_union;
+					incomplete.has_tag = true;
 					incomplete.declaration = tag;
 					incomplete.tag_declaration = tag;
 					incomplete.scope = EnclosingBlock(tag);
@@ -338,7 +427,16 @@ namespace {
 			else if (IsKeyword(after_type, "void")) void_count++;
 			after_type = after_type->next;
 		}
-		if (after_type == first) return false;
+		if (after_type == first) {
+			if (first && first->type == tok_identy && first->addr) {
+				uni::String message("unknown type name '");
+				message += first->addr;
+				message += "'";
+				diagnostics.Report(DiagnosticStage::Parser,
+					message.reference(), first);
+			}
+			return false;
+		}
 		if (const_count > 1 || signed_count > 1 || unsigned_count > 1 || void_count > 1 ||
 			!(signed_count || unsigned_count || bool_count || char_count || short_count ||
 				int_count || long_count || float_count || double_count || void_count) ||
@@ -580,7 +678,9 @@ namespace {
 		FrontendCTypeInfo& type_info, bool global = false) {
 		uni::Nnode* declarator = statement ? statement->subf : nullptr;
 		FrontendCStorageClass storage_class;
+		bool inline_specifier;
 		if (!ExtractStorageClass(syntax_tree, declarator, storage_class,
+			inline_specifier,
 			diagnostics)) return false;
 		NormalizeParenthesizedDeclarator(syntax_tree, declarator, type_info);
 		if (statement) statement->subf = declarator;
@@ -594,6 +694,11 @@ namespace {
 		}
 		NormalizeDeclaratorSeparators(syntax_tree, declarator);
 		if (storage_class == FrontendCStorageClass::Typedef) {
+			if (inline_specifier) {
+				diagnostics.Report(DiagnosticStage::Semantic,
+					"inline specifier requires a function declarator", statement);
+				return false;
+			}
 			const uni::Nnode* scope = global ? nullptr :
 				const_cast<uni::Nnode*>(statement)->getParent();
 			if (!PrepareTypedefDeclarators(syntax_tree, declarator, type, statement, scope,
@@ -617,6 +722,11 @@ namespace {
 			return false;
 		}
 		if (one_declarator && declared_type.IsFunction()) {
+			if (inline_specifier && storage_class != FrontendCStorageClass::Static) {
+				diagnostics.Report(DiagnosticStage::Semantic,
+					"inline function without static is not supported yet", statement);
+				return false;
+			}
 			if (!global && storage_class == FrontendCStorageClass::Static) {
 				diagnostics.Report(DiagnosticStage::Semantic,
 					"block-scope function declaration cannot be static", statement);
@@ -656,6 +766,11 @@ namespace {
 			if (!AddOrdinaryName(type_info, declared_identifier->addr,
 				statement, function.scope, diagnostics)) return false;
 			return true;
+		}
+		if (inline_specifier) {
+			diagnostics.Report(DiagnosticStage::Semantic,
+				"inline specifier requires a static function declarator", statement);
+			return false;
 		}
 		statement->type = ToToken(global ? FrontendCToken::GlobalDeclaration :
 			FrontendCToken::Declaration);
@@ -818,7 +933,8 @@ namespace {
 	}
 
 	const uni::Nnode* SkipRecordLayoutModifiers(const uni::Nnode* node) {
-		while (IsRecordLayoutModifier(node)) node = node->next;
+		while (IsRecordLayoutModifier(node) || IsKeyword(node, "extern") ||
+			IsKeyword(node, "static") || IsKeyword(node, "typedef")) node = node->next;
 		return node;
 	}
 
@@ -826,10 +942,11 @@ namespace {
 		const uni::Nnode* keyword = SkipRecordLayoutModifiers(
 			statement ? statement->subf : nullptr);
 		const uni::Nnode* tag = keyword ? keyword->next : nullptr;
-		const uni::Nnode* body = tag ? tag->next : nullptr;
-		return (IsKeyword(keyword, "struct") || IsKeyword(keyword, "union")) &&
-			tag && tag->type == tok_identy && tag->addr && body &&
-			body->type == tok_block;
+		if (!IsKeyword(keyword, "struct") && !IsKeyword(keyword, "union"))
+			return false;
+		const uni::Nnode* body = tag && tag->type == tok_identy && tag->addr ?
+			tag->next : tag;
+		return body && body->type == tok_block;
 	}
 
 	bool IsRecordDeclaration(const uni::Nnode* statement) {
@@ -841,10 +958,12 @@ namespace {
 
 	bool IsEnumDefinition(const uni::Nnode* statement) {
 		const uni::Nnode* keyword = statement ? statement->subf : nullptr;
+		if (IsKeyword(keyword, "typedef")) keyword = keyword->next;
 		const uni::Nnode* tag = keyword ? keyword->next : nullptr;
-		const uni::Nnode* body = tag ? tag->next : nullptr;
-		return IsKeyword(keyword, "enum") && tag && tag->type == tok_identy &&
-			tag->addr && body && body->type == tok_block;
+		if (!IsKeyword(keyword, "enum")) return false;
+		const uni::Nnode* body = tag && tag->type == tok_identy && tag->addr ?
+			tag->next : tag;
+		return body && body->type == tok_block;
 	}
 
 	bool IsEnumForwardDeclaration(const uni::Nnode* statement) {
@@ -854,44 +973,100 @@ namespace {
 			tag->addr && !tag->next;
 	}
 
+	bool PrepareEnumTypeBody(uni::Nnode* source, uni::Nnode* tag,
+		uni::Nnode* body, const uni::Nnode* scope,
+		const FrontendCDiagnostics& diagnostics,
+		FrontendCTypeInfo& type_info, stduint& enum_id) {
+		bool has_tag = tag && tag->type == tok_identy && tag->addr;
+		if (!body || body->type != tok_block) {
+			diagnostics.Report(DiagnosticStage::Parser,
+				"expected enum body", has_tag ? tag : source);
+			return false;
+		}
+		enum_id = has_tag ? type_info.FindEnumInScope(tag->addr, scope) : 0;
+		FrontendCEnum* enumeration = type_info.GetEnum(enum_id);
+		if (has_tag) {
+			FrontendCTagReference visible_tag = type_info.FindTagInScope(
+				tag->addr, scope);
+			if (visible_tag.kind == FrontendCTagKind::Structure ||
+				visible_tag.kind == FrontendCTagKind::Union) {
+				diagnostics.Report(DiagnosticStage::Semantic,
+					"enum tag conflicts with record tag", tag);
+				return false;
+			}
+			if (enumeration && enumeration->body) {
+				diagnostics.Report(DiagnosticStage::Semantic,
+					"redefinition of enum tag", tag);
+				return false;
+			}
+		}
+		if (!enumeration) {
+			FrontendCEnum definition;
+			if (has_tag) definition.tag = tag->addr;
+			definition.has_tag = has_tag;
+			definition.scope = scope;
+			definition.declaration = source;
+			if (has_tag) definition.tag_declaration = source;
+			definition.body = body;
+			type_info.enums.Append(definition);
+			enum_id = type_info.enums.Count();
+			enumeration = type_info.GetEnum(enum_id);
+		}
+		else {
+			enumeration->declaration = source;
+			enumeration->body = body;
+		}
+		return true;
+	}
+
 	bool PrepareEnumStatement(uni::Nchain& syntax_tree, uni::Nnode* statement,
 		const uni::Nnode* scope, bool global,
 		const FrontendCDiagnostics& diagnostics, const FrontendCTargetInfo& target,
 		FrontendCTypeInfo& type_info) {
 		uni::Nnode* keyword = statement ? statement->subf : nullptr;
+		bool is_typedef = IsKeyword(keyword, "typedef");
+		if (is_typedef) {
+			statement->subf = syntax_tree.Remove(keyword);
+			keyword = statement->subf;
+		}
 		uni::Nnode* tag = keyword ? keyword->next : nullptr;
-		if (!tag || !tag->addr) return false;
-		uni::Nnode* body = tag->next && tag->next->type == tok_block ?
-			tag->next : nullptr;
-		stduint enum_id = type_info.FindEnumInScope(tag->addr, scope);
-		FrontendCEnum* enumeration = type_info.GetEnum(enum_id);
-		FrontendCTagReference visible_tag = type_info.FindTagInScope(
-			tag->addr, scope);
-		if (visible_tag.kind == FrontendCTagKind::Structure ||
-			visible_tag.kind == FrontendCTagKind::Union) {
-			diagnostics.Report(DiagnosticStage::Semantic,
-				"enum tag conflicts with record tag", tag);
-			return false;
-		}
-		if (body && enumeration && enumeration->body) {
-			diagnostics.Report(DiagnosticStage::Semantic,
-				"redefinition of enum tag", tag);
-			return false;
-		}
-		if (!enumeration) {
-			FrontendCEnum declaration;
-			declaration.tag = tag->addr;
-			declaration.scope = scope;
-			declaration.tag_declaration = statement;
-			type_info.enums.Append(declaration);
-			enum_id = type_info.enums.Count();
-			enumeration = type_info.GetEnum(enum_id);
-		}
+		bool has_tag = tag && tag->type == tok_identy && tag->addr;
+		uni::Nnode* body = has_tag ? tag->next : tag;
+		if (body && body->type != tok_block) body = nullptr;
 		if (!body) {
+			if (!has_tag) {
+				diagnostics.Report(DiagnosticStage::Parser,
+					"expected enum tag or definition", keyword);
+				return false;
+			}
+			stduint enum_id = type_info.FindEnumInScope(tag->addr, scope);
+			FrontendCEnum* enumeration = type_info.GetEnum(enum_id);
+			FrontendCTagReference visible_tag = type_info.FindTagInScope(
+				tag->addr, scope);
+			if (visible_tag.kind == FrontendCTagKind::Structure ||
+				visible_tag.kind == FrontendCTagKind::Union) {
+				diagnostics.Report(DiagnosticStage::Semantic,
+					"enum tag conflicts with record tag", tag);
+				return false;
+			}
+			if (!enumeration) {
+				FrontendCEnum declaration;
+				declaration.tag = tag->addr;
+				declaration.has_tag = true;
+				declaration.scope = scope;
+				declaration.tag_declaration = statement;
+				type_info.enums.Append(declaration);
+				enum_id = type_info.enums.Count();
+				enumeration = type_info.GetEnum(enum_id);
+			}
 			statement->type = ToToken(FrontendCToken::EnumDeclaration);
 			if (!enumeration->declaration) enumeration->declaration = statement;
 			return true;
 		}
+		stduint enum_id = 0;
+		if (!PrepareEnumTypeBody(statement, has_tag ? tag : nullptr, body,
+			scope, diagnostics, type_info, enum_id)) return false;
+		FrontendCEnum* enumeration = type_info.GetEnum(enum_id);
 
 		uni::Nnode* marker = statement;
 		if (body->next) {
@@ -899,15 +1074,30 @@ namespace {
 			uni::Nnode* declaration = syntax_tree.Append(nullptr, false, statement);
 			*declaration->GetTnodeField() = *statement->GetTnodeField();
 			syntax_tree.Adopt(declaration, declarator, declarator->Tail(), false);
-			declaration->type = ToToken(global ? FrontendCToken::GlobalDeclaration :
-				FrontendCToken::Declaration);
+			declaration->type = is_typedef ?
+				ToToken(FrontendCToken::TypedefDeclaration) :
+				ToToken(global ? FrontendCToken::GlobalDeclaration :
+					FrontendCToken::Declaration);
 			FrontendCType type;
 			type.enum_id = enum_id;
 			type_info.Add(declaration, type);
 			NormalizeDeclaratorSeparators(syntax_tree, declaration->subf);
-			if (!RegisterObjectDeclarators(syntax_tree, declaration->subf, type,
-				declaration, scope, target, type_info, diagnostics)) return false;
-			type_info.AddStorage(declaration, FrontendCStorageClass::None);
+			if (is_typedef) {
+				if (!PrepareTypedefDeclarators(syntax_tree, declaration->subf,
+					type, declaration, scope, diagnostics, target, type_info))
+					return false;
+				type_info.AddStorage(declaration, FrontendCStorageClass::Typedef);
+			}
+			else {
+				if (!RegisterObjectDeclarators(syntax_tree, declaration->subf, type,
+					declaration, scope, target, type_info, diagnostics)) return false;
+				type_info.AddStorage(declaration, FrontendCStorageClass::None);
+			}
+		}
+		else if (is_typedef) {
+			diagnostics.Report(DiagnosticStage::Parser,
+				"typedef enum definition requires a declarator", statement);
+			return false;
 		}
 		marker->type = ToToken(FrontendCToken::EnumDefinition);
 		enumeration->declaration = marker;
@@ -963,11 +1153,28 @@ namespace {
 	bool ParseRecordDefinitionPrefix(uni::Nnode* statement,
 		const FrontendCDiagnostics& diagnostics, const FrontendCTargetInfo& target,
 		uni::Nnode*& keyword, FrontendCRecordLayout& layout,
-		stduint& explicit_align_bits) {
+		stduint& explicit_align_bits, FrontendCStorageClass& storage_class,
+		uni::Nchain& syntax_tree) {
 		keyword = statement ? statement->subf : nullptr;
+		storage_class = FrontendCStorageClass::None;
 		layout = FrontendCRecordLayout::Default;
 		explicit_align_bits = 0;
-		while (IsRecordLayoutModifier(keyword)) {
+		while (IsRecordLayoutModifier(keyword) || IsKeyword(keyword, "extern") ||
+			IsKeyword(keyword, "static") || IsKeyword(keyword, "typedef")) {
+			if (!IsRecordLayoutModifier(keyword)) {
+				if (storage_class != FrontendCStorageClass::None) {
+					diagnostics.Report(DiagnosticStage::Parser,
+						"duplicate storage-class specifier", keyword);
+					return false;
+				}
+				storage_class = IsKeyword(keyword, "extern") ? FrontendCStorageClass::Extern :
+					IsKeyword(keyword, "static") ? FrontendCStorageClass::Static :
+					FrontendCStorageClass::Typedef;
+				uni::Nnode* next = keyword->next;
+				syntax_tree.Remove(keyword);
+				keyword = next;
+				continue;
+			}
 			if (IsKeyword(keyword, "packed") || IsKeyword(keyword, "padded")) {
 				if (layout != FrontendCRecordLayout::Default) {
 					diagnostics.Report(DiagnosticStage::Semantic,
@@ -988,6 +1195,66 @@ namespace {
 			}
 			keyword = keyword->next;
 		}
+		return true;
+	}
+
+	// C99 6.7.2.1: retain unnamed fields and zero-width allocation barriers.
+	bool AppendRecordBitField(stduint record_id, uni::Nnode* identifier,
+		const FrontendCType& type, stdsint width, const uni::Nnode* source,
+		FrontendCRecordLayout layout, stduint& size_bits, stduint& align_bits,
+		const FrontendCDiagnostics& diagnostics, const FrontendCTargetInfo& target,
+		FrontendCTypeInfo& type_info) {
+		if (!type.IsInteger() || type.enum_id) {
+			diagnostics.Report(DiagnosticStage::Semantic,
+				"bit-field requires an integer type", source);
+			return false;
+		}
+		stduint type_size = type_info.SizeBits(type, target);
+		stduint type_align = type_info.AlignBits(type, target);
+		stduint maximum_width = type.integer_rank == FrontendCIntegerRank::Bool ?
+			1 : type_size;
+		if (width < 0 || (stduint)width > maximum_width) {
+			diagnostics.Report(DiagnosticStage::Semantic,
+				"bit-field width is outside the declared type range", source);
+			return false;
+		}
+		if (!width && identifier) {
+			diagnostics.Report(DiagnosticStage::Semantic,
+				"zero-width bit-field must be unnamed", identifier);
+			return false;
+		}
+		FrontendCRecord* record = type_info.GetRecord(record_id);
+		if (!record || !type_size || !type_align) return false;
+		if (identifier) for (const FrontendCRecordMember& previous : record->members)
+			if (!StrCompare(previous.name.reference(), identifier->addr)) {
+				diagnostics.Report(DiagnosticStage::Semantic,
+					"duplicate record member", identifier);
+				return false;
+			}
+		bool packed = layout == FrontendCRecordLayout::Packed;
+		stduint offset = record->is_union ? 0 : size_bits;
+		if (!record->is_union) {
+			if (!width) offset = AlignUp(offset, type_align);
+			else if (!packed && offset % type_size + (stduint)width > type_size)
+				offset = AlignUp(offset, type_align);
+		}
+		FrontendCRecordMember member;
+		if (identifier) member.name = identifier->addr;
+		member.type = type;
+		member.offset_bits = offset;
+		member.bit_width = (stduint)width;
+		member.is_bit_field = true;
+		if (!record->members.Append(member)) return false;
+		stduint end = offset + (stduint)width;
+		if (end < offset) {
+			diagnostics.Report(DiagnosticStage::Semantic,
+				"record layout is too large", source);
+			return false;
+		}
+		if (end > size_bits) size_bits = end;
+		// Named fields contribute their declared alignment; anonymous fields do not.
+		stduint alignment = !packed && identifier ? type_align : target.char_align_bits;
+		if (width && alignment > align_bits) align_bits = alignment;
 		return true;
 	}
 
@@ -1016,6 +1283,7 @@ namespace {
 			FrontendCRecord declaration;
 			declaration.tag = tag->addr;
 			declaration.is_union = is_union;
+			declaration.has_tag = true;
 			declaration.declaration = statement;
 			declaration.tag_declaration = statement;
 			declaration.scope = scope;
@@ -1063,8 +1331,8 @@ namespace {
 			return false;
 		}
 		bool is_packed = layout == FrontendCRecordLayout::Packed;
-		if (!record->is_union && !is_packed)
-			size_bits = AlignUp(size_bits, member_align);
+		if (!record->is_union)
+			size_bits = AlignUp(size_bits, is_packed ? target.char_bits : member_align);
 		FrontendCRecordMember member;
 		member.name = identifier->addr;
 		member.type = member_type;
@@ -1101,14 +1369,42 @@ namespace {
 				}
 			FrontendCType member_type = base_type;
 			uni::Nnode* identifier = nullptr;
-			if (!frontend_c_detail::PrepareDeclarator(syntax_tree, node,
-				member_type, identifier, diagnostics, target, type_info,
-				false, comma)) {
+			uni::Nnode* colon = node;
+			while (colon && colon != comma && !IsSymbol(colon, ":")) colon = colon->next;
+			if (colon == comma) colon = nullptr;
+			if ((!colon || node != colon) &&
+				!frontend_c_detail::PrepareDeclarator(syntax_tree, node,
+					member_type, identifier, diagnostics, target, type_info,
+					false, colon ? colon : comma)) {
 				diagnostics.Report(DiagnosticStage::Parser,
 					"invalid record member declarator", node);
 				return false;
 			}
-			if (!AppendRecordMember(record_id, identifier, member_type, layout,
+			if (colon) {
+				uni::Nnode* expression = colon->next;
+				if (!expression || expression == comma) {
+					diagnostics.Report(DiagnosticStage::Parser,
+						"bit-field requires a width", colon);
+					return false;
+				}
+				uni::Nnode* last = comma ? comma->getLeft() : expression->Tail();
+				uni::Nnode* wrapper = syntax_tree.Append(nullptr, true, expression);
+				syntax_tree.Adopt(wrapper, expression, last);
+				stdsint width;
+				if (!frontend_c_detail::EvaluateIntegerConstant(wrapper->subf,
+					target, type_info, width)) {
+					diagnostics.Report(DiagnosticStage::Semantic,
+						"bit-field width must be an integer constant expression", expression);
+					return false;
+				}
+				if (!AppendRecordBitField(record_id, identifier, member_type, width,
+					expression, layout, size_bits, align_bits, diagnostics, target,
+					type_info)) return false;
+				// The semantic member owns the width; keep ':' out of expression parsing.
+				syntax_tree.Remove(wrapper);
+				syntax_tree.Remove(colon);
+			}
+			else if (!AppendRecordMember(record_id, identifier, member_type, layout,
 				size_bits, align_bits, diagnostics, target, type_info)) return false;
 			node = comma ? comma->next : nullptr;
 			if (comma && !node) {
@@ -1120,50 +1416,56 @@ namespace {
 		return true;
 	}
 
-	bool PrepareRecordDefinition(uni::Nchain& syntax_tree, uni::Nnode* statement,
-		const uni::Nnode* scope, bool global,
-		const FrontendCDiagnostics& diagnostics, const FrontendCTargetInfo& target,
-		FrontendCTypeInfo& type_info) {
-		uni::Nnode* keyword;
-		FrontendCRecordLayout layout;
-		stduint explicit_align_bits;
-		if (!ParseRecordDefinitionPrefix(statement, diagnostics, target,
-			keyword, layout, explicit_align_bits)) return false;
-		uni::Nnode* tag = keyword->next;
-		uni::Nnode* body = tag->next;
-		bool is_union = IsKeyword(keyword, "union");
-		FrontendCTagReference visible_tag = type_info.FindTagInScope(
-			tag->addr, scope);
-		if (visible_tag.kind == FrontendCTagKind::Enumeration) {
-			diagnostics.Report(DiagnosticStage::Semantic,
-				"record tag conflicts with enum tag", tag);
+	// Build a tagged or anonymous record from one shared definition path.
+	bool PrepareRecordTypeBody(uni::Nchain& syntax_tree,
+		uni::Nnode* source, uni::Nnode* keyword, uni::Nnode* tag,
+		uni::Nnode* body, const uni::Nnode* scope, bool is_union,
+		FrontendCRecordLayout layout, stduint explicit_align_bits,
+		const FrontendCDiagnostics& diagnostics,
+		const FrontendCTargetInfo& target, FrontendCTypeInfo& type_info,
+		stduint& record_id) {
+		bool has_tag = tag && tag->type == tok_identy && tag->addr;
+		if (!body || body->type != tok_block) {
+			diagnostics.Report(DiagnosticStage::Parser,
+				"expected record body", has_tag ? tag : keyword);
 			return false;
 		}
-		stduint record_id = type_info.FindRecordInScope(tag->addr, scope);
+		record_id = has_tag ? type_info.FindRecordInScope(tag->addr, scope) : 0;
 		FrontendCRecord* record = type_info.GetRecord(record_id);
-		if (record && record->is_union != is_union) {
-			diagnostics.Report(DiagnosticStage::Semantic,
-				"record tag defined with a different kind", tag);
-			return false;
-		}
-		if (record && record->complete) {
-			diagnostics.Report(DiagnosticStage::Semantic,
-				"redefinition of record type", tag);
-			return false;
+		if (has_tag) {
+			FrontendCTagReference visible_tag = type_info.FindTagInScope(
+				tag->addr, scope);
+			if (visible_tag.kind == FrontendCTagKind::Enumeration) {
+				diagnostics.Report(DiagnosticStage::Semantic,
+					"record tag conflicts with enum tag", tag);
+				return false;
+			}
+			if (record && record->is_union != is_union) {
+				diagnostics.Report(DiagnosticStage::Semantic,
+					"record tag defined with a different kind", tag);
+				return false;
+			}
+			if (record && record->complete) {
+				diagnostics.Report(DiagnosticStage::Semantic,
+					"redefinition of record type", tag);
+				return false;
+			}
 		}
 		if (!record) {
 			FrontendCRecord definition;
-			definition.tag = tag->addr;
+			if (has_tag) definition.tag = tag->addr;
 			definition.is_union = is_union;
-			definition.declaration = statement;
-			definition.tag_declaration = statement;
+			definition.has_tag = has_tag;
+			definition.declaration = source;
+			if (has_tag) definition.tag_declaration = source;
 			definition.scope = scope;
 			type_info.records.Append(definition);
 			record_id = type_info.records.Count();
 			record = type_info.GetRecord(record_id);
 		}
-		record->declaration = statement;
-		if (!record->tag_declaration) record->tag_declaration = statement;
+		record->declaration = source;
+		if (has_tag && !record->tag_declaration)
+			record->tag_declaration = source;
 		record->body = body;
 		record->layout = layout;
 		record->explicit_align_bits = explicit_align_bits;
@@ -1208,13 +1510,35 @@ namespace {
 		if (explicit_align_bits && !is_packed &&
 			explicit_align_bits < natural_align_bits) {
 			diagnostics.Report(DiagnosticStage::Semantic,
-				"explicit alignment cannot reduce padded ABI alignment", statement);
+				"explicit alignment cannot reduce padded ABI alignment", source);
 			return false;
 		}
 		completed->align_bits = explicit_align_bits ?
 			explicit_align_bits : natural_align_bits;
 		completed->size_bits = AlignUp(size_bits, completed->align_bits);
 		completed->complete = true;
+		return true;
+	}
+
+	bool PrepareRecordDefinition(uni::Nchain& syntax_tree, uni::Nnode* statement,
+		const uni::Nnode* scope, bool global,
+		const FrontendCDiagnostics& diagnostics, const FrontendCTargetInfo& target,
+		FrontendCTypeInfo& type_info) {
+		uni::Nnode* keyword;
+		FrontendCRecordLayout layout;
+		stduint explicit_align_bits;
+		FrontendCStorageClass storage_class;
+		if (!ParseRecordDefinitionPrefix(statement, diagnostics, target,
+			keyword, layout, explicit_align_bits, storage_class, syntax_tree)) return false;
+		uni::Nnode* tag = keyword->next;
+		bool has_tag = tag && tag->type == tok_identy && tag->addr;
+		uni::Nnode* body = has_tag ? tag->next : tag;
+		bool is_union = IsKeyword(keyword, "union");
+		stduint record_id = 0;
+		if (!PrepareRecordTypeBody(syntax_tree, statement, keyword,
+			has_tag ? tag : nullptr, body, scope, is_union, layout,
+			explicit_align_bits, diagnostics, target, type_info, record_id))
+			return false;
 		if (body->next) {
 			uni::Nnode* declarator = body->next;
 			uni::Nnode* declaration = syntax_tree.Append(nullptr, false, statement);
@@ -1226,9 +1550,14 @@ namespace {
 			type.record_id = record_id;
 			type_info.Add(declaration, type);
 			NormalizeDeclaratorSeparators(syntax_tree, declaration->subf);
-			if (!RegisterObjectDeclarators(syntax_tree, declaration->subf, type,
+			type_info.AddStorage(declaration, storage_class);
+			if (storage_class == FrontendCStorageClass::Typedef) {
+				if (!PrepareTypedefDeclarators(syntax_tree, declaration->subf, type,
+					declaration, scope, diagnostics, target, type_info)) return false;
+				declaration->type = ToToken(FrontendCToken::TypedefDeclaration);
+			}
+			else if (!RegisterObjectDeclarators(syntax_tree, declaration->subf, type,
 				declaration, scope, target, type_info, diagnostics)) return false;
-			type_info.AddStorage(declaration, FrontendCStorageClass::None);
 		}
 		statement->type = ToToken(FrontendCToken::RecordDefinition);
 		return true;
@@ -1592,7 +1921,15 @@ bool frontend_c_detail::ParseTypeName(const uni::Nnode* node,
 	const FrontendCTypedef* alias = current && current != end &&
 		current->type == tok_identy && current->addr ?
 		type_info.FindTypedef(current->addr, current) : nullptr;
-	if (alias) {
+	if (current && current != end && IsKeyword(current, "para_list")) {
+		if (const_count > 1) return false;
+		type = FrontendCType();
+		type.is_va_list = true;
+		type.scalar_kind = FrontendCScalarKind::VaList;
+		type.base_qualifiers.is_const = const_count != 0;
+		current = current->next;
+	}
+	else if (alias) {
 		type = alias->type;
 		if (const_count) {
 			FrontendCTypeQualifier* qualifiers = type.layer_count ?
@@ -1836,15 +2173,12 @@ const FrontendCTypedef* FrontendCTypeInfo::FindTypedef(
 	for (stduint index = typedefs.Count(); index; index--) {
 		const FrontendCTypedef& alias = typedefs.begin()[index - 1];
 		if (StrCompare(alias.name.reference(), name) ||
-			!ScopeContains(alias.scope, use_scope) ||
-			!NodePrecedes(alias.declaration, use)) continue;
+			!ScopeContains(alias.scope, use_scope)) continue;
 		bool hidden = false;
 		for (const FrontendCOrdinaryName& ordinary : ordinary_names)
 			if (!StrCompare(ordinary.name.reference(), name) &&
 				ScopeContains(alias.scope, ordinary.scope) &&
-				ScopeContains(ordinary.scope, use_scope) &&
-				NodePrecedes(alias.declaration, ordinary.declaration) &&
-				NodePrecedes(ordinary.declaration, use)) {
+				ScopeContains(ordinary.scope, use_scope)) {
 				hidden = true;
 				break;
 			}
@@ -1859,7 +2193,7 @@ stduint FrontendCTypeInfo::FindRecordInScope(
 	if (!tag) return 0;
 	for (stduint index = records.Count(); index; index--) {
 		const FrontendCRecord& record = records.begin()[index - 1];
-		if (record.scope == scope &&
+		if (record.has_tag && record.scope == scope &&
 			!StrCompare(record.tag.reference(), tag)) return index;
 	}
 	return 0;
@@ -1887,7 +2221,7 @@ stduint FrontendCTypeInfo::FindEnumInScope(
 	if (!tag) return 0;
 	for (stduint index = enums.Count(); index; index--) {
 		const FrontendCEnum& enumeration = enums.begin()[index - 1];
-		if (enumeration.scope == scope &&
+		if (enumeration.has_tag && enumeration.scope == scope &&
 			!StrCompare(enumeration.tag.reference(), tag)) return index;
 	}
 	return 0;
@@ -1971,6 +2305,7 @@ const FrontendCEnumerator* FrontendCTypeInfo::FindEnumerator(
 
 stduint FrontendCTypeInfo::SizeBits(const FrontendCType& type,
 	const FrontendCTargetInfo& target) const {
+	if (type.IsVaList()) return target.pointer_bits * 3;
 	if (type.enum_id && type.is_incomplete && !type.StorageElementIsPointer())
 		return 0;
 	stduint bits = 0;
@@ -2025,6 +2360,7 @@ stduint FrontendCTypeInfo::SizeBits(const FrontendCType& type,
 
 stduint FrontendCTypeInfo::AlignBits(const FrontendCType& type,
 	const FrontendCTargetInfo& target) const {
+	if (type.IsVaList()) return target.pointer_align_bits;
 	for (stduint index = 0; index < type.layer_count; index++) {
 		if (type.layers[index].kind == FrontendCTypeLayerKind::Pointer)
 			return target.pointer_align_bits;
@@ -2104,7 +2440,9 @@ bool frontend_c_detail::Prepare(uni::Nchain& syntax_tree,
 			syntax_tree, normalized_declaration, type_info);
 		node = normalized_declaration;
 		FrontendCStorageClass storage_class;
+		bool inline_specifier;
 		if (!ExtractStorageClass(syntax_tree, node, storage_class,
+			inline_specifier,
 			diagnostics)) return false;
 		FrontendCType return_type;
 		if (!ParseTypeSpecifiers(syntax_tree, node, return_type, diagnostics,
@@ -2127,6 +2465,11 @@ bool frontend_c_detail::Prepare(uni::Nchain& syntax_tree,
 			!function_type.IsFunction()) {
 			diagnostics.Report(DiagnosticStage::Parser,
 				"expected function definition", function ? function : node);
+			return false;
+		}
+		if (inline_specifier && storage_class != FrontendCStorageClass::Static) {
+			diagnostics.Report(DiagnosticStage::Semantic,
+				"inline function without static is not supported yet", function);
 			return false;
 		}
 		return_type = function_type.RemoveOuterLayer();
@@ -2554,7 +2897,8 @@ namespace {
 bool frontend_c_detail::EvaluateIntegerConstant(uni::Nnode* node,
 	const FrontendCTargetInfo& target, const FrontendCTypeInfo& type_info,
 	stdsint& value) {
-	if (EvaluateEnumeratorValue(node, target, type_info, value)) return true;
+	if (node && !node->next &&
+		EvaluateEnumeratorValue(node, target, type_info, value)) return true;
 	uni::Nnode* expression = node;
 	return EvaluateRawIntegerExpression(expression, target, type_info, 1, value) &&
 		!expression;

@@ -596,7 +596,7 @@ namespace clover::frontend_c_internal {
 						record->members.Count() && record->members.Count() <= 2;
 					bool has_float = false;
 					if (flatten) for (const FrontendCRecordMember& member : record->members) {
-						if (!member.type.IsArithmetic() || member.type.IsArray() ||
+						if (member.is_bit_field || !member.type.IsArithmetic() || member.type.IsArray() ||
 							member.type.scalar_kind == FrontendCScalarKind::LongDouble) {
 							flatten = false;
 							break;
@@ -661,6 +661,71 @@ namespace clover::frontend_c_internal {
 		return { instruction.result, true, return_type, false,
 			instruction.by_value_return ? TypeAlignment(return_type) : 0,
 			instruction.by_value_return };
+	}
+
+	LoweredValue FunctionBuilder::LowerVaBuiltin(uni::Nnode* node) {
+		uni::Vector<uni::Nnode*> arguments;
+		AppendCallArguments(node->subf, arguments);
+		const bool start = !StrCompare(node->addr, "para_ento");
+		const bool next = !StrCompare(node->addr, "para_next");
+		if ((next && arguments.Count() != 2) ||
+			(!next && arguments.Count() != 2 && start) ||
+			(!next && !start && arguments.Count() != 1))
+			return Error("invalid variadic builtin argument count", node);
+		if (!function || !function->is_variadic)
+			return Error("variadic builtin used outside a variadic function", node);
+
+		uni::Nnode* list_node = arguments.begin()[0];
+		LoweredValue list = LowerExpression(list_node);
+		if (!list.valid || !list.type.IsVaList() || !list.is_lvalue ||
+			!IsModifiableObjectType(list.type))
+			return Error("variadic builtin requires a modifiable para_list object",
+				list_node);
+
+		Instruction instruction;
+		instruction.operands.Append(list.value);
+		if (start) {
+			uni::Nnode* last = arguments.begin()[1];
+			if (!last || last->type != tok_identy || !last->addr ||
+				!function->parameters.Count() ||
+				StrCompare(function->parameters.begin()[
+					function->parameters.Count() - 1].name.reference(), last->addr))
+				return Error("para_ento requires the final named parameter", last);
+			instruction.opcode = Opcode::VaStart;
+			instruction.type = Type::Void;
+			CurrentBlock().instructions.Append(instruction);
+			FrontendCType void_type;
+			void_type.is_void = true;
+			return { Value(), true, void_type, false };
+		}
+		if (!next) {
+			instruction.opcode = Opcode::VaEnd;
+			instruction.type = Type::Void;
+			CurrentBlock().instructions.Append(instruction);
+			FrontendCType void_type;
+			void_type.is_void = true;
+			return { Value(), true, void_type, false };
+		}
+
+		FrontendCType result_type;
+		uni::Nnode* type_node = arguments.begin()[1];
+		const uni::Nnode* type_end = type_node ? type_node->Tail()->next : nullptr;
+		if (!frontend_c_detail::ParseTypeName(type_node, result_type,
+			*target, *type_info, type_end) ||
+			(!result_type.IsInteger() && !result_type.IsPointer()) ||
+			result_type.IsArray() || result_type.HasVariablyModifiedType())
+			return Error("para_next currently requires a complete integer or pointer type",
+				type_node);
+		if (TypeSize(result_type) > target->pointer_bits / target->char_bits)
+			return Error("para_next type wider than one target word is not supported yet",
+				type_node);
+		instruction.opcode = Opcode::VaArg;
+		instruction.type = CloverType(result_type);
+		instruction.is_unsigned = !result_type.is_signed;
+		instruction.has_result = true;
+		instruction.result = NewValue(instruction.type);
+		CurrentBlock().instructions.Append(instruction);
+		return { instruction.result, true, result_type, false };
 	}
 
 	LoweredValue FunctionBuilder::LowerSubscriptOperands(LoweredValue left,
@@ -737,6 +802,8 @@ namespace clover::frontend_c_internal {
 		const FrontendCRecordMember* member =
 			FindRecordMember(record_type, designator->addr);
 		if (!member) return Error("record has no such member", designator);
+		if (member->is_bit_field)
+			return Error("bit-field expressions are not supported yet", designator);
 		if (member->offset_bits % target->char_bits)
 			return Error("record member is not byte-addressable", designator);
 		Value address = EmitByteOffset(record_address,
@@ -1448,6 +1515,10 @@ namespace clover::frontend_c_internal {
 			return { EmitFunctionAddress(function->name), true, type, false };
 		}
 		case tok_func:
+			if (node->addr && (!StrCompare(node->addr, "para_ento") ||
+				!StrCompare(node->addr, "para_next") ||
+				!StrCompare(node->addr, "para_endo")))
+				return LowerVaBuiltin(node);
 			if (node->addr && !StrCompare(node->addr, "sizeof"))
 				return LowerSizeof(node->subf);
 			if (node->addr && !StrCompare(node->addr, "operator[]"))

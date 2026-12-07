@@ -25,6 +25,8 @@
 
 // ---- ---- ISO/IEC stdint.h ---- ----
 
+#ifndef _INC_STDINTS_DEFINED
+
 // int measures 2-bytes
 typedef signed char int8_t;
 typedef unsigned char   uint8_t;
@@ -51,29 +53,8 @@ typedef unsigned long  uint_fast32_t;
 typedef long  intmax_t;
 typedef unsigned long   uintmax_t;
 
-#define INT_LEAST8_MIN INT8_MIN
-#define INT_LEAST8_MAX INT8_MAX
-#define UINT_LEAST8_MAX UINT8_MAX
-#define INT_FAST8_MIN INT8_MIN
-#define INT_FAST8_MAX INT8_MAX
-#define UINT_FAST8_MAX UINT8_MAX
+#endif
 
-#define INT_LEAST16_MIN INT16_MIN
-#define INT_LEAST16_MAX INT16_MAX
-#define UINT_LEAST16_MAX UINT16_MAX
-#define INT_FAST16_MIN INT16_MIN
-#define INT_FAST16_MAX INT16_MAX
-#define UINT_FAST16_MAX UINT16_MAX
-
-#define INT_LEAST32_MIN INT32_MIN
-#define INT_LEAST32_MAX INT32_MAX
-#define UINT_LEAST32_MAX UINT32_MAX
-#define INT_FAST32_MIN INT32_MIN
-#define INT_FAST32_MAX INT32_MAX
-#define UINT_FAST32_MAX UINT32_MAX
-
-#define SIG_ATOMIC_MIN INT32_MIN
-#define SIG_ATOMIC_MAX INT32_MAX
 
 #ifndef SIZE_MAX
 #define SIZE_MAX UINT32_MAX
@@ -82,7 +63,6 @@ typedef unsigned long   uintmax_t;
 #endif
 
 // limits.h
-#define MB_LEN_MAX    5 //{TEMP} AyanoChan did know, is it right?
 
 #define INT_MIN     INT16_MIN
 #define INT_MAX     INT16_MAX
@@ -97,8 +77,9 @@ typedef unsigned long   uintmax_t;
 #undef ULLONG_MAX
 
 // stddef.h
+#if !defined(_INC_STDSIZE_DEFINED)
 typedef long signed int ptrdiff_t;
 typedef long unsigned int size_t;
 //{TODO} typedef long unsigned int wchar_t;//{TEMP}
-
+#endif
 #endif // !_HOST_WIN64_

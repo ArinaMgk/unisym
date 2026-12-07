@@ -169,6 +169,10 @@ mgc [options] input...
 | `--lango=systemverilog`、`--lango=sv` | 选择生成 Hard IR 的 SystemVerilog 前端 |
 | `--std=c99` | 选择 C99 子集 |
 | `--std=systemverilog-subset` | 选择当前 SystemVerilog 可综合子集 |
+| `-march=ARCH` | 选择目标架构：`x86`、`riscv`、`arm32` 或 `arm64` |
+| `-mbits=32/64` | 选择目标机器位宽；会影响前端的目标宏和 C 指针宽度 |
+| `-minst=ISA` | 指定目标指令集；具体取值由目标架构解释，例如 RISC-V 的 `im`、`imfd` |
+| `-mabi=ABI` | 指定目标 ABI；RISC-V 支持 `ilp32{,f,d}`、`lp64{,f,d}`，C 前端据此选择兼容的数据模型 |
 | `-Ipath`、`-I path` | 增加头文件搜索目录，可重复指定 |
 | `-Fname[=value]` | 将一个选项传递给当前选中的语言前端 |
 | `-Fdata-model=ilp32/lp64/llp64` | 选择 C 前端使用的数据模型 |
@@ -177,24 +181,7 @@ mgc [options] input...
 | `-h`、`--help` | 显示帮助信息 |
 | `--` | 结束命令选项解析 |
 
-前端选择顺序为：`--lango`、输入文件后缀、默认 C 前端。`.c` 选择 C 前端，`.sv` 选择 SystemVerilog 前端；不同前端的文件后缀不能在一次自动推断中混合。源文件在未指定输出形式时默认输出 AST，直接传入命令行源码时默认输出 Clover IR。C 前端的引号 `#include` 先搜索当前源文件目录，再依次搜索 `-I` 目录；尖括号 `#include` 只搜索 `-I` 目录。`-F` 后面的选项由当前前端解释并严格验证；C 前端当前只接受 `data-model`，默认值为 `lp64`。`ilp32`、`lp64`、`llp64` 分别规定 C 的整数与指针 ABI 宽度，而不是所有语言共享的类型规则。`--relocation-model` 只适用于生成 Soft IR 的前端。
-
-C 前端支持 C99 十进制、八进制、十六进制整数常量及 `U`、`L`、`LL` 组合后缀，
-其类型由数值、后缀和当前数据模型共同决定；普通字符常量支持 C99 转义序列。
-支持十进制及十六进制 `float`、`double` 常量，`F` 后缀选择 `float`；`long double`、
-宽字符和多字符常量暂未实现。
-
-C99 `_Bool` 对象占一个 C 字节，赋值时归一化为 0 或 1，参与整数运算时提升为
-`int`。有标签 `enum` 支持文件及块作用域、作用域遮蔽、前向声明、定义后直接
-声明对象，以及枚举对象、函数参数和返回值。枚举常量表达式支持整数和字符常量、
-此前枚举项、整数 cast、`sizeof(type)`、一元、算术、移位、比较、位、逻辑和
-条件运算；不接受赋值、逗号或函数调用等非常量运算。
-
-enum 的兼容整数类型根据完整枚举值域和当前 C 数据模型，从 signed/unsigned 的
-`int`、`long`、`long long` 中选择。前向声明是当前 Magice C99 子集提供的扩展；
-完成定义前，只能声明指针等不要求完整对象布局的类型，不能定义 enum 对象。
-当前枚举常量求值器的数值范围为 `-2^63` 至 `2^63-1`；更大的 unsigned
-`long long` 常量表达式留待后续扩展任意精度常量表示。
+前端选择顺序为：`--lango`、输入文件后缀、默认 C 前端；`.c` 和 `.sv` 分别选择 C 与 SystemVerilog 前端，单次自动推断不能混用不同前端的文件。源文件默认输出 AST，命令行源码默认输出 Clover IR。`-F` 选项由当前前端解释并严格验证。C 前端的头文件搜索、数据模型、预定义宏及 C99 子集见 [C 前端用户手册](clover-c.zh.md)。`mgc` 将已指定的目标配置写入 Clover IR；`clover-riscv` 优先采用 IR 中的配置，并对显式命令行配置进行冲突校验。旧 IR 未记录目标字段时，后端沿用默认目标或命令行指定值。`--relocation-model` 只适用于生成 Soft IR 的前端。
 
 `clover-riscv` 的命令格式：
 
@@ -277,8 +264,8 @@ IR 采用强类型、SSA、三地址形式：
 %result = add i32 %left, %right
 ```
 
-每个 `%` 值只能定义一次。C 语言中可反复赋值的局部变量暂时使用
-`local`、`load` 和 `store` 表示，不在第一版引入 `phi`。
+每个 `%` 值只能定义一次。源语言中可反复赋值的局部变量使用 `local`、`load` 和
+`store` 表示，不在第一版引入 `phi`。
 
 ### 基本语法
 
@@ -307,17 +294,19 @@ func @main() -> i32 {
 `file` 和 `line` 的操作数均为 32 位无符号编号，不产生 SSA 值，也不会
 直接生成机器指令。后端仅在启用 `-g` 时把它们转换为目标汇编的调试指令。
 
-模块可在开头使用 `target ptrbits N` 记录 `ptr` 所需的指针位数：
+模块可在开头用一条逗号分隔的 `target` 指令记录已知的目标字段：
 
 ```clover
-target ptrbits 64
+target arch riscv, bits 64, inst im, abi lp64, ptrbits 64
 ```
 
-当前文本格式接受 32 或 64。旧 IR 未写该指令时，指针位数保持未指定；写出后，
-后端必须验证自身目标位数与之相符，不能静默采用不同宽度。
+字段均可省略且不可重复；`arch` 是架构名，`bits` 是机器位宽，`inst` 是架构相关的
+指令集选择，`abi` 是调用约定/ABI，`ptrbits` 是 `ptr` 的宽度。`bits` 当前接受
+16、32 或 64，`ptrbits` 接受 32 或 64。旧格式 `target ptrbits N` 仍可读取，打印时
+会规范化为新格式。后端必须核验自己支持目标及其位宽、指令集和 ABI，不可静默采用
+冲突配置。`target relocation static|pic|pie` 仍独立记录 relocation model。
 
-模块还可使用 `target relocation static|pic|pie` 记录 relocation model；旧 IR
-未写时按 `static` 处理。Global 和 Function 声明可在类型后附加 `visibility`
+`target relocation static|pic|pie` 未写时按 `static` 处理。Global 和 Function 声明可在类型后附加 `visibility`
 与 `binding` 属性，例如：
 
 ```clover
@@ -554,19 +543,22 @@ call void @abort()
 ```
 
 直接调用使用 `@函数名`，间接调用使用 `ptr` SSA 值。调用的参数和返回类型必须
-与源语言函数类型一致；具体的参数寄存器、返回值寄存器和栈布局由目标后端按照
-ABI 处理。当前 C 前端暂不生成可变参数函数的间接调用。
+与源语言函数类型一致；具体的参数寄存器、返回值寄存器和栈布局由目标后端按照 ABI 处理。
 
 可变参数函数在固定参数末尾写 `...`。通用聚合按值参数使用 `byval @类型 %地址`，调用
 实参使用相同标记；其中 `%地址` 指向独立对象副本。聚合返回类型在函数签名中写作
 `-> byval @类型`，`call byval @类型` 的 SSA 结果是调用方保存返回对象的地址，
 `ret byval @类型 %地址` 返回该对象。该表示保留完整类型，不把成员拆成目标相关的标量参数。
 RISC-V 后端按 ABI 将不超过两个 XLEN 字的聚合拆为整数块传递，
-更大的聚合按地址传递；调用方提供的独立副本保证按值语义。C 前端现有的小型硬浮点
-聚合参数仍使用 `abiagg N` 兼容路径；递归硬浮点聚合分类尚未完成。
+更大的聚合按地址传递；调用方提供的独立副本保证按值语义。递归硬浮点聚合分类尚未完成。
 
 聚合不作为普通 SSA 标量值；按值参数和返回通过对象地址表示。当前暂不支持指针差值、
 `phi` 和原子操作。RISC-V
 后端支持 F/D 硬浮点运算，并通过 libgcc helper 降低 binary128 运算；可按
 `lp64`、`lp64f`、`lp64d` 处理标量浮点参数和返回值。超出可用参数寄存器而
 需要栈传参的标量参数由后端 ABI 决定具体布局；多字参数可按 ABI 在寄存器与栈间拆分。
+
+变参访问使用 `va.start ptr %列表`、`%值 = va.arg i32 %列表` 和 `va.end ptr %列表`；
+`va.arg.u` 表示无符号整数读取。列表对象的表示由目标 ABI 决定。当前 RISC-V 后端支持
+整数和指针的单字变参读取，并在函数入口保存剩余整数参数寄存器；更宽类型及其他目标的
+变参列表布局尚未实现。

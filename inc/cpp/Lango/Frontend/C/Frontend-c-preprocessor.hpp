@@ -43,7 +43,14 @@ struct Token {
 	stduint column = 0;
 	bool leading_space = false;
 	bool line_start = false;
+	uni::String source_name; // Source file whose spelling produced this token.
 	uni::Vector<uni::String> unavailable_macros; // Expansion exclusions inherited from macro replacement.
+};
+
+enum class BuiltinMacroKind {
+	None, // Ordinary object-like or function-like macro.
+	File, // Expands to the invocation file string.
+	Line  // Expands to the invocation line number.
 };
 
 struct Macro {
@@ -51,6 +58,7 @@ struct Macro {
 	bool active = true;
 	bool function_like = false;
 	bool variadic = false;
+	BuiltinMacroKind builtin = BuiltinMacroKind::None;
 	uni::Vector<uni::String> parameters;
 	uni::Vector<Token> replacement;
 	stduint row = 0;
@@ -97,6 +105,7 @@ private:
 
 	Macro* FindMacro(const char* name);
 	const Macro* FindMacro(const char* name) const;
+	bool InitializePredefinedMacros();
 	bool IsMacroDisabled(const char* name,
 		const uni::Vector<uni::String>& disabled) const;
 	bool IsActive() const;

@@ -693,3 +693,29 @@ void Mempool::dump_available() {
 	ploginfo("  Summary: %u slices, Total free: %u bytes", slice_index, total_free);
 	ploginfo("========================================");
 }
+void Mempool::dump_available(stduint& used, stduint* pfree) {
+	used = 0;
+	stduint total = 0;
+	SinglePool* crtpool = &pool_registerd;
+
+	while (crtpool) {
+		for (stduint i = 0; i < crtpool->slicecnt; ++i) {
+			Slice* s = &crtpool->slices[i];
+			total += s->length;
+		}
+		crtpool = crtpool->nextpool;
+	}
+
+	crtpool = &pool_available;
+
+	stduint free = 0;
+	while (crtpool) {
+		for (stduint i = 0; i < crtpool->slicecnt; ++i) {
+			Slice* s = &crtpool->slices[i];
+			free += s->length;
+		}
+		crtpool = crtpool->nextpool;
+	}
+	if (pfree) *pfree = free;
+	used = total >= free ? total - free : 0;
+}

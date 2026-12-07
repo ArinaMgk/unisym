@@ -17,12 +17,21 @@
 #include ALICE_HEADER
 #include "../../../../inc/c/system/alice.h"
 
-#if defined(BASE) && NEXT == 4
+#if defined(BASE) && defined NEXT && NEXT == 4
 	#define SELECTED 10
 #elif BASE == 2
 	#define SELECTED 20
 #else
 	#define SELECTED 30
+#endif
+
+#if sizeof(char) == 1 && sizeof(short int) == 2 && sizeof(int) == 4 && \
+	 sizeof(long) == 8 && sizeof(unsigned long long) == 8 && \
+	 sizeof(_Bool) == 1 && sizeof(float) == 4 && sizeof(double) == 8 && \
+	 sizeof(const int*) == 8 && sizeof(void*) == 8
+	#define TARGET_SIZE_CHECK 1
+#else
+	#define TARGET_SIZE_CHECK 0
 #endif
 
 #undef BASE
@@ -40,5 +49,6 @@
 int main(void) {
 	int MAKE_NAME(local, _value) = TWICE(2);
 	return SELECTED + EXTRA + local_value +
-		FIRST(3, 100) + REDIRECT(5) + STRINGIFY(ok)[0] - 'o' + _BYTE_BITS_;
+		FIRST(3, 100) + REDIRECT(5) + STRINGIFY(ok)[0] - 'o' + _BYTE_BITS_ +
+		TARGET_SIZE_CHECK;
 }

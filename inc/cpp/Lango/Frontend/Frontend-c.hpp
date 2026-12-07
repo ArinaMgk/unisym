@@ -36,6 +36,10 @@ enum class CDataModel {
 // C-specific type sizes and alignments derived from a target ABI data model.
 struct FrontendCTargetInfo {
 	CDataModel data_model = CDataModel::LP64;
+	ArchitectureKind architecture = ArchitectureKind::Unknown;
+	unsigned machine_bits = 0;
+	uni::String instruction_set;
+	uni::String abi;
 	unsigned char_bits = 8;
 	unsigned short_bits = 16;
 	unsigned int_bits = 32;
@@ -80,6 +84,10 @@ inline FrontendCTargetInfo FrontendCTargetInfo::FromDataModel(
 inline FrontendCTargetInfo FrontendCTargetInfo::FromTarget(const TargetInfo& target) {
 	FrontendCTargetInfo info = FrontendCTargetInfo::FromDataModel(
 		target.pointer_bits == 32 ? CDataModel::ILP32 : CDataModel::LP64);
+	info.architecture = target.architecture;
+	info.machine_bits = target.machine_bits;
+	info.instruction_set = target.instruction_set;
+	info.abi = target.abi;
 	info.char_bits = target.byte_bits;
 	info.char_align_bits = target.byte_bits;
 	info.pointer_bits = target.pointer_bits;

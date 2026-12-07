@@ -140,6 +140,9 @@ namespace clover {
 			case Opcode::AShr: return "ashr";
 			case Opcode::LShr: return "lshr";
 			case Opcode::PtrAdd: return "ptradd";
+			case Opcode::VaStart: return "va.start";
+			case Opcode::VaArg: return "va.arg";
+			case Opcode::VaEnd: return "va.end";
 			default: return "?";
 			}
 		}
@@ -254,6 +257,22 @@ namespace clover {
 				break;
 			case Opcode::StackRestore:
 				output.OutFormat("stackrestore ");
+				PrintValue(output, instruction.operands.begin()[0]);
+				output.OutFormat("\n");
+				break;
+			case Opcode::VaStart:
+				output.OutFormat("va.start ");
+				PrintValue(output, instruction.operands.begin()[0]);
+				output.OutFormat("\n");
+				break;
+			case Opcode::VaArg:
+				output.OutFormat("va.arg%s %s ", instruction.is_unsigned ? ".u" : "",
+					TypeName(instruction.type));
+				PrintValue(output, instruction.operands.begin()[0]);
+				output.OutFormat("\n");
+				break;
+			case Opcode::VaEnd:
+				output.OutFormat("va.end ");
 				PrintValue(output, instruction.operands.begin()[0]);
 				output.OutFormat("\n");
 				break;
@@ -548,6 +567,8 @@ namespace clover {
 			uint32 debug_line = 0;
 			bool failed = false;
 			bool relocation_model_seen = false;
+			bool target_bits_seen = false;
+			bool target_ptrbits_seen = false;
 			bool ir_class_seen = false;
 			Module* current_module = nullptr;
 
@@ -959,6 +980,29 @@ namespace clover {
 					if (has_result || !ReadValue(marker) || marker.type != Type::Ptr)
 						return Error("stackrestore requires one ptr operand");
 					instruction.operands.Append(marker);
+				}
+				else if (!StrCompare(operation.reference(), "va.start") ||
+					!StrCompare(operation.reference(), "va.end")) {
+					bool start = !StrCompare(operation.reference(), "va.start");
+					instruction.opcode = start ? Opcode::VaStart : Opcode::VaEnd;
+					instruction.type = Type::Void;
+					Value cursor;
+					if (has_result || !ReadValue(cursor) || cursor.type != Type::Ptr)
+						return Error("variadic cursor operation requires one ptr operand");
+					instruction.operands.Append(cursor);
+				}
+				else if (!StrCompare(operation.reference(), "va.arg") ||
+					!StrCompare(operation.reference(), "va.arg.u")) {
+					instruction.opcode = Opcode::VaArg;
+					instruction.is_unsigned = !StrCompare(operation.reference(), "va.arg.u");
+					Value cursor;
+					if (!has_result || !ReadType(instruction.type) ||
+						!ReadValue(cursor) || cursor.type != Type::Ptr ||
+						(!IsIntegerType(instruction.type) &&
+							instruction.type != Type::Ptr))
+						return Error("va.arg requires an integer or ptr type and a ptr cursor");
+					instruction.operands.Append(cursor);
+					instruction.result.type = instruction.type;
 				}
 				else if (!StrCompare(operation.reference(), "load")) {
 					instruction.opcode = Opcode::Load;
@@ -1438,6 +1482,10 @@ namespace clover {
 				if (!Expect("}")) return false;
 				for (const BasicBlock& block : function.blocks) {
 					for (const Instruction& instruction : block.instructions) {
+						if ((instruction.opcode == Opcode::VaStart ||
+							instruction.opcode == Opcode::VaArg ||
+							instruction.opcode == Opcode::VaEnd) && !function.is_variadic)
+							return Error("variadic cursor operation in a non-variadic function");
 						if (instruction.opcode != Opcode::Ret) continue;
 						bool valid = instruction.type == function.return_type &&
 							instruction.by_value_return == function.returns_by_value &&
@@ -1637,13 +1685,59 @@ namespace clover {
 					relocation_model_seen = true;
 					return true;
 				}
-				if (!Expect("ptrbits")) return false;
-				stdsint pointer_bits;
-				if (!ReadNumber(pointer_bits) ||
-					(pointer_bits != 32 && pointer_bits != 64))
-					return Error("target pointer width must be 32 or 64");
-				if (module.pointer_bits) return Error("duplicate target pointer width");
-				module.pointer_bits = (unsigned)pointer_bits;
+				bool parsed_field = false;
+				for (;;) {
+					if (Is("arch")) {
+						if (module.target_arch.getByteCount())
+							return Error("duplicate target architecture");
+						Advance();
+						if (!ReadName(module.target_arch)) return false;
+						parsed_field = true;
+					}
+					else if (Is("bits")) {
+						if (target_bits_seen) return Error("duplicate target machine width");
+						Advance();
+						stdsint bits;
+						if (!ReadNumber(bits) || (bits != 16 && bits != 32 && bits != 64))
+							return Error("target machine width must be 16, 32, or 64");
+						module.target_bits = (unsigned)bits;
+						target_bits_seen = true;
+						parsed_field = true;
+					}
+					else if (Is("inst")) {
+						if (module.target_instruction_set.getByteCount())
+							return Error("duplicate target instruction set");
+						Advance();
+						if (!ReadName(module.target_instruction_set)) return false;
+						parsed_field = true;
+					}
+					else if (Is("abi")) {
+						if (module.target_abi.getByteCount())
+							return Error("duplicate target ABI");
+						Advance();
+						if (!ReadName(module.target_abi)) return false;
+						parsed_field = true;
+					}
+					else if (Is("ptrbits")) {
+						if (target_ptrbits_seen)
+							return Error("duplicate target pointer width");
+						Advance();
+						stdsint pointer_bits;
+						if (!ReadNumber(pointer_bits) ||
+							(pointer_bits != 32 && pointer_bits != 64))
+							return Error("target pointer width must be 32 or 64");
+						module.pointer_bits = (unsigned)pointer_bits;
+						target_ptrbits_seen = true;
+						parsed_field = true;
+					}
+					else break;
+					if (!Is(",")) break;
+					Advance();
+					if (!Is("arch") && !Is("bits") && !Is("inst") &&
+						!Is("abi") && !Is("ptrbits"))
+						return Error("expected target field after comma");
+				}
+				if (!parsed_field) return Error("expected target field");
 				return true;
 			}
 
@@ -1774,9 +1868,15 @@ namespace clover {
 			bool ParseModule(Module& module) {
 				current_module = &module;
 				module.ir_class = IRClass::Soft;
+				module.target_arch.Clear();
+				module.target_bits = 0;
+				module.target_instruction_set.Clear();
+				module.target_abi.Clear();
 				module.pointer_bits = 0;
 				module.relocation_model = RelocationModel::Static;
 				relocation_model_seen = false;
+				target_bits_seen = false;
+				target_ptrbits_seen = false;
 				ir_class_seen = false;
 				module.source_files.Clear();
 				module.type_definitions.Clear();
@@ -2019,8 +2119,34 @@ namespace clover {
 		if (module.relocation_model != RelocationModel::Static)
 			output.OutFormat("target relocation %s\n",
 				RelocationModelName(module.relocation_model));
-		if (module.pointer_bits)
-			output.OutFormat("target ptrbits %[u]\n", module.pointer_bits);
+		if (module.target_arch.getByteCount() || module.target_bits ||
+			module.target_instruction_set.getByteCount() ||
+			module.target_abi.getByteCount() || module.pointer_bits) {
+			output.OutFormat("target");
+			bool separator = false;
+			if (module.target_arch.getByteCount()) {
+				output.OutFormat(" arch %s", module.target_arch.reference());
+				separator = true;
+			}
+			if (module.target_bits) {
+				output.OutFormat("%sbits %[u]", separator ? ", " : " ", module.target_bits);
+				separator = true;
+			}
+			if (module.target_instruction_set.getByteCount()) {
+				output.OutFormat("%sinst %s", separator ? ", " : " ",
+					module.target_instruction_set.reference());
+				separator = true;
+			}
+			if (module.target_abi.getByteCount()) {
+				output.OutFormat("%sabi %s", separator ? ", " : " ",
+					module.target_abi.reference());
+				separator = true;
+			}
+			if (module.pointer_bits)
+				output.OutFormat("%sptrbits %[u]", separator ? ", " : " ",
+					module.pointer_bits);
+			output.OutChar('\n');
+		}
 		for (const SourceFile& source : module.source_files) {
 			output.OutFormat("source %[u] ", source.id);
 			PrintQuoted(output, source.path);

@@ -565,7 +565,7 @@ check_clover_forward_jumps
 check_systemverilog_frontend
 
 # C preprocessor
-check '../demo/test/clover/c/preprocessor.c' 32
+check '../demo/test/clover/c/preprocessor.c' 33
 check_fail $'#if 1\nint value;' 'unterminated conditional directive'
 check_fail $'#if 1\n#else\n#else\n#endif' 'duplicate #else'
 check_fail $'#define VALUE 1\n#define VALUE 2\nint main(void){return VALUE;}' 'incompatible macro redefinition'
@@ -620,8 +620,10 @@ check_fail 'int main(){goto missing;return 0;}' 'use of undefined label'
 # Data model and floating-point ABI
 check 'int main() {return sizeof(long)+sizeof(void*);}' 16 '-Fdata-model=lp64'
 check 'int main() {return sizeof(long)+sizeof(void*);}' 12 '-Fdata-model=llp64'
+check $'#if sizeof(long) == 4 && sizeof(void *) == 8\nint main(void){return 12;}\n#else\nint main(void){return 1;}\n#endif' 12 '-Fdata-model=llp64'
 check '../demo/test/clover/c/floating.c' 77 '' imfd lp64d
 check '../demo/test/clover/c/abi.c' 238 '' imfd lp64d
+check '../demo/test/clover/c/variadic.c' 0
 check_ir 'struct Pair{int left;int right;}; int read_pair(struct Pair value){return value.left;} int main(){struct Pair value={4,5};return read_pair(value);}' 'byval @.record.1'
 
 # Integer and character literals
@@ -632,10 +634,12 @@ check_fail 'int main(){return "\uD800"[0];}' 'invalid string literal escape'
 
 # Enumeration
 check '../demo/test/clover/c/enum.c' 66
+check 'typedef enum {FirstValue=2, SecondValue} ValueKind; enum {ThirdValue=7} current_value; int main(void){ValueKind value=SecondValue; return value+ThirdValue+current_value+sizeof(ValueKind);}' 14
 check_fail 'enum E {A}; enum E {B}; int main(){return 0;}' 'redefinition of enum tag'
 
 # Structure and union layout
 check '../demo/test/clover/c/struct-layout.c' 254
+check 'typedef struct {int value;} Value, *ValuePointer; typedef union {int word; char bytes[4];} Number; struct {int value;} global_anonymous={1}; struct Outer{struct {int value;} inner;}; int main(void){Value item={5}; ValuePointer pointer=&item; Number number={7}; struct {int direct;} direct_object={1}; struct Outer outer={{2}}; return pointer->value+number.word+global_anonymous.value+direct_object.direct+sizeof(Value)+sizeof(Number)+outer.inner.value+sizeof(struct Outer);}' 28
 check '../demo/test/clover/c/record-value.c' 13
 check 'struct Global{int value;} global_object={7}; int main(){return global_object.value;}' 7
 check 'struct Scope{int value;}; int main(){struct Scope outer; outer.value=3; {struct Scope; struct Scope* hidden;} {struct Scope{char value;}; struct Scope inner; inner.value=2;} return sizeof(outer)+outer.value;}' 7
@@ -651,6 +655,8 @@ check_fail 'struct X;int main(){return ((struct X){0},0);}' 'compound literal re
 # Storage Area and Lifetime
 check '../demo/test/clover/c/static.c' 175 '' imfd lp64d
 check '../demo/test/clover/c/static-relocation.c' 61
+check 'static inline int add_inline(int a,int b){return a+b;} inline static int sub_inline(int a,int b){return a-b;} int main(void){return add_inline(2,3)+sub_inline(5,2);}' 8
+check_fail 'inline int add_inline(int a,int b){return a+b;}' 'inline function without static is not supported yet'
 check_ir 'static int value; static int helper(int x){return x;} int main(){return helper(value);}' 'internal global @value'
 check_ir 'static int value; static int helper(int x){return x;} int main(){return helper(value);}' 'internal func @helper'
 check_fail 'int first(){{extern int hidden;}return 0;} int second(){return hidden;}' 'use of undeclared identifier'

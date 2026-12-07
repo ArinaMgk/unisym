@@ -128,6 +128,9 @@ enum class Opcode {
 	Local, // Allocate a fixed or runtime-sized function-local storage object.
 	StackSave, // Capture the current dynamic local-storage position.
 	StackRestore, // Restore a previously captured dynamic local-storage position.
+	VaStart, // Initialize a variadic cursor from the current function's ABI arguments.
+	VaArg, // Read one typed variadic argument and advance its cursor.
+	VaEnd, // Finish use of a variadic cursor; may be a target no-op.
 	Load,  // Read a value from a Ptr operand.
 	Store, // Write a value to a Ptr operand.
 	MemCopy, // Copy fixed bytes; exact source and destination aliasing is allowed.
@@ -214,6 +217,7 @@ struct Instruction {
 	TypeReference object_type;      // Local or PtrAdd object type when explicitly present.
 	bool has_object_type = false;
 	bool by_value_return = false;    // Call or Ret carries an aggregate object address.
+	bool is_unsigned = false; // Signedness required by ABI-sensitive typed operations such as va.arg.
 	bool has_result = false;        // Whether this instruction defines result.
 	Value result;                   // SSA result when has_result is true.
 	uni::Vector<Value> operands;    // Ordered input values.
@@ -347,6 +351,10 @@ struct HardwareModule {
 // Compilation unit exchanged between a Clover frontend and backend.
 struct Module {
 	IRClass ir_class = IRClass::Soft;
+	uni::String target_arch; // Optional target architecture name, such as riscv.
+	unsigned target_bits = 0; // Optional machine/register width in bits.
+	uni::String target_instruction_set; // Optional architecture-specific ISA selection.
+	uni::String target_abi; // Optional target calling convention/ABI name.
 	unsigned pointer_bits = 0; // Address width required by Ptr; zero means unspecified.
 	RelocationModel relocation_model = RelocationModel::Static;
 	uni::Vector<SourceFile> source_files;

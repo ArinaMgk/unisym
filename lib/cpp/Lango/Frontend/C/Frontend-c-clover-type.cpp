@@ -47,11 +47,28 @@ namespace clover::frontend_c_internal {
 			padding.offset_bits = offset;
 			return definition.members.Append(padding);
 		}
+
+		bool ContainsRecordID(const uni::Vector<stduint>& ids, stduint id) {
+			for (stduint existing : ids) if (existing == id) return true;
+			return false;
+		}
+
+		bool RecordDependenciesReady(const FrontendCRecord& record,
+			const uni::Vector<stduint>& ordered) {
+			for (const FrontendCRecordMember& member : record.members) {
+				FrontendCType element = member.type;
+				while (element.IsArray()) element = element.RemoveOuterLayer();
+				if (!element.IsPointer() && element.record_id &&
+					!ContainsRecordID(ordered, element.record_id)) return false;
+			}
+			return true;
+		}
 	}
 
 	Type CloverTypeFor(const FrontendCType& type,
 		const FrontendCTargetInfo& target) {
 		if (type.IsVoid()) return Type::Void;
+		if (type.IsVaList()) return Type::Ptr;
 		if (type.StorageElementIsPointer()) return Type::Ptr;
 		if (type.scalar_kind == FrontendCScalarKind::Float) return Type::F32;
 		if (type.scalar_kind == FrontendCScalarKind::Double) return Type::F64;
@@ -72,6 +89,12 @@ namespace clover::frontend_c_internal {
 	TypeReference CloverObjectTypeFor(const FrontendCType& type,
 		const FrontendCTargetInfo& target, const FrontendCTypeInfo& type_info) {
 		TypeReference result;
+		if (type.IsVaList()) {
+			result.scalar = Type::Ptr;
+			result.array_depth = 1;
+			result.array_counts[0] = 3;
+			return result;
+		}
 		FrontendCType element = type;
 		while (element.IsArray()) {
 			if (result.array_depth >= TypeReference::MaxArrayDepth) return TypeReference();
@@ -91,11 +114,27 @@ namespace clover::frontend_c_internal {
 	bool AppendCloverTypeDefinitions(Module& module,
 		const FrontendCTargetInfo& target, const FrontendCTypeInfo& type_info) {
 		module.type_definitions.Clear();
-		for (stduint index = 0; index < type_info.records.Count(); index++) {
-			const FrontendCRecord& record = type_info.records.begin()[index];
-			if (!record.complete) continue;
+		uni::Vector<stduint> ordered_records;
+		stduint remaining = 0;
+		for (const FrontendCRecord& record : type_info.records)
+			if (record.complete) remaining++;
+		while (remaining) {
+			bool progressed = false;
+			for (stduint index = 0; index < type_info.records.Count(); index++) {
+				const FrontendCRecord& record = type_info.records.begin()[index];
+				stduint record_id = index + 1;
+				if (!record.complete || ContainsRecordID(ordered_records, record_id) ||
+					!RecordDependenciesReady(record, ordered_records)) continue;
+				if (!ordered_records.Append(record_id)) return false;
+				remaining--;
+				progressed = true;
+			}
+			if (!progressed) return false;
+		}
+		for (stduint record_id : ordered_records) {
+			const FrontendCRecord& record = type_info.records.begin()[record_id - 1];
 			TypeDefinition definition;
-			definition.name = CloverRecordName(index + 1);
+			definition.name = CloverRecordName(record_id);
 			definition.kind = record.is_union ? TypeDefinitionKind::Union :
 				TypeDefinitionKind::Structure;
 			definition.size_bits = record.size_bits;
@@ -103,15 +142,16 @@ namespace clover::frontend_c_internal {
 			if (!module.type_definitions.Append(definition)) return false;
 		}
 
-		for (stduint index = 0; index < type_info.records.Count(); index++) {
-			const FrontendCRecord& record = type_info.records.begin()[index];
-			if (!record.complete) continue;
+		for (stduint record_id : ordered_records) {
+			const FrontendCRecord& record = type_info.records.begin()[record_id - 1];
 			TypeDefinition* definition = FindTypeDefinition(
-				module, CloverRecordName(index + 1).reference());
+				module, CloverRecordName(record_id).reference());
 			if (!definition) return false;
 			stduint occupied = 0;
 			for (const FrontendCRecordMember& source : record.members) {
-				stduint member_size = type_info.SizeBits(source.type, target);
+				if (source.is_bit_field && !source.bit_width) continue;
+				stduint member_size = source.is_bit_field ? source.bit_width :
+					type_info.SizeBits(source.type, target);
 				if (!member_size) return false;
 				if (!record.is_union) {
 					if (source.offset_bits < occupied ||
@@ -121,7 +161,8 @@ namespace clover::frontend_c_internal {
 				}
 				TypeMember member;
 				member.name = source.name;
-				member.type = CloverObjectTypeFor(source.type, target, type_info);
+				if (source.is_bit_field) member.type.bit_width = source.bit_width;
+				else member.type = CloverObjectTypeFor(source.type, target, type_info);
 				member.offset_bits = record.is_union ? 0 : source.offset_bits;
 				stduint lowered_size;
 				if (!TypeSizeBits(module, member.type, lowered_size) ||
@@ -391,6 +432,10 @@ namespace clover::frontend_c_internal {
 		const FrontendCRecordMember* member =
 			FindRecordMember(record_type, designator->addr);
 		if (!member) return false;
+		if (member->is_bit_field) {
+			Error("bit-field expressions are not supported yet", designator);
+			return false;
+		}
 		type = MemberType(record_type, *member);
 		return true;
 	}

@@ -83,7 +83,7 @@ namespace {
 		{ "html", "HTML", MarkProcessor::TextFormat::HTML },
 		{ "tex", "LaTeX", MarkProcessor::TextFormat::Tex },
 		{ "md", "Markdown", MarkProcessor::TextFormat::Markdown },
-		{ "stdout", "standard output", MarkProcessor::TextFormat::STDOUT },
+		{ "stdout", "Standard output", MarkProcessor::TextFormat::STDOUT },
 	};
 
 	bool DocumentBackendFromName(const char* name, MarkProcessor::TextFormat& format) {

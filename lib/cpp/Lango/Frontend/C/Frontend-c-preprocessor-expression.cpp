@@ -70,6 +70,166 @@ namespace {
 			return false;
 		}
 
+		// This Magice extension accepts only built-in scalar type names and pointers.
+		Value ParseSizeof(bool evaluate) {
+			const Token* sizeof_token = Peek();
+			if (!Match("(")) {
+				Error("Magice #if sizeof extension requires a type name in parentheses",
+					sizeof_token);
+				return {};
+			}
+
+			bool is_signed = false;
+			bool is_unsigned = false;
+			bool has_char = false;
+			bool has_short = false;
+			bool has_int = false;
+			bool has_float = false;
+			bool has_double = false;
+			bool has_bool = false;
+			bool has_void = false;
+			unsigned long_count = 0;
+			unsigned pointer_count = 0;
+			bool has_type_word = false;
+
+			while (const Token* token = Peek()) {
+				if (IsToken(*token, ")")) break;
+				if (Match("*")) {
+					pointer_count++;
+					continue;
+				}
+				if (token->kind != TokenKind::Identifier) {
+					Error("unsupported type in Magice #if sizeof extension", token);
+					return {};
+				}
+				index++;
+				if (IsToken(*token, "const") || IsToken(*token, "volatile") ||
+					IsToken(*token, "restrict")) continue;
+				has_type_word = true;
+				if (IsToken(*token, "signed")) {
+					if (is_signed || is_unsigned) {
+						Error("invalid signedness in Magice #if sizeof type", token);
+						return {};
+					}
+					is_signed = true;
+				}
+				else if (IsToken(*token, "unsigned")) {
+					if (is_signed || is_unsigned) {
+						Error("invalid signedness in Magice #if sizeof type", token);
+						return {};
+					}
+					is_unsigned = true;
+				}
+				else if (IsToken(*token, "char")) {
+					if (has_char) {
+						Error("duplicate type specifier in Magice #if sizeof type", token);
+						return {};
+					}
+					has_char = true;
+				}
+				else if (IsToken(*token, "short")) {
+					if (has_short) {
+						Error("duplicate type specifier in Magice #if sizeof type", token);
+						return {};
+					}
+					has_short = true;
+				}
+				else if (IsToken(*token, "int")) {
+					if (has_int) {
+						Error("duplicate type specifier in Magice #if sizeof type", token);
+						return {};
+					}
+					has_int = true;
+				}
+				else if (IsToken(*token, "long")) {
+					if (++long_count > 2) {
+						Error("too many long specifiers in Magice #if sizeof type", token);
+						return {};
+					}
+				}
+				else if (IsToken(*token, "float")) {
+					if (has_float) {
+						Error("duplicate type specifier in Magice #if sizeof type", token);
+						return {};
+					}
+					has_float = true;
+				}
+				else if (IsToken(*token, "double")) {
+					if (has_double) {
+						Error("duplicate type specifier in Magice #if sizeof type", token);
+						return {};
+					}
+					has_double = true;
+				}
+				else if (IsToken(*token, "_Bool")) {
+					if (has_bool) {
+						Error("duplicate type specifier in Magice #if sizeof type", token);
+						return {};
+					}
+					has_bool = true;
+				}
+				else if (IsToken(*token, "void")) {
+					if (has_void) {
+						Error("duplicate type specifier in Magice #if sizeof type", token);
+						return {};
+					}
+					has_void = true;
+				}
+				else {
+					Error("unsupported type in Magice #if sizeof extension", token);
+					return {};
+				}
+			}
+
+			if (!has_type_word || !Match(")")) {
+				Error("expected a supported type name in Magice #if sizeof extension",
+					sizeof_token);
+				return {};
+			}
+
+			unsigned type_bits = 0;
+			bool valid_type = true;
+			if (has_void) valid_type = !(has_char || has_short || has_int ||
+				long_count || has_float || has_double || has_bool || is_signed ||
+				is_unsigned);
+			else if (has_bool) valid_type = !(has_char || has_short || has_int ||
+				long_count || has_float || has_double || is_signed || is_unsigned);
+			else if (has_float) valid_type = !(has_char || has_short || has_int ||
+				long_count || has_double || has_bool || has_void || is_signed ||
+				is_unsigned);
+			else if (has_double) valid_type = !(has_char || has_short || has_int ||
+				long_count > 1 || has_bool || has_void || is_signed || is_unsigned);
+			else if (has_char) valid_type = !(has_short || has_int || long_count ||
+				has_bool || has_void);
+			else valid_type = !(has_bool || has_void ||
+				(has_short && long_count));
+
+			if (!valid_type || (has_void && !pointer_count)) {
+				Error("invalid or incomplete type in Magice #if sizeof extension",
+					sizeof_token);
+				return {};
+			}
+			if (pointer_count) type_bits = target->pointer_bits;
+			else if (has_char) type_bits = target->char_bits;
+			else if (has_short) type_bits = target->short_bits;
+			else if (has_float) type_bits = target->float_bits;
+			else if (has_double) type_bits = long_count ?
+				target->long_double_bits : target->double_bits;
+			else if (has_bool) type_bits = target->char_bits;
+			else if (long_count > 1) type_bits = target->long_long_bits;
+			else if (long_count) type_bits = target->long_bits;
+			else type_bits = target->int_bits;
+
+			if (!target->char_bits || !type_bits) {
+				Error("target has no size for Magice #if sizeof type", sizeof_token);
+				return {};
+			}
+			Value result;
+			result.bits = (type_bits + target->char_bits - 1) / target->char_bits;
+			result.is_unsigned = true;
+			return evaluate ? result : Value();
+		}
+
 		Value ParsePrimary(bool evaluate) {
 			const Token* token = Peek();
 			if (!token) {
@@ -117,6 +277,12 @@ namespace {
 		}
 
 		Value ParseUnary(bool evaluate) {
+			const Token* token = Peek();
+			if (token && token->kind == TokenKind::Identifier &&
+				IsToken(*token, "sizeof")) {
+				index++;
+				return ParseSizeof(evaluate);
+			}
 			if (Match("+")) return ParseUnary(evaluate);
 			if (Match("-")) {
 				Value value = ParseUnary(evaluate);
@@ -374,8 +540,24 @@ bool Preprocessor::EvaluateIfExpression(const uni::Vector<Token>& input,
 	if (!ExpandSequence(protected_expression, 0, protected_expression.Count(),
 		expanded, disabled, 0)) return false;
 	uni::Vector<Token> normalized;
-	for (Token token : expanded) {
+	for (stduint index = 0; index < expanded.Count();) {
+		Token token = expanded.begin()[index++];
 		if (token.kind == TokenKind::Newline) continue;
+		if (token.kind == TokenKind::Identifier &&
+			!StrCompare(token.spelling.reference(), "sizeof")) {
+			normalized.Append(token);
+			if (index < expanded.Count() &&
+				IsToken(expanded.begin()[index], "(")) {
+				stduint depth = 0;
+				do {
+					Token operand = expanded.begin()[index++];
+					if (operand.kind != TokenKind::Newline) normalized.Append(operand);
+					if (IsToken(operand, "(")) depth++;
+					else if (IsToken(operand, ")") && depth) depth--;
+				} while (index < expanded.Count() && depth);
+			}
+			continue;
+		}
 		if (token.kind == TokenKind::Identifier) {
 			token.kind = TokenKind::PPNumber;
 			token.spelling = "0";

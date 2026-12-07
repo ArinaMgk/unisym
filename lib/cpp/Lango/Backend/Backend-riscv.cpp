@@ -604,6 +604,10 @@ namespace uni::lango {
 			uni::Vector<ValueSlot> slots;
 			stdsint frame_size = 0;
 			stdsint hidden_return_offset = 0;
+			stdsint va_register_save_end_offset = 0;
+			stduint va_stack_offset = 0;
+			unsigned va_register_first = 0;
+			unsigned va_register_count = 0;
 			unsigned word_bytes = 8;
 		};
 
@@ -808,6 +812,32 @@ namespace uni::lango {
 				if (return_size > (stdsint)(target.bits / 4)) {
 					layout.hidden_return_offset = offset = AlignOffset(
 						offset + layout.word_bytes, layout.word_bytes);
+				}
+			}
+			RISCVABIArgumentState incoming_arguments;
+			if (function.returns_by_value && layout.hidden_return_offset) {
+				RISCVABIArgumentLocation hidden_location;
+				if (!RISCVAllocateArgument(clover::Type::Ptr, target,
+					incoming_arguments, false, hidden_location)) return false;
+			}
+			for (const clover::Parameter& parameter : function.parameters) {
+				RISCVABIArgumentLocation location;
+				bool allocated = parameter.by_value ?
+					RISCVAllocateAggregateArgument(module, parameter.object_type,
+						target, incoming_arguments, false, location) :
+					RISCVAllocateArgument(parameter.value.type, target,
+						incoming_arguments, false, location);
+				if (!allocated) return false;
+			}
+			if (function.is_variadic) {
+				layout.va_register_first = incoming_arguments.integer_registers;
+				unsigned register_count = RISCVABIIntegerArgumentRegisters(target.abi);
+				if (layout.va_register_first > register_count) return false;
+				layout.va_register_count = register_count - layout.va_register_first;
+				layout.va_stack_offset = incoming_arguments.stack_bytes;
+				if (layout.va_register_count) {
+					offset += (stdsint)layout.va_register_count * layout.word_bytes;
+					layout.va_register_save_end_offset = offset;
 				}
 			}
 			for (const clover::Parameter& parameter : function.parameters) {
@@ -1385,6 +1415,66 @@ namespace uni::lango {
 					return false;
 				output.OutFormat("\tmv sp, t0\n");
 				return true;
+
+			case clover::Opcode::VaStart: {
+				if (!function.is_variadic || !RequireOperands(instruction, 1) ||
+					instruction.has_result ||
+					!LoadValue(layout, instruction.operands.begin()[0], "t0", output))
+					return false;
+				if (layout.va_register_count)
+					EmitFrameAddress("t1", layout.va_register_save_end_offset, output);
+				else EmitAddressOffset("t1", "s0", layout.va_stack_offset, output);
+				const char* store = layout.word_bytes == 4 ? "sw" : "sd";
+				output.OutFormat("\t%s t1, 0(t0)\n", store);
+				EmitAddressOffset("t2", "s0", layout.va_stack_offset, output);
+				output.OutFormat("\t%s t2, %[u](t0)\n", store,
+					layout.word_bytes);
+				output.OutFormat("\tli t2, %[u]\n\t%s t2, %[u](t0)\n",
+					layout.va_register_count, store, layout.word_bytes * 2);
+				return true;
+			}
+
+			case clover::Opcode::VaArg: {
+				if (!function.is_variadic || !RequireOperands(instruction, 1) ||
+					!instruction.has_result ||
+					!LoadValue(layout, instruction.operands.begin()[0], "t0", output))
+					return false;
+				const char* pointer_load = layout.word_bytes == 4 ? "lw" : "ld";
+				const char* pointer_store = layout.word_bytes == 4 ? "sw" : "sd";
+				output.OutFormat("\t%s t3, %[u](t0)\n\tli t4, 0\n\tbeq t3, t4, .Lva_stack_%[u]\n",
+					pointer_load, layout.word_bytes * 2, private_label);
+				output.OutFormat("\t%s t1, 0(t0)\n", pointer_load);
+				const char* load = nullptr;
+				switch (instruction.type) {
+				case clover::Type::I8: load = instruction.is_unsigned ? "lbu" : "lb"; break;
+				case clover::Type::I16: load = instruction.is_unsigned ? "lhu" : "lh"; break;
+				case clover::Type::I32:
+					load = instruction.is_unsigned && layout.word_bytes == 8 ? "lwu" : "lw";
+					break;
+				case clover::Type::I64:
+					if (layout.word_bytes != 8) return false;
+					load = "ld";
+					break;
+				case clover::Type::Ptr: load = pointer_load; break;
+				default: return false;
+				}
+				output.OutFormat("\t%s t2, 0(t1)\n", load);
+				EmitAddressOffset("t1", "t1", layout.word_bytes, output);
+				output.OutFormat("\t%s t1, 0(t0)\n\taddi t3, t3, -1\n\t%s t3, %[u](t0)\n\tj .Lva_done_%[u]\n",
+					pointer_store, pointer_store, layout.word_bytes * 2, private_label);
+				output.OutFormat(".Lva_stack_%[u]:\n\t%s t1, %[u](t0)\n",
+					private_label, pointer_load, layout.word_bytes);
+				output.OutFormat("\t%s t2, 0(t1)\n", load);
+				EmitAddressOffset("t1", "t1", layout.word_bytes, output);
+				output.OutFormat("\t%s t1, %[u](t0)\n.Lva_done_%[u]:\n",
+					pointer_store, layout.word_bytes, private_label);
+				private_label++;
+				return StoreResult(layout, instruction, "t2", output);
+			}
+
+			case clover::Opcode::VaEnd:
+				return function.is_variadic && !instruction.has_result &&
+					RequireOperands(instruction, 1);
 
 			case clover::Opcode::Load:
 				if (!RequireOperands(instruction, 1) ||
@@ -2062,6 +2152,15 @@ namespace uni::lango {
 					layout.word_bytes);
 				output.OutFormat("\t%s t1, -%u(s0)\n", word_store,
 					layout.word_bytes * 2);
+			}
+			if (layout.va_register_count) {
+				for (unsigned index = 0; index < layout.va_register_count; index++) {
+					unsigned argument_register = layout.va_register_first + index;
+					stdsint offset = layout.va_register_save_end_offset -
+						(stdsint)index * layout.word_bytes;
+					EmitFrameStore(ArgumentRegisters[argument_register], offset,
+						layout.word_bytes, output);
+				}
 			}
 			RISCVABIArgumentState argument_state;
 			if (function.returns_by_value && layout.hidden_return_offset) {

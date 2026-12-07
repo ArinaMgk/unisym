@@ -79,6 +79,44 @@ struct ComplexMembers {
 	int (*first)(int), (*second)(int);
 };
 
+extern struct FlagBits {
+	unsigned char carry : 1, mode : (2 + 1);
+	unsigned char : 4;
+	unsigned char : 8;
+	_Bool ready : 1;
+} external_flags;
+
+struct BitBarrier {
+	unsigned int low : 3;
+	unsigned int : 0;
+	unsigned int high : 5;
+	signed int sign : 3;
+};
+
+struct MixedBits {
+	char prefix;
+	unsigned int mode : 3;
+	char tail;
+};
+
+struct ByteBits {
+	unsigned char low : 7, high : 3;
+};
+
+packed struct PackedBits {
+	unsigned char low : 7, high : 3;
+	char tail;
+};
+
+union UnionBits {
+	unsigned short half : 7;
+	unsigned int word : 3;
+};
+
+alignb(8) struct AlignedBits {
+	unsigned int value : 3;
+};
+
 int increment(int value) {
 	return value + 1;
 }
@@ -107,7 +145,19 @@ int main() {
 	int left = 5;
 	int right = 7;
 	struct ComplexMembers complex;
+	struct MixedBits mixed_bits;
+	struct PackedBits packed_bits;
 	int* packed_word_pointer = &packed_values[1].word;
+	if (sizeof(struct FlagBits) != 3 || sizeof(external_flags) != 3 ||
+		sizeof(struct BitBarrier) != 8 || sizeof(struct MixedBits) != 4 ||
+		sizeof(struct ByteBits) != 2 || sizeof(struct PackedBits) != 3 ||
+		sizeof(union UnionBits) != 4 || sizeof(struct AlignedBits) != 8)
+		return 100;
+	mixed_bits.tail = 17;
+	packed_bits.tail = 19;
+	if (*((char*)&mixed_bits + 2) != 17 ||
+		*((char*)&packed_bits + 2) != 19)
+		return 101;
 	header.tag = 1;
 	header_pointer->length = 20;
 	header.flags = 2;

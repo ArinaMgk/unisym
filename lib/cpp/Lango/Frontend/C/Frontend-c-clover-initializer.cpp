@@ -49,6 +49,18 @@ namespace clover::frontend_c_internal {
 			return type.IsArray() || type.IsRecord();
 		}
 
+		bool ContainsBitFields(const FrontendCType& type,
+			const FrontendCTypeInfo& type_info) {
+			if (type.IsArray()) return ContainsBitFields(type.RemoveOuterLayer(), type_info);
+			if (!type.IsRecord()) return false;
+			const FrontendCRecord* record = type_info.GetRecord(type.record_id);
+			if (!record) return false;
+			if (record->HasBitFields()) return true;
+			for (const FrontendCRecordMember& member : record->members)
+				if (ContainsBitFields(member.type, type_info)) return true;
+			return false;
+		}
+
 		bool IsDesignatedInitializer(const uni::Nnode* node) {
 			return node && node->type ==
 				ToToken(FrontendCToken::DesignatedInitializer);
@@ -480,6 +492,8 @@ namespace clover::frontend_c_internal {
 				context(initializer_context) {}
 
 			bool Build(const FrontendCType& type, uni::Nnode* initializer) {
+				if (ContainsBitFields(type, type_info))
+					return Error("bit-field initializers are not supported yet", initializer);
 				if (!InitializeObject(type, initializer, 0)) return false;
 				for (stduint left = 0;
 					left < global.initializer_fragments.Count(); left++)
@@ -674,6 +688,8 @@ namespace clover::frontend_c_internal {
 	bool FunctionBuilder::ZeroInitializeObject(Value address,
 		const FrontendCType& type, stduint alignment,
 		const uni::Nnode* source) {
+		if (ContainsBitFields(type, *type_info))
+			return Error("bit-field initializers are not supported yet", source).valid;
 		if (type.IsArray()) {
 			FrontendCType element_type = ArrayElementType(type);
 			stduint element_size = TypeSize(element_type);
@@ -834,6 +850,9 @@ namespace clover::frontend_c_internal {
 	bool FunctionBuilder::InitializeObject(Value address,
 		const FrontendCType& type, stduint alignment,
 		uni::Nnode* initializer) {
+		if (initializer && initializer->type == tok_block &&
+			ContainsBitFields(type, *type_info))
+			return Error("bit-field initializers are not supported yet", initializer).valid;
 		if (type.IsArray() && FindStringArrayInitializer(initializer)) {
 			uni::Vector<stdsint> values;
 			if (!BuildStringArrayValues(type, initializer, values))

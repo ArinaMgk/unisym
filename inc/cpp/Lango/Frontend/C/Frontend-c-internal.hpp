@@ -80,7 +80,8 @@ enum class FrontendCScalarKind {
 	Integer,
 	Float,
 	Double,
-	LongDouble
+	LongDouble,
+	VaList // Target ABI's opaque variadic-argument cursor type.
 };
 
 // C storage-class information retained separately from the declared type.
@@ -127,6 +128,7 @@ struct FrontendCType {
 	FrontendCScalarKind scalar_kind = FrontendCScalarKind::Integer;
 	bool is_signed = true;
 	bool is_void = false;
+	bool is_va_list = false; // Built-in para_list; represented by the target ABI.
 	bool is_incomplete = false; // The enum tag was incomplete at this use location.
 	FrontendCTypeQualifier base_qualifiers;
 	stduint record_id = 0; // One-based identity in FrontendCTypeInfo::records; zero is scalar.
@@ -167,6 +169,7 @@ struct FrontendCType {
 			!record_id && !layer_count;
 	}
 	bool IsArithmetic() const { return IsInteger() || IsFloating(); }
+	bool IsVaList() const { return is_va_list && !layer_count; }
 	bool IsScalar() const { return IsArithmetic() || IsPointer(); }
 	bool AppendLayer(const FrontendCTypeLayer& layer) {
 		if (layer_count >= MaxTypeLayers) return false;
@@ -211,7 +214,8 @@ struct FrontendCType {
 	bool HasSameShape(const FrontendCType& other) const {
 		if (integer_rank != other.integer_rank || scalar_kind != other.scalar_kind ||
 			is_signed != other.is_signed ||
-			is_void != other.is_void || record_id != other.record_id ||
+			is_void != other.is_void || is_va_list != other.is_va_list ||
+			record_id != other.record_id ||
 			enum_id != other.enum_id || layer_count != other.layer_count) return false;
 		for (stduint index = 0; index < layer_count; index++)
 			if (layers[index].kind != other.layers[index].kind ||
@@ -226,7 +230,8 @@ struct FrontendCType {
 	bool HasCompatibleShape(const FrontendCType& other) const {
 		if (integer_rank != other.integer_rank || scalar_kind != other.scalar_kind ||
 			is_signed != other.is_signed ||
-			is_void != other.is_void || record_id != other.record_id ||
+			is_void != other.is_void || is_va_list != other.is_va_list ||
+			record_id != other.record_id ||
 			enum_id != other.enum_id || layer_count != other.layer_count) return false;
 		for (stduint index = 0; index < layer_count; index++) {
 			if (layers[index].kind != other.layers[index].kind) return false;
@@ -356,11 +361,13 @@ struct FrontendCType {
 	}
 };
 
-// One named member in a C structure or union definition.
+// One ordinary member or named/unnamed bit-field in a C record definition.
 struct FrontendCRecordMember {
 	uni::String name;
 	FrontendCType type;
 	stduint offset_bits = 0;
+	stduint bit_width = 0; // Zero is meaningful for an unnamed alignment barrier.
+	bool is_bit_field = false; // Retain the declared C type independently of bN layout.
 };
 
 // Layout policy selected for one Magice record definition.
@@ -381,9 +388,15 @@ struct FrontendCRecord {
 	stduint size_bits = 0;
 	stduint align_bits = 0;
 	bool is_union = false;
+	bool has_tag = false; // Anonymous records have identity only through record_id.
 	FrontendCRecordLayout layout = FrontendCRecordLayout::Default;
 	stduint explicit_align_bits = 0; // Alignment requested by alignb or aligne.
 	bool complete = false;
+	bool HasBitFields() const {
+		for (const FrontendCRecordMember& member : members)
+			if (member.is_bit_field) return true;
+		return false;
+	}
 };
 
 // One enumeration constant in the ordinary C identifier namespace.
@@ -394,7 +407,7 @@ struct FrontendCEnumerator {
 	const uni::Nnode* declaration = nullptr;
 };
 
-// One tagged C enumeration definition.
+// One tagged or anonymous C enumeration definition.
 struct FrontendCEnum {
 	uni::String tag;
 	uni::Vector<FrontendCEnumerator> enumerators;
@@ -404,6 +417,7 @@ struct FrontendCEnum {
 	const uni::Nnode* scope = nullptr;
 	FrontendCIntegerRank integer_rank = FrontendCIntegerRank::Int;
 	bool is_signed = true;
+	bool has_tag = false; // Anonymous enums have identity only through enum_id.
 	bool complete = false;
 };
 

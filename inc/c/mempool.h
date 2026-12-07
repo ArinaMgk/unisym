@@ -155,6 +155,7 @@ namespace uni {
 
 	public:// debug
 		void dump_available();
+		void dump_available(stduint& used, stduint* free = nullptr);
 	};// store virtual addresses
 
 } //END C++ Area

@@ -85,6 +85,7 @@ int main(int argc, char** argv) {
 				plogerro("clover-riscv: unsupported -mbits=%s; supported bits: 32, 64", value);
 				return 1;
 			}
+			target.bits_explicit = true;
 			if (!target.abi_explicit)
 				target.abi = uni::lango::DefaultRISCVABI(target.bits);
 		}
@@ -94,6 +95,7 @@ int main(int argc, char** argv) {
 				plogerro("clover-riscv: unsupported or non-canonical -minst=%s", value);
 				return 1;
 			}
+			target.extensions_explicit = true;
 		}
 		else if (!StrCompareN(argv[index], "-mabi=", 6)) {
 			rostr value = argv[index] + 6;
@@ -138,8 +140,54 @@ int main(int argc, char** argv) {
 	}
 
 	clover::Module module;
-	uni::lango::BackendRISCV backend(target, backend_options);
-	bool success = clover::Parse(input, module) && backend.Generate(module, *output);
+	bool success = clover::Parse(input, module);
+	if (success) {
+		if (module.target_arch.getByteCount() &&
+			StrCompare(module.target_arch.reference(), "riscv")) {
+			plogerro("clover-riscv: IR target architecture is not RISC-V");
+			success = false;
+		}
+		if (success && module.target_bits) {
+			if (target.bits_explicit && target.bits != module.target_bits) {
+				plogerro("clover-riscv: -mbits conflicts with IR target bits");
+				success = false;
+			}
+			else if (!target.bits_explicit) {
+				target.bits = module.target_bits;
+				if (!target.abi_explicit)
+					target.abi = uni::lango::DefaultRISCVABI(target.bits);
+			}
+		}
+		if (success && module.target_instruction_set.getByteCount()) {
+			uint32_t ir_extensions;
+			if (!uni::lango::ParseRISCVInstructionSet(
+				module.target_instruction_set.reference(), ir_extensions)) {
+				plogerro("clover-riscv: IR has an unsupported RISC-V instruction set");
+				success = false;
+			}
+			else if (target.extensions_explicit && target.extensions != ir_extensions) {
+				plogerro("clover-riscv: -minst conflicts with IR target instruction set");
+				success = false;
+			}
+			else if (!target.extensions_explicit) target.extensions = ir_extensions;
+		}
+		if (success && module.target_abi.getByteCount()) {
+			uni::lango::RISCVABI ir_abi;
+			if (!uni::lango::ParseRISCVABI(module.target_abi.reference(), ir_abi)) {
+				plogerro("clover-riscv: IR has an unsupported RISC-V ABI");
+				success = false;
+			}
+			else if (target.abi_explicit && target.abi != ir_abi) {
+				plogerro("clover-riscv: -mabi conflicts with IR target ABI");
+				success = false;
+			}
+			else if (!target.abi_explicit) target.abi = ir_abi;
+		}
+	}
+	if (success) {
+		uni::lango::BackendRISCV backend(target, backend_options);
+		success = backend.Generate(module, *output);
+	}
 	if (output_file) delete output_file;
 	return success ? 0 : 1;
 }

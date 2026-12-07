@@ -81,7 +81,7 @@ void PrintFrontendInformation(uni::OstreamTrait& output) {
 	output.OutFormat("  Soft IR:\n");
 	for (const MagicFrontendInfo& info : frontend_infos) {
 		if (info.ir_class != clover::IRClass::Soft) continue;
-		output.OutFormat("    %c ", info.is_default ? '*' : ' ');
+		output.OutFormat("  %c ", info.is_default ? '*' : ' ');
 		PrintColumn(output, info.name, 16);
 		PrintColumn(output, info.suffix, 6);
 		output.OutFormat("%s\n", info.description);
@@ -89,7 +89,7 @@ void PrintFrontendInformation(uni::OstreamTrait& output) {
 	output.OutFormat("  Hard IR:\n");
 	for (const MagicFrontendInfo& info : frontend_infos) {
 		if (info.ir_class != clover::IRClass::Hard) continue;
-		output.OutFormat("    %c ", info.is_default ? '*' : ' ');
+		output.OutFormat("    ");
 		PrintColumn(output, info.name, 16);
 		PrintColumn(output, info.suffix, 6);
 		output.OutFormat("%s\n", info.description);

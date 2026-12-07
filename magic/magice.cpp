@@ -33,6 +33,8 @@
 
 #include "../inc/cpp/vector"
 
+_ESYM_C char* getenv(const char* name);
+
 
 class MagicSourceInput : public uni::IstreamTrait {
 public:
@@ -43,20 +45,31 @@ public:
 	}
 };
 
+static void PrintMagicOption(const char* option, const char* description) {
+	uni::Console.OutFormat("  %s", option);
+	stduint length = StrLength(option);
+	while (length++ < 28) uni::Console.OutChar(' ');
+	uni::Console.OutFormat("%s\n", description);
+}
+
 static void PrintMagicHelp() {
 	uni::Console.OutFormat("Usage: mgc [options] input...\n");
 	uni::Console.OutFormat("Options:\n");
-	uni::Console.OutFormat("  --emit-ir               Emit Clover IR\n");
-	uni::Console.OutFormat("  --emit-ast              Emit the parsed AST\n");
-	uni::Console.OutFormat("  --relocation-model=MODEL Record static, pic, or pie in Clover IR\n");
-	uni::Console.OutFormat("  -g                      Add source locations and comments to Clover IR\n");
-	uni::Console.OutFormat("  --lango=NAME            Select the source-language frontend\n");
-	uni::Console.OutFormat("  --std=NAME              Pass the language standard to the frontend\n");
-	uni::Console.OutFormat("  -Ipath, -I path         Add one header search directory\n");
-	uni::Console.OutFormat("  -Fname[=value]           Pass one option to the selected frontend\n");
-	uni::Console.OutFormat("  -Fdata-model=MODEL      C model: ilp32, lp64, or llp64\n");
-	uni::Console.OutFormat("  -o output               Write output to a file\n");
-	uni::Console.OutFormat("  -h, --help              Print this help\n");
+	PrintMagicOption("--emit-ir", "Emit Clover IR");
+	PrintMagicOption("--emit-ast", "Emit the parsed AST");
+	PrintMagicOption("--relocation-model=MODEL", "Record static, pic, or pie in Clover IR");
+	PrintMagicOption("-g", "Add source locations and comments to Clover IR");
+	PrintMagicOption("--lango=NAME", "Select the source-language frontend");
+	PrintMagicOption("--std=NAME", "Pass the language standard to the frontend");
+	PrintMagicOption("-march=ARCH", "Select architecture: x86, riscv, arm32, arm64");
+	PrintMagicOption("-mbits=WIDTH", "Select target machine width");
+	PrintMagicOption("-minst=ISA", "Select target instruction set");
+	PrintMagicOption("-mabi=ABI", "Select target ABI");
+	PrintMagicOption("-Ipath, -I path", "Add one header search directory");
+	PrintMagicOption("-Fname[=value]", "Pass one option to the selected frontend");
+	PrintMagicOption("-Fdata-model=MODEL", "C model: ilp32, lp64, or llp64");
+	PrintMagicOption("-o output", "Write output to a file");
+	PrintMagicOption("-h, --help", "Print this help");
 	uni::Console.OutFormat("\n");
 	PrintFrontendInformation(uni::Console);
 	uni::Console.OutFormat("\n");
@@ -73,6 +86,20 @@ static bool ParseFrontendLanguageOption(const char* argument,
 		text++;
 		while (*text) option.value << *text++;
 	}
+	return true;
+}
+
+static bool ParseArchitecture(const char* value,
+	uni::lango::ArchitectureKind& architecture) {
+	if (!StrCompare(value, "x86"))
+		architecture = uni::lango::ArchitectureKind::X86;
+	else if (!StrCompare(value, "riscv"))
+		architecture = uni::lango::ArchitectureKind::RISCV;
+	else if (!StrCompare(value, "arm32"))
+		architecture = uni::lango::ArchitectureKind::ARM32;
+	else if (!StrCompare(value, "arm64"))
+		architecture = uni::lango::ArchitectureKind::ARM64;
+	else return false;
 	return true;
 }
 
@@ -98,6 +125,11 @@ int magic(int argc, char** argv) {
 	Vector<rostr> inputs;
 	Vector<String> include_paths;
 	Vector<lango::FrontendLanguageOption> frontend_language_options;
+	lango::TargetInfo target;
+	bool architecture_seen = false;
+	bool bits_seen = false;
+	bool instruction_set_seen = false;
+	bool abi_seen = false;
 	for (int i = 1; i < argc; i++) {
 		if (!options_ended && !StrCompare(argv[i], "--")) {
 			options_ended = true;
@@ -132,6 +164,41 @@ int magic(int argc, char** argv) {
 		else if (!options_ended && !StrCompareN(argv[i], "--std=", 6)) {
 			language_standard = argv[i] + 6;
 			language_standard_explicit = true;
+		}
+		else if (!options_ended && !StrCompareN(argv[i], "-march=", 7)) {
+			if (architecture_seen || !ParseArchitecture(argv[i] + 7,
+				target.architecture)) {
+				plogerro("invalid or duplicate -march value: %s", argv[i] + 7);
+				return 1;
+			}
+			architecture_seen = true;
+		}
+		else if (!options_ended && !StrCompareN(argv[i], "-mbits=", 7)) {
+			const char* value = argv[i] + 7;
+			if (bits_seen || (StrCompare(value, "32") && StrCompare(value, "64"))) {
+				plogerro("invalid or duplicate -mbits value: %s", value);
+				return 1;
+			}
+			bits_seen = true;
+			target.machine_bits = StrCompare(value, "32") ? 64 : 32;
+			target.register_bits = target.machine_bits;
+			target.pointer_bits = target.machine_bits;
+		}
+		else if (!options_ended && !StrCompareN(argv[i], "-minst=", 7)) {
+			if (instruction_set_seen || !argv[i][7]) {
+				plogerro("invalid or duplicate -minst value");
+				return 1;
+			}
+			instruction_set_seen = true;
+			target.instruction_set = argv[i] + 7;
+		}
+		else if (!options_ended && !StrCompareN(argv[i], "-mabi=", 6)) {
+			if (abi_seen || !argv[i][6]) {
+				plogerro("invalid or duplicate -mabi value");
+				return 1;
+			}
+			abi_seen = true;
+			target.abi = argv[i] + 6;
 		}
 		else if (!options_ended && !StrCompare(argv[i], "-I")) {
 			if (++i >= argc || !argv[i][0]) {
@@ -192,8 +259,33 @@ int magic(int argc, char** argv) {
 		}
 		if (inferred_frontend_available) selected_frontend = inferred_frontend;
 	}
+	if (!bits_seen && target.architecture == lango::ArchitectureKind::ARM32) {
+		target.machine_bits = 32;
+		target.register_bits = 32;
+		target.pointer_bits = 32;
+	}
+	else if (!bits_seen && target.architecture == lango::ArchitectureKind::ARM64) {
+		target.machine_bits = 64;
+		target.register_bits = 64;
+		target.pointer_bits = 64;
+	}
+	if ((target.architecture == lango::ArchitectureKind::ARM32 &&
+		bits_seen && target.machine_bits != 32) ||
+		(target.architecture == lango::ArchitectureKind::ARM64 &&
+		bits_seen && target.machine_bits != 64)) {
+		plogerro("-mbits is incompatible with the selected -march architecture");
+		return 1;
+	}
 	const MagicFrontendInfo& frontend_info = FrontendInformation(selected_frontend);
 	if (!language_standard_explicit) language_standard = frontend_info.default_standard;
+	if (selected_frontend == MagicFrontend::C) {
+		const char* unisym_include_root = getenv("uincpath");
+		if (unisym_include_root && unisym_include_root[0]) {
+			String standard_include_path(unisym_include_root);
+			standard_include_path += "/c/ISO_IEC_STD";
+			include_paths.Append(standard_include_path);
+		}
+	}
 	if (relocation_model_explicit && frontend_info.ir_class != clover::IRClass::Soft) {
 		plogerro("--relocation-model is only valid for Soft IR frontends");
 		return 1;
@@ -242,6 +334,7 @@ int magic(int argc, char** argv) {
 		lango::FrontendOptions frontend_options;
 		frontend_options.debug_source = debug_symbols;
 		frontend_options.source_name = source_name;
+		frontend_options.target = target;
 		frontend_options.language_standard = language_standard;
 		frontend_options.include_paths = include_paths;
 		frontend_options.language_options = frontend_language_options;

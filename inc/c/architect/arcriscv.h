@@ -21,6 +21,18 @@
 
 // for GCC compiler
 
+#ifndef _INC_STDINTS_DEFINED
+#if __BITS__ == 32
+typedef signed char int8_t;
+typedef unsigned char uint8_t;
+typedef signed short int16_t;
+typedef unsigned short uint16_t;
+typedef signed int int32_t;
+typedef unsigned int uint32_t;
+// long is 64-bit on Linux-GCC-Devk and RISCV64
+typedef signed long long int64_t;
+typedef unsigned long long uint64_t;
+#elif __BITS__ == 64
 typedef signed char int8_t;
 typedef unsigned char uint8_t;
 typedef signed short int16_t;
@@ -30,9 +42,10 @@ typedef unsigned int uint32_t;
 // long is 64-bit on Linux-GCC-Devk and RISCV64
 typedef signed long int64_t;
 typedef unsigned long uint64_t;
+#endif
+#endif
 
 // limits.h
-#define MB_LEN_MAX    5 //{TEMP} AyanoChan did know, is it right?
 
 #define INT_MIN     INT32_MIN
 #define INT_MAX     INT32_MAX
@@ -47,7 +60,13 @@ typedef unsigned long uint64_t;
 #define ULLONG_MAX  UINT64_MAX
 
 // stddef.h
+#if !defined(_INC_STDSIZE_DEFINED)
+#if __BITS__ == 32
+typedef int32_t ptrdiff_t;
+typedef uint32_t size_t;
+#elif __BITS__ == 64
 typedef int64_t ptrdiff_t;
 typedef uint64_t size_t;
+#endif
 //{TODO} typedef unsigned long wchar_t;//{TEMP}
-
+#endif

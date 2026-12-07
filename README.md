@@ -31,14 +31,19 @@ Maintaining
 		- `Embedded` HAL for Cortex Series MCU/MPU
 		- `Compiler`
 			- Magice ([`mgc`](magice.org)) : Compiler for Marking/Software/HardwareDescription Language
-			- AASM(`aasm`) assembler. Support x86/64, riscv, arm32 and aarch64
+			- AASM(`aasm`) assembler and `dasm`. Support x86/64, riscv, arm32 and aarch64
 			- doscon.io/COTLAB(`cot`)
 		- (Linker)
 		- Kits
 	- Wel (Xmulator) and Dinah (Processor and Controller Chip)
 	- Mecocoa (General Hosted Environment), up-to board-level `board-arch-mode`
 	- Websec (Webnet Server&Client and Secure) 
-	- Witch and Nova (Graphics Rendering and Gaming)
+	- Witch(Graphics Rendering System) and Nova (Game)
+		- `Graphic User Interface/Engine`: Memory, Mecocoa, (WinNT ...)
+			- Controllers
+		- `Graphic Specification`: (*TODO*) like OpenGL, DirectX, Vulkan. etc.
+		- `Graphic Process Engine`: DMA2D, [JPEG](./inc/cpp/Device/Graphic/GPE-JPEG.hpp)...
+		- `Screen Driver`
 
 Suspended
 - UNISYM.`IBM.BIOS` **Kasha** IBMx86 Legacy-BIOS ROM Firmware and Macros (UNDONE)
@@ -66,7 +71,7 @@ ConPrint Hello_String; Assembly Macro
 | DEM `demo/` | / | demonstrations and utilities |
 | DOC `doc/` | / | documents, aka `HEREPC` |
 | INC `inc/` | / | including files |
-| LIB `lib/` | / | implementation source code (including Witch **rendering** engine) |
+| LIB `lib/` | / | implementation source code |
 | MGK `magic/` | sources => sources + list + depend + target | compiler, analyzer, translator, linker, synthesizer and modifier |
 | WEL `wel/` |  | Si(T2-VM)/E(Soft)-mulator |
 

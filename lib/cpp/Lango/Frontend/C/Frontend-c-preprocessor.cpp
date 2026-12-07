@@ -46,8 +46,38 @@ namespace {
 		Token token = source;
 		token.row = invocation.row;
 		token.column = invocation.column;
+		token.source_name = invocation.source_name;
 		token.line_start = false;
 		return token;
+	}
+
+	uni::String DecimalSpelling(stduint value) {
+		char digits[3 * sizeof(stduint) + 1];
+		stduint count = 0;
+		do {
+			digits[count++] = (char)('0' + value % 10);
+			value /= 10;
+		} while (value);
+		uni::String spelling;
+		while (count) spelling << digits[--count];
+		return spelling;
+	}
+
+	uni::String QuotedFileName(const char* source_name) {
+		uni::String spelling;
+		spelling << '"';
+		if (source_name) {
+			for (; *source_name; source_name++) {
+				if (*source_name == '\\' || *source_name == '"')
+					spelling << '\\';
+				if (*source_name == '\n') spelling += "\\n";
+				else if (*source_name == '\r') spelling += "\\r";
+				else if (*source_name == '\t') spelling += "\\t";
+				else spelling << *source_name;
+			}
+		}
+		spelling << '"';
+		return spelling;
 	}
 
 	Token CommaToken(const Token& invocation) {
@@ -56,6 +86,7 @@ namespace {
 		token.spelling = ",";
 		token.row = invocation.row;
 		token.column = invocation.column;
+		token.source_name = invocation.source_name;
 		return token;
 	}
 
@@ -76,6 +107,26 @@ namespace {
 		return token.spelling.reference();
 	}
 
+	const char* CIntegerTypeSpelling(const FrontendCTargetInfo& target,
+		unsigned width, bool is_unsigned) {
+		struct Candidate {
+			unsigned width;
+			const char* spelling;
+		};
+		Candidate candidates[5] = {
+			{ target.char_bits, is_unsigned ? "unsigned char" : "signed char" },
+			{ target.short_bits, is_unsigned ? "unsigned short int" : "short int" },
+			{ target.int_bits, is_unsigned ? "unsigned int" : "int" },
+			{ target.long_bits, is_unsigned ? "unsigned long int" : "long int" },
+			{ target.long_long_bits, is_unsigned ?
+				"unsigned long long int" : "long long int" }
+		};
+		for (stduint index = 0; index < sizeof(candidates) / sizeof(candidates[0]);
+			index++)
+			if (candidates[index].width == width) return candidates[index].spelling;
+		return nullptr;
+	}
+
 }
 
 Macro* Preprocessor::FindMacro(const char* name) {
@@ -88,6 +139,150 @@ const Macro* Preprocessor::FindMacro(const char* name) const {
 	for (const Macro& macro : macros)
 		if (macro.active && !StrCompare(macro.name.reference(), name)) return &macro;
 	return nullptr;
+}
+
+bool Preprocessor::InitializePredefinedMacros() {
+	auto add_macro = [this](const char* name, const char* spelling,
+		TokenKind kind) {
+		Macro macro;
+		macro.name = name;
+		Token value;
+		value.kind = kind;
+		value.spelling = spelling;
+		return macro.replacement.Append(value) && macros.Append(macro);
+	};
+	auto add_type_macro = [this](const char* name, const char* type_spelling) {
+		if (!type_spelling) return true;
+		Macro macro;
+		macro.name = name;
+		uni::Vector<Token> tokens;
+		if (!LexGenerated(type_spelling, tokens, diagnostics, 1, 1)) return false;
+		for (Token& token : tokens) {
+			token.line_start = false;
+			if (!macro.replacement.Append(token)) return false;
+		}
+		return macros.Append(macro);
+	};
+	struct Definition {
+		const char* name;
+		const char* value;
+	};
+	static const Definition definitions[] = {
+		{ "_DEV_MGC", "1" },
+		{ "__STDC__", "1" },
+		{ "__STDC_VERSION__", "199901L" }
+	};
+	for (stduint index = 0;
+		index < sizeof(definitions) / sizeof(definitions[0]); index++) {
+		Macro macro;
+		macro.name = definitions[index].name;
+		Token value;
+		value.kind = TokenKind::PPNumber;
+		value.spelling = definitions[index].value;
+		if (!macro.replacement.Append(value) || !macros.Append(macro))
+			return false;
+	}
+	if (target) {
+		struct FixedIntegerType {
+			const char* name;
+			unsigned width;
+			bool is_unsigned;
+		};
+		static const FixedIntegerType fixed_integer_types[] = {
+			{ "__INT8_TYPE__", 8, false },
+			{ "__UINT8_TYPE__", 8, true },
+			{ "__INT16_TYPE__", 16, false },
+			{ "__UINT16_TYPE__", 16, true },
+			{ "__INT32_TYPE__", 32, false },
+			{ "__UINT32_TYPE__", 32, true },
+			{ "__INT64_TYPE__", 64, false },
+			{ "__UINT64_TYPE__", 64, true }
+		};
+		for (stduint index = 0;
+			index < sizeof(fixed_integer_types) / sizeof(fixed_integer_types[0]);
+			index++) {
+			const FixedIntegerType& type = fixed_integer_types[index];
+			const char* spelling = CIntegerTypeSpelling(*target,
+				type.width, type.is_unsigned);
+			if (!add_type_macro(type.name, spelling)) return false;
+		}
+		const unsigned pointer_width = target->pointer_bits;
+		if (!add_type_macro("__SIZE_TYPE__",
+			CIntegerTypeSpelling(*target, pointer_width, true)) ||
+			!add_type_macro("__PTRDIFF_TYPE__",
+			CIntegerTypeSpelling(*target, pointer_width, false)) ||
+			!add_type_macro("__INTPTR_TYPE__",
+			CIntegerTypeSpelling(*target, pointer_width, false)) ||
+			!add_type_macro("__UINTPTR_TYPE__",
+			CIntegerTypeSpelling(*target, pointer_width, true)) ||
+			!add_type_macro("__INTMAX_TYPE__",
+			CIntegerTypeSpelling(*target, target->long_long_bits, false)) ||
+			!add_type_macro("__UINTMAX_TYPE__",
+			CIntegerTypeSpelling(*target, target->long_long_bits, true)))
+			return false;
+
+		const char* architecture_name = nullptr;
+		const char* architecture_enum = nullptr;
+		const char* architecture_code = nullptr;
+		const unsigned bits = target->machine_bits;
+		switch (target->architecture) {
+		case ArchitectureKind::X86:
+			architecture_name = "\"x86\"";
+			if (bits == 32) {
+				architecture_enum = "Architecture_x86";
+				architecture_code = "0x8632";
+			}
+			else if (bits == 64) {
+				architecture_enum = "Architecture_x86_64";
+				architecture_code = "0x8664";
+			}
+			break;
+		case ArchitectureKind::RISCV:
+			architecture_name = "\"riscv\"";
+			if (bits == 32) {
+				architecture_enum = "Architecture_RISCV32";
+				architecture_code = "0x1032";
+			}
+			else if (bits == 64) {
+				architecture_enum = "Architecture_RISCV64";
+				architecture_code = "0x1064";
+			}
+			break;
+		case ArchitectureKind::ARM32:
+			architecture_name = "\"arm32\"";
+			if (bits == 32) {
+				architecture_enum = "Architecture_ARM";
+				architecture_code = "0x2032";
+			}
+			break;
+		case ArchitectureKind::ARM64:
+			architecture_name = "\"arm64\"";
+			if (bits == 64) {
+				architecture_enum = "Architecture_ARM64";
+				architecture_code = "0x2064";
+			}
+			break;
+		case ArchitectureKind::Unknown:
+			break;
+		}
+		if (architecture_name && !add_macro("__ARCH__", architecture_name,
+			TokenKind::StringLiteral)) return false;
+		if (bits && !add_macro("__BITS__", bits == 32 ? "32" : "64",
+			TokenKind::PPNumber)) return false;
+		if (architecture_enum && !add_macro("__ARCH_ENUM__", architecture_enum,
+			TokenKind::Identifier)) return false;
+		if (architecture_code && !add_macro("__ARCH_CODE__", architecture_code,
+			TokenKind::PPNumber)) return false;
+	}
+	Macro file_macro;
+	file_macro.name = "__FILE__";
+	file_macro.builtin = BuiltinMacroKind::File;
+	if (!macros.Append(file_macro)) return false;
+	Macro line_macro;
+	line_macro.name = "__LINE__";
+	line_macro.builtin = BuiltinMacroKind::Line;
+	if (!macros.Append(line_macro)) return false;
+	return true;
 }
 
 bool Preprocessor::IsMacroDisabled(const char* name,
@@ -119,6 +314,7 @@ bool Preprocessor::MacroDefinitionsEqual(const Macro& left,
 	const Macro& right) const {
 	if (left.function_like != right.function_like ||
 		left.variadic != right.variadic ||
+		left.builtin != right.builtin ||
 		left.parameters.Count() != right.parameters.Count() ||
 		left.replacement.Count() != right.replacement.Count()) return false;
 	for (stduint index = 0; index < left.parameters.Count(); index++)
@@ -386,6 +582,7 @@ bool Preprocessor::StringifyArgument(const uni::Vector<Token>& argument,
 	result.kind = TokenKind::StringLiteral;
 	result.row = invocation.row;
 	result.column = invocation.column;
+	result.source_name = invocation.source_name;
 	result.spelling << '"';
 	bool first = true;
 	bool pending_space = false;
@@ -447,6 +644,7 @@ bool Preprocessor::PasteTokens(uni::Vector<Token>& tokens,
 			if (count != 1)
 				return Report("## does not produce one preprocessing token", invocation);
 		}
+		combined.source_name = invocation.source_name;
 		combined.leading_space = left.leading_space;
 		combined.line_start = left.line_start;
 		pasted.Append(combined);
@@ -518,7 +716,19 @@ bool Preprocessor::ExpandMacro(uni::Vector<Token>& pending, stduint index,
 	uni::Vector<Token> replacement;
 	stduint consumed_end = index + 1;
 	if (!macro.function_like) {
-		for (const Token& token : macro.replacement)
+		if (macro.builtin == BuiltinMacroKind::File) {
+			Token token = invocation;
+			token.kind = TokenKind::StringLiteral;
+			token.spelling = QuotedFileName(invocation.source_name.reference());
+			replacement.Append(token);
+		}
+		else if (macro.builtin == BuiltinMacroKind::Line) {
+			Token token = invocation;
+			token.kind = TokenKind::PPNumber;
+			token.spelling = DecimalSpelling(invocation.row);
+			replacement.Append(token);
+		}
+		else for (const Token& token : macro.replacement)
 			replacement.Append(LocationToken(token, invocation));
 	}
 	else {
@@ -683,6 +893,8 @@ bool Preprocessor::ProcessSource(uni::IstreamTrait& input,
 		diagnostics.source_name = previous_source;
 		return false;
 	}
+	for (Token& token : source)
+		token.source_name = source_name ? source_name : "<input>";
 	uni::Vector<uni::String> disabled;
 	stduint previous_floor = conditional_floor;
 	stduint source_floor = conditionals.Count();
@@ -728,6 +940,7 @@ bool Preprocessor::ProcessSource(uni::IstreamTrait& input,
 }
 
 bool Preprocessor::Process(uni::IstreamTrait& input, uni::Dchain& output) {
+	if (!InitializePredefinedMacros()) return false;
 	uni::Vector<Token> selected;
 	if (!ProcessSource(input, selected, diagnostics.source_name, 0)) return false;
 	return Materialize(selected, output);

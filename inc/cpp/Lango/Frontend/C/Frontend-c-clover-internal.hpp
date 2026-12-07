@@ -394,6 +394,7 @@ private:
 		uni::Vector<uni::Nnode*>& arguments);
 	LoweredValue LowerCall(uni::Nnode* node, uni::Nnode* callee_node = nullptr,
 		uni::Nnode* argument_node = nullptr);
+	LoweredValue LowerVaBuiltin(uni::Nnode* node);
 	LoweredValue LowerSubscriptOperands(LoweredValue left,
 		uni::Nnode* left_node, uni::Nnode* right_node, uni::Nnode* node);
 	LoweredValue LowerSubscript(uni::Nnode* node);

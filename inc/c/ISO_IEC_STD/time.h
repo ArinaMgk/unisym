@@ -20,8 +20,23 @@
 	limitations under the License.
 */
 
-// Reuse toolchain types outside Mecocoa; do not mix hosted and target ABI definitions.
-#if !defined(_ACCM) && !defined(_MCCA) && defined(_MSC_VER)
+// Reuse Arm Compiler and hosted toolchain types; do not mix their ABI definitions.
+#if defined(__ARMCOMPILER_VERSION) && defined(__clang__)
+#	ifndef _INC_TIME_NATIVE
+#		if !defined(_DATIME_HAS_TIME_H) && !defined(__TIME_DECLS)
+#			include_next <time.h>
+#		endif
+#		define _INC_TIME_NATIVE
+#	endif
+// Arm Compiler supplies time_t and tm but does not supply POSIX timespec.
+#	ifndef _TIMESPEC_DEFINED
+#		define _TIMESPEC_DEFINED
+struct timespec {
+	time_t tv_sec;
+	long tv_nsec;
+};
+#	endif
+#elif !defined(_ACCM) && !defined(_MCCA) && defined(_MSC_VER)
 #	ifndef _INC_TIME_NATIVE
 #		define _INC_TIME_NATIVE
 #		include <time.h>

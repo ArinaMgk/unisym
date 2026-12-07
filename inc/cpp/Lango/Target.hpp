@@ -23,6 +23,7 @@
 #define UNISYM_LANGO_TARGET_HPP
 
 #include "../unisym"
+#include "../string"
 
 namespace uni::lango {
 
@@ -31,6 +32,7 @@ enum class ArchitectureKind : uint8_t {
 	RISCV,
 	ARM32,
 	ARM64,
+	Unknown
 };
 
 // Language-independent machine properties shared by frontends and backends.
@@ -38,6 +40,10 @@ struct TargetInfo {
 	unsigned register_bits = 64;
 	unsigned pointer_bits = 64;
 	unsigned byte_bits = 8;
+	ArchitectureKind architecture = ArchitectureKind::Unknown;
+	unsigned machine_bits = 0; // Explicit -mbits value; zero means unspecified.
+	uni::String instruction_set; // Explicit -minst value, if provided.
+	uni::String abi; // Explicit -mabi value, if provided.
 };
 
 struct AssemblyTargetProfile {

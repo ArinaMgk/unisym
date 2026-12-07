@@ -31,8 +31,10 @@ namespace uni::lango {
 // Target features selected for one RISC-V backend instance.
 struct RISCVTargetInfo {
 	unsigned bits = 64; // General-purpose register width.
+	bool bits_explicit = false; // Whether -mbits was provided on the command line.
 	uint32_t extensions = RISCVExtensionMask(RISCVExtension::I) |
 		RISCVExtensionMask(RISCVExtension::M); // Canonical target feature set.
+	bool extensions_explicit = false; // Whether -minst was provided on the command line.
 	RISCVABI abi = RISCVABI::LP64; // Function calling convention.
 	bool abi_explicit = false; // Whether the caller selected an ABI explicitly.
 };

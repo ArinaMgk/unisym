@@ -343,7 +343,8 @@ namespace clover {
 				if (designator->type != tok_identy || !designator->addr) return false;
 				const FrontendCRecordMember* member =
 					FindMember(record_type, designator->addr);
-				if (!member || member->offset_bits % target.char_bits) return false;
+				if (!member || member->is_bit_field ||
+					member->offset_bits % target.char_bits) return false;
 				stduint unsigned_offset = member->offset_bits / target.char_bits;
 				stdsint offset = (stdsint)unsigned_offset;
 				if (offset < 0 || (stduint)offset != unsigned_offset ||
@@ -685,7 +686,7 @@ namespace clover {
 						record->members.Count() && record->members.Count() <= 2;
 					bool has_float = false;
 					if (flatten) for (const FrontendCRecordMember& member : record->members) {
-						if (!member.type.IsArithmetic() || member.type.IsArray() ||
+						if (member.is_bit_field || !member.type.IsArithmetic() || member.type.IsArray() ||
 							member.type.scalar_kind == FrontendCScalarKind::LongDouble) {
 							flatten = false;
 							break;
@@ -878,6 +879,17 @@ namespace clover {
 		module.globals.Clear();
 		module.functions.Clear();
 		module.source_files.Clear();
+		module.target_arch.Clear();
+		module.target_bits = target.machine_bits;
+		module.target_instruction_set = target.instruction_set;
+		module.target_abi = target.abi;
+		switch (target.architecture) {
+		case ArchitectureKind::X86: module.target_arch = "x86"; break;
+		case ArchitectureKind::RISCV: module.target_arch = "riscv"; break;
+		case ArchitectureKind::ARM32: module.target_arch = "arm32"; break;
+		case ArchitectureKind::ARM64: module.target_arch = "arm64"; break;
+		case ArchitectureKind::Unknown: break;
+		}
 		module.pointer_bits = target.pointer_bits;
 		if (!AppendCloverTypeDefinitions(module, target, type_info)) {
 			diagnostics.Report(DiagnosticStage::Lowering,
@@ -1151,7 +1163,7 @@ namespace clover {
 						record->members.Count() && record->members.Count() <= 2;
 					bool has_float = false;
 					if (flatten) for (const FrontendCRecordMember& member : record->members) {
-						if (!member.type.IsArithmetic() || member.type.IsArray() ||
+						if (member.is_bit_field || !member.type.IsArithmetic() || member.type.IsArray() ||
 							member.type.scalar_kind == FrontendCScalarKind::LongDouble) {
 							flatten = false;
 							break;

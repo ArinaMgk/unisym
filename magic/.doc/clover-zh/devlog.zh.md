@@ -6,9 +6,12 @@
 
 - 增加 SystemVerilog 可综合子集前端，支持 ANSI 风格 `logic` 端口、`assign`、标识符、十进制常量和加法，并降低为包含 `module`、`port`、`read`、`const`、`add` 和 `assign` 的 Clover Hard IR。
 - 已建立独立前端入口和严格命令选项解析；当前实现 C99 子集，并可通过 `--lango=c`、`--std=c99` 选择。
+- C 前端识别 `inline` 函数说明符，当前支持 `static inline` 声明与定义并按内部链接普通函数输出；外部链接 `inline` 的 C99 定义规则尚未实现。
 - 支持以 `-Fname[=value]` 向选中的前端传递专用选项；C 前端支持 `-Fdata-model=ilp32/lp64/llp64`，默认使用 `lp64`。
+- `mgc` 支持 `-march`、`-mbits`、`-minst`、`-mabi` 目标选项，并将目标架构、位宽、指令集和 ABI 信息传给 C 前端；C 前端据此提供目标预定义宏，且由 ABI 选择兼容的数据模型。
+- Soft Clover IR 以单条逗号分隔的 `target` 指令记录已知架构、机器位宽、指令集、ABI 和指针宽度；旧 `target ptrbits N` 格式仍可读，RISC-V 后端采用 IR 中的目标配置并检查命令行冲突。
 - 支持 C/C++ 注释、AST 输出、Clover IR 输出，以及 `-g` 源文件、行号和源码注释。
-- 支持 C99 `#include`、`#define`、`#undef`、`#if/#ifdef/#ifndef/#elif/#else/#endif`；`#include` 支持当前文件相对路径、`-I` 搜索目录、引号及尖括号 header-name，以及宏展开产生的 header-name。宏按 preprocessing token 展开，支持函数式及可变参数宏、`#` 字符串化、`##` 拼接、递归重扫和条件表达式短路求值。
+- 支持 C99 `#include`、`#define`、`#undef`、`#if/#ifdef/#ifndef/#elif/#else/#endif`；`#include` 支持当前文件相对路径、`-I` 搜索目录、引号及尖括号 header-name，以及宏展开产生的 header-name。宏按 preprocessing token 展开，支持函数式及可变参数宏、`#` 字符串化、`##` 拼接、递归重扫和条件表达式短路求值；`#if/#elif` 支持两种 `defined` 写法及 Magice 扩展 `sizeof(内建标量类型或指针类型)`；预定义 `_DEV_MGC`、`__STDC__`、`__STDC_VERSION__`、`__FILE__`、`__LINE__`，以及由显式目标选项确定的 `__ARCH__`、`__ARCH_ENUM__`、`__ARCH_CODE__`、`__BITS__`。
 - 支持基础整数类型、C99 `_Bool`、signed/unsigned、const、目标相关数据模型、整数转换和 `sizeof`；`_Bool` 对象占一个 C 字节，参与整数运算前提升为 `int`。
 - 支持 `float`、`double`、RISC-V binary128 `long double` 类型及其局部/全局对象、数组、指针、record 成员和 `sizeof`；支持十进制、十六进制浮点常量、四则运算、比较、复合赋值、递增递减以及整数与浮点、不同浮点精度之间的显式或通常算术转换。函数实参、返回表达式和条件运算也执行对应的算术转换。
 - 通常算术转换支持整数提升、不同 rank 的 signed/unsigned 组合以及浮点公共类型；移位运算的两个操作数分别执行整数提升，结果类型取提升后的左操作数类型。
@@ -20,7 +23,7 @@
 - 支持通用括号声明符、函数指针和数组指针，包括函数指针参数、返回函数指针、函数指针数组、显式复杂函数定义及连续复杂声明。函数名可退化为函数指针，支持直接、解引用及表达式结果的间接调用；可变参数间接调用暂未实现。
 - 支持文件及块作用域 `typedef`，包括标量、指针、数组和括号声明符，并按照 C 普通标识符命名空间处理内层变量、参数及 typedef 的遮蔽与同作用域冲突。
 - 支持 return、if/else、while、do-while、for、switch/case/default、空语句和逗号运算符；`for` 第一子句可声明对象，并具有独立块作用域。switch 支持整数常量 case、default、贯穿、嵌套及重复标签诊断；当前降低为 Clover 的整数比较和基本块跳转链，不要求增加专用 IR 指令。
-- 支持可变参数函数定义和调用端默认参数提升：窄整数提升为 `int` 或 `unsigned int`，`float` 提升为 `double`；`va_list` 系列尚未实现。
+- 支持可变参数函数定义和调用端默认参数提升：窄整数提升为 `int` 或 `unsigned int`，`float` 提升为 `double`；MGC 内置 `para_list` 及 `para_ento/next/endo`，Clover IR 用 `va.start/arg/end` 表示，RISC-V 后端实现单字整数和指针读取，列表保存寄存器区游标、栈游标和剩余寄存器数。
 - `break` 跳出最内层循环或 switch；`continue` 仍只作用于最内层循环，因此位于 switch 内且外层存在循环时会继续该循环。
 - 支持函数作用域 label 和 `goto`，包括前向/后向跳转、嵌套语句中的标签，以及重复标签和未定义标签诊断。
 - 支持整数一元 `!`、`~`，前后缀 `++`、`--`，以及算术、余数、移位和位运算的复合赋值；指针支持 `+=`、`-=`。复合赋值只求值左值一次。
@@ -28,10 +31,13 @@
 - 支持 C99 显式标量转换：整数宽度/符号转换、指针间转换、整数与指针互转及转换为 `void`。整数转指针会先按源整数的符号属性扩展到目标指针位宽。
 - 支持 struct/union 的 ABI 布局、嵌套成员、成员数组、记录数组、`.`、`->` 和对应的 `sizeof`；RISC-V 硬浮点 ABI 已支持由一至两个整数/浮点成员组成、且至少含一个浮点成员的 struct 按值参数。局部、全局和块静态聚合初始化支持嵌套 struct/union、成员数组、缺省成员补零、内部初始化列表括号省略和最外层数组长度推导；兼容 struct/union 对象可用于局部整体复制初始化。支持 C99 指定初始化器 `.member =`、`[constant-index] =` 及连续 designator，覆盖局部、全局和块静态对象、union 非首成员、指定项后的普通项游标推进、重复指定覆盖和不完整数组长度推导。支持 C99 复合字面量，包括标量、数组、struct/union、指定初始化器、最外层数组长度推导、成员访问、下标和取地址；结果保留 C99 左值属性。文件作用域复合字面量降低为具有唯一内部名称的 Clover global，并可用于静态指针初始化；普通全局对象和函数的地址也可作为静态指针初始化器。静态标量、数组、struct、union 和块静态聚合体中的指针成员支持全局对象地址、数组退化、成员/下标取址、常量指针算术、函数地址及文件作用域复合字面量，并保留有符号字节加数。静态存储期初始化暂不支持不同类型或宽度的重叠覆盖。支持 struct/union 普通整体赋值、链式赋值、赋值结果的成员读取和复制初始化，以及 record 按值返回；packed record 也沿用固定尺寸内存复制。
 - 支持 record 前向声明、指针成员和自引用结构。
+- 支持 C99 匿名 struct/union 类型定义，可用于 typedef、对象和嵌套成员；每个匿名定义分配独立 record ID，不进入 tag 命名空间。
 - record 成员接入通用 C 声明符解析，支持函数指针成员、数组指针成员、函数指针数组、复杂括号声明符和逗号连续成员声明。
 - C 数组类型区分不完整数组、整数常量长度数组、变长数组及函数原型中的 `[*]`；前端保留变长界限表达式并检查文件作用域、存储期、初始化器和 record 成员限制。单维及多维 VLA 在声明点依次求值各层界限，计算基础元素总数和每层运行期字节步长，通过 Clover 动态 `local` 生成连续局部存储。多维下标、指向 VLA 的指针、指针算术及 `sizeof(VLA)` 使用前端保存的运行期维度尺寸信息，不重复求值声明界限；VLA type-name 的界限则在执行 `sizeof` 时求值。函数形式参数的最外层数组按 C99 调整为指针，内层运行期界限只可引用此前已经声明的参数，固定数组和 VLA 均可传入。块退出、循环迭代、`break`、`continue` 和 `return` 会恢复动态栈位置；C 前端记录各 label、`goto`、`case/default` 位置的变长修改标识符作用域。`goto` 可在相同状态间跳转，也可在恢复动态栈后离开一层或多层 VLA 作用域，但不能跳入尚未生效的 VLA、指向 VLA 的指针等变长修改标识符作用域；`case/default` 采用相同的进入检查。Clover 与 RISC-V 后端支持 `stacksave`、`stackrestore` 和动态栈分配。当前声明准备阶段尚不能在全局/record 布局前识别引用枚举项的长度表达式。
 - C 前端会把完整 struct/union 布局输出为 Clover `type @Name = struct/union`；ABI 产生的成员间隙和尾部间隙以匿名 `bN` 成员表示，成员数组保留完整维度。
+- C 前端支持 struct/union 的命名、匿名及零宽位域声明、基础常量位宽、普通/packed/padded 布局和记录 `sizeof`，位域降低为 Clover `bN` 成员；支持 `extern` 等存储类修饰记录定义并保留尾部对象声明属性。位域读写和聚合初始化暂未实现，相关表达式和初始化明确报错；布局验证合入 `struct-layout.c`。
 - 支持有标签 `enum` 的文件及块作用域、内外层遮蔽、前向声明、定义后直接声明对象，以及枚举对象、函数参数和返回值。枚举常量表达式支持整数和字符常量、此前枚举项、整数 cast、`sizeof(type)`、一元/算术/移位/比较/位/逻辑和条件运算。
+- 支持 C99 匿名 `enum` 定义、typedef 和定义后直接声明对象；匿名枚举有独立 enum ID，但不进入 tag 命名空间，枚举项仍按普通标识符作用域登记。
 - enum 兼容整数类型按照完整值域和 C 数据模型，从 signed/unsigned 的 `int`、`long`、`long long` 中选择；诊断重复枚举项、tag 重定义、record tag 冲突和同作用域普通标识符冲突。enum 前向声明是当前 Magice C99 子集提供的扩展，完成定义前只能用于指针等不要求完整对象布局的位置。枚举常量求值当前限制在 64 位有符号数值范围内。
 - 支持 Magice 特有的 `packed`、`padded`、`alignb(bytes)` 和 `aligne(exponent)` record 布局修饰符；显式对齐当前支持 1、2、4、8、16 字节。这些不是 C99 标准关键字。
 - C 左值会跟踪已知字节对齐，并写入 Clover `load/store align N`，供目标后端判断是否可以直接访问。

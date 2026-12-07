@@ -26,11 +26,9 @@
 // ---- { STDC:: stdarg.h } 20240824 ----
 // by makeing use of stack(BP) and C calling convention
 
-// typedef struct {
-// 	byte* stack_ptr;
-// } para_list;
-// #define _para_align(type) (((sizeof(type) + sizeof(stduint) - 1) / sizeof(stduint)) * sizeof(stduint))
-#if 1
+
+#ifdef _DEV_MGC
+#elif 1
 //#define para_ento(ap, param) (ap.stack_ptr = (byte*)&param + ...)// by dscn trial, 20240908
 // #if defined(_DEV_GCC)//{TEMP} System V AMD64 ABI
 	// #define va_start(ap,last) (__builtin_va_start(ap, last))
@@ -46,7 +44,7 @@ typedef va_list para_list;
 #define para_next(ap, type) va_arg(ap, type)
 #define para_endo(ap) va_end(ap)
 #define Letpara(argiden, cdecl_iden) para_list argiden; para_ento(argiden, cdecl_iden)
-// #define para_list va_list
+// #define _para_align(type) (((sizeof(type) + sizeof(stduint) - 1) / sizeof(stduint)) * sizeof(stduint))
 
 #else// Win, Lin32
 // #define para_ento(ap, param) (ap.stack_ptr = (byte*)((stduint*)&param + 1))

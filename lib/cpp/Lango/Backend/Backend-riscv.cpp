@@ -306,6 +306,25 @@ namespace uni::lango {
 					plogerro("RISC-V backend: global alignment must be a power of two up to 16 bytes");
 					return false;
 				}
+				if (global.is_declaration) {
+					if (global.initializer || global.initializer_high || global.initializer_addend ||
+						global.initializer_symbol.getByteCount() || global.initializer_values.Count() ||
+						global.initializer_fragments.Count()) {
+						plogerro("RISC-V backend: external object declaration cannot have an initializer");
+						return false;
+					}
+					clover::TypeReference storage_type = global.type;
+					if (storage_type.has_unsized_array) {
+						storage_type.has_unsized_array = false;
+						storage_type.array_counts[0] = 1;
+					}
+					if (!TypeStorageBytes(module, storage_type, target) ||
+						(!global.alignment && !TypeStorageAlignmentBytes(module, storage_type, target))) {
+						plogerro("RISC-V backend: external object has invalid element type or alignment");
+						return false;
+					}
+					continue;
+				}
 				if ((global.initializer_values.Count() &&
 					global.initializer_fragments.Count()) ||
 					(global.initializer_symbol.getByteCount() &&

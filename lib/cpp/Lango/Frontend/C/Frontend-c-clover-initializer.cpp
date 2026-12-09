@@ -125,7 +125,8 @@ namespace clover::frontend_c_internal {
 				if (type.IsArray()) return type.ArrayDimension(0);
 				if (!type.IsRecord()) return 0;
 				const FrontendCRecord* record = type_info.GetRecord(type.record_id);
-				return record && record->complete ? record->members.Count() : 0;
+				return record && record->complete ? record->members.Count() -
+					(record->HasFlexibleArrayMember() ? 1 : 0) : 0;
 			}
 
 			bool TargetAt(const InitializerCursorLevel& level,
@@ -151,8 +152,9 @@ namespace clover::frontend_c_internal {
 				return true;
 			}
 
-			bool SelectChild(const FrontendCType& aggregate,
-				uni::Nnode* designator, stduint& child) const {
+			bool SelectChildren(const FrontendCType& aggregate,
+				uni::Nnode* designator, uni::Vector<stduint>& children) const {
+				children.Clear();
 				if (aggregate.IsArray()) {
 					if (!designator || designator->type !=
 						ToToken(FrontendCToken::IndexDesignator))
@@ -168,8 +170,7 @@ namespace clover::frontend_c_internal {
 						return Error("array designator index cannot be negative", designator);
 					if ((stduint)value >= aggregate.ArrayDimension(0))
 						return Error("array designator index is out of bounds", designator);
-					child = (stduint)value;
-					return true;
+					return children.Append((stduint)value);
 				}
 				if (!aggregate.IsRecord())
 					return Error("initializer designator requires an aggregate object",
@@ -182,13 +183,15 @@ namespace clover::frontend_c_internal {
 				if (!record || !record->complete)
 					return Error("member designator requires a complete record type",
 						designator);
-				for (stduint index = 0; index < record->members.Count(); index++)
-					if (!StrCompare(record->members.begin()[index].name.reference(),
-						designator->addr)) {
-						child = index;
-						return true;
-					}
-				return Error("record has no such designated member", designator);
+				FrontendCResolvedMember resolved;
+				if (!type_info.ResolveRecordMember(aggregate,
+					designator->addr, resolved))
+					return Error("record has no such designated member", designator);
+				if (resolved.member && resolved.member->is_flexible_array)
+					return Error("flexible array member cannot be initialized", designator);
+				for (stduint index : resolved.indices)
+					if (!children.Append(index)) return false;
+				return children.Count() != 0;
 			}
 
 		public:
@@ -253,17 +256,19 @@ namespace clover::frontend_c_internal {
 					designator && designator->type !=
 						ToToken(FrontendCToken::InitializerValue);
 					designator = designator->next) {
-					stduint child;
-					if (!SelectChild(aggregate, designator, child)) return false;
-					InitializerCursorLevel level;
-					level.aggregate = aggregate;
-					level.offset = offset;
-					level.child = child;
-					if (!levels.Append(level)) return false;
-					InitializerTarget selected;
-					if (!Current(selected)) return false;
-					aggregate = selected.type;
-					offset = selected.offset;
+					uni::Vector<stduint> children;
+					if (!SelectChildren(aggregate, designator, children)) return false;
+					for (stduint child : children) {
+						InitializerCursorLevel level;
+						level.aggregate = aggregate;
+						level.offset = offset;
+						level.child = child;
+						if (!levels.Append(level)) return false;
+						InitializerTarget selected;
+						if (!Current(selected)) return false;
+						aggregate = selected.type;
+						offset = selected.offset;
+					}
 					found = true;
 				}
 				return found;
@@ -322,10 +327,13 @@ namespace clover::frontend_c_internal {
 			bool AppendScalar(const FrontendCType& type,
 				uni::Nnode* initializer, stduint offset) {
 				StaticScalarInitializer value;
+				uni::lango::frontend_c_detail::ConstantFailure failure;
 				if (!ParseStaticScalarInitializer(initializer, type, target,
-					type_info, constants, diagnostics, context, value))
-					return Error("static initializer must contain constant expressions",
-						initializer, DiagnosticStage::Lowering);
+					type_info, constants, diagnostics, context, value, &failure))
+					return Error(failure.message ? failure.message :
+						"static initializer must contain constant expressions",
+						failure.node ? const_cast<uni::Nnode*>(failure.node) : initializer,
+						DiagnosticStage::Lowering);
 				if (type.integer_rank == FrontendCIntegerRank::Bool &&
 					!type.enum_id) value.low = value.low != 0;
 				GlobalInitializerFragment fragment;
@@ -425,6 +433,7 @@ namespace clover::frontend_c_internal {
 				stduint member_count = record->is_union ? 1 : record->members.Count();
 				for (stduint index = 0; index < member_count; index++) {
 					const FrontendCRecordMember& member = record->members.begin()[index];
+					if (member.is_flexible_array) continue;
 					if (member.offset_bits % target.char_bits)
 						return Error("record member is not byte-addressable", source);
 					if (!InitializeObjectFromItems(member.type, items, cursor,
@@ -709,6 +718,7 @@ namespace clover::frontend_c_internal {
 			stduint member_count = record->is_union ? 1 : record->members.Count();
 			for (stduint index = 0; index < member_count; index++) {
 				const FrontendCRecordMember& member = record->members.begin()[index];
+				if (member.is_flexible_array) continue;
 				if (member.offset_bits % target->char_bits)
 					return Error("record member is not byte-addressable", source).valid;
 				stduint offset = member.offset_bits / target->char_bits;
@@ -806,6 +816,7 @@ namespace clover::frontend_c_internal {
 		stduint member_count = record->is_union ? 1 : record->members.Count();
 		for (stduint index = 0; index < member_count; index++) {
 			const FrontendCRecordMember& member = record->members.begin()[index];
+			if (member.is_flexible_array) continue;
 			if (member.offset_bits % target->char_bits)
 				return Error("record member is not byte-addressable", source).valid;
 			stduint offset = member.offset_bits / target->char_bits;

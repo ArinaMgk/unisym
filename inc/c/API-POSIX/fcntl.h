@@ -11,6 +11,8 @@ extern "C" {
 
 	#define AT_FDCWD (-100)
 	#define AT_SYMLINK_NOFOLLOW 0x100
+	#define AT_EACCESS 0x200
+	#define AT_REMOVEDIR 0x200
 
 	// POSIX.1-2008 standard flags
 	#define O_RDONLY    0
@@ -35,6 +37,7 @@ extern "C" {
 	/// @param  ...: optional mode (if O_CREAT)
 	/// @return file descriptor, -1 if error
 	int open(const char* path, int oflag, ...);
+	int openat(int directory_fd, const char* path, int oflag, ...);
 	int fcntl(int fd, int cmd, ...);
 
 #if defined(_INC_CPP) || defined(__cplusplus)

@@ -7,6 +7,8 @@ struct VlaRecord {
 	int value;
 };
 
+int unspecified_bound(int count, int values[*]);
+
 int leave_vla_scope(int count) {
 	int values[count];
 	values[0] = 9;

@@ -271,8 +271,15 @@ namespace {
 bool uni::lango::frontend_c_detail::ParseCastOperators(
 	uni::Nchain& syntax_tree, const FrontendCDiagnostics& diagnostics,
 	const FrontendCTargetInfo& target, FrontendCTypeInfo& type_info) {
-	return ClassifyCastList(syntax_tree, syntax_tree.Root(),
-		diagnostics, target, type_info);
+	if (!ClassifyCastList(syntax_tree, syntax_tree.Root(),
+		diagnostics, target, type_info)) return false;
+	// Declaration syntax is deliberately skipped above. Its isolated initializer roots are expressions and must receive the same cast classification.
+	for (const FrontendCObjectDeclarator& object : type_info.object_declarators) {
+		uni::Nnode* initializer = object.initializer;
+		if (initializer && initializer->subf && !ClassifyCastList(syntax_tree,
+			initializer->subf, diagnostics, target, type_info)) return false;
+	}
+	return true;
 }
 
 bool uni::lango::frontend_c_detail::ParseConditionalOperators(

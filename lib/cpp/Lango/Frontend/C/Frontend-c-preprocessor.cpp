@@ -47,6 +47,7 @@ namespace {
 		token.row = invocation.row;
 		token.column = invocation.column;
 		token.source_name = invocation.source_name;
+		token.source_id = invocation.source_id;
 		token.line_start = false;
 		return token;
 	}
@@ -87,6 +88,7 @@ namespace {
 		token.row = invocation.row;
 		token.column = invocation.column;
 		token.source_name = invocation.source_name;
+		token.source_id = invocation.source_id;
 		return token;
 	}
 
@@ -169,8 +171,7 @@ bool Preprocessor::InitializePredefinedMacros() {
 	};
 	static const Definition definitions[] = {
 		{ "_DEV_MGC", "1" },
-		{ "__STDC__", "1" },
-		{ "__STDC_VERSION__", "199901L" }
+		{ "__STDC__", "1" }
 	};
 	for (stduint index = 0;
 		index < sizeof(definitions) / sizeof(definitions[0]); index++) {
@@ -182,6 +183,9 @@ bool Preprocessor::InitializePredefinedMacros() {
 		if (!macro.replacement.Append(value) || !macros.Append(macro))
 			return false;
 	}
+	if (!add_macro("__STDC_VERSION__",
+		standard == FrontendCStandard::C11 ? "201112L" : "199901L",
+		TokenKind::PPNumber)) return false;
 	if (target) {
 		struct FixedIntegerType {
 			const char* name;
@@ -299,7 +303,7 @@ bool Preprocessor::IsActive() const {
 
 bool Preprocessor::Report(const char* message, const Token& token) const {
 	diagnostics.Report(DiagnosticStage::Preprocessor,
-		message, token.row, token.column);
+		message, token.source_id, token.row, token.column);
 	return false;
 }
 
@@ -583,6 +587,7 @@ bool Preprocessor::StringifyArgument(const uni::Vector<Token>& argument,
 	result.row = invocation.row;
 	result.column = invocation.column;
 	result.source_name = invocation.source_name;
+	result.source_id = invocation.source_id;
 	result.spelling << '"';
 	bool first = true;
 	bool pending_space = false;
@@ -645,6 +650,7 @@ bool Preprocessor::PasteTokens(uni::Vector<Token>& tokens,
 				return Report("## does not produce one preprocessing token", invocation);
 		}
 		combined.source_name = invocation.source_name;
+		combined.source_id = invocation.source_id;
 		combined.leading_space = left.leading_space;
 		combined.line_start = left.line_start;
 		pasted.Append(combined);
@@ -879,22 +885,30 @@ bool Preprocessor::Materialize(const uni::Vector<Token>& input,
 		node->type = type;
 		node->GetTnodeField()->row = token.row;
 		node->GetTnodeField()->col = token.column;
+		node->GetTnodeField()->source_file = token.source_id;
+		if (diagnostics.source_map && !token.source_id)
+			return false;
 	}
 	return true;
 }
 
 bool Preprocessor::ProcessSource(uni::IstreamTrait& input,
 	uni::Vector<Token>& selected, const char* source_name,
-	stduint include_depth) {
+	stduint source_id, stduint include_depth) {
 	const char* previous_source = diagnostics.source_name;
+	stduint previous_source_id = diagnostics.source_id;
 	diagnostics.source_name = source_name ? source_name : "<input>";
+	diagnostics.source_id = source_id;
 	uni::Vector<Token> source;
 	if (!Lex(input, source, diagnostics)) {
 		diagnostics.source_name = previous_source;
+		diagnostics.source_id = previous_source_id;
 		return false;
 	}
-	for (Token& token : source)
+	for (Token& token : source) {
 		token.source_name = source_name ? source_name : "<input>";
+		token.source_id = source_id;
+	}
 	uni::Vector<uni::String> disabled;
 	stduint previous_floor = conditional_floor;
 	stduint source_floor = conditionals.Count();
@@ -908,6 +922,7 @@ bool Preprocessor::ProcessSource(uni::IstreamTrait& input,
 				source_name, include_depth)) {
 				conditional_floor = previous_floor;
 				diagnostics.source_name = previous_source;
+				diagnostics.source_id = previous_source_id;
 				return false;
 			}
 			index = end < source.Count() ? end + 1 : end;
@@ -919,6 +934,7 @@ bool Preprocessor::ProcessSource(uni::IstreamTrait& input,
 			selected, disabled, 0)) {
 			conditional_floor = previous_floor;
 			diagnostics.source_name = previous_source;
+			diagnostics.source_id = previous_source_id;
 			return false;
 		}
 		index = end;
@@ -932,17 +948,25 @@ bool Preprocessor::ProcessSource(uni::IstreamTrait& input,
 			conditionals.Remove(conditionals.Count() - 1);
 		conditional_floor = previous_floor;
 		diagnostics.source_name = previous_source;
+		diagnostics.source_id = previous_source_id;
 		return false;
 	}
 	conditional_floor = previous_floor;
 	diagnostics.source_name = previous_source;
+	diagnostics.source_id = previous_source_id;
 	return true;
 }
 
 bool Preprocessor::Process(uni::IstreamTrait& input, uni::Dchain& output) {
 	if (!InitializePredefinedMacros()) return false;
 	uni::Vector<Token> selected;
-	if (!ProcessSource(input, selected, diagnostics.source_name, 0)) return false;
+	if (diagnostics.source_map) {
+		diagnostics.source_id = diagnostics.source_map->Add(
+			diagnostics.source_name ? diagnostics.source_name : "<input>");
+		if (!diagnostics.source_id) return false;
+	}
+	if (!ProcessSource(input, selected, diagnostics.source_name,
+		diagnostics.source_id, 0)) return false;
 	return Materialize(selected, output);
 }
 

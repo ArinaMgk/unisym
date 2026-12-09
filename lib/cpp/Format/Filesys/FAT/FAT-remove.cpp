@@ -35,7 +35,7 @@ namespace uni {
 		error = FilesysError::Success;
 		if (!fs_loaded || getFaultState() != FilesysFaultState::Healthy) { if (error == FilesysError::Success) error = FilesysError::IoError; return false; }
 		Mutation transaction(*this);
-		if (!transaction.IsReady()) { if (error == FilesysError::Success) error = FilesysError::IoError; return false; }
+		if (!transaction.isReady()) { if (error == FilesysError::Success) error = FilesysError::IoError; return false; }
 		ploginfo("FATRemove: %s", pathname);
 		FAT_DirEntry entry;
 		uint32_t entry_sector, entry_index;
@@ -230,7 +230,7 @@ namespace uni {
 
 		// Stage the short entry and its LFN run together before publishing handle state.
 		Mutation transaction(*this);
-		if (!transaction.IsReady()) return Result::IoError;
+		if (!transaction.isReady()) return Result::IoError;
 		if (!ReadBlock(entry_sector, sector)) return Result::IoError;
 		auto* entry = reinterpret_cast<FAT_DirEntry*>(sector) + entry_index;
 		if (MemCompare(reinterpret_cast<const char*>(entry), reinterpret_cast<const char*>(&work->entry), sizeof(FAT_DirEntry))) return Result::Invalid;

@@ -42,8 +42,11 @@ namespace uni {
 }
 #endif
 
+// Block for SysTick periods using per-call timing; the clock rate must remain stable during the wait.
 void SysDelay(stduint unit, bool halt_wait = false);
+// Round milliseconds up to periods; Cortex-M requires SysTick interrupts, and halt_wait permits HALT().
 void SysDelay_ms(stduint ms, bool halt_wait = false);
+// Keep the short calibrated busy loop; longer waits round up to periods and are not microsecond-accurate.
 void SysDelay_us(stduint us, bool halt_wait = false);
 
 #if defined(_MCU_STM32)

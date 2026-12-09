@@ -48,8 +48,10 @@ namespace clover {
 			else if (type.IsDefined())
 				output.OutFormat("@%s", type.defined_name.reference());
 			else output.OutFormat("%s", TypeName(type.scalar));
-			for (unsigned index = 0; index < type.array_depth; index++)
-				output.OutFormat("[%[u]]", type.array_counts[index]);
+			for (unsigned index = 0; index < type.array_depth; index++) {
+				if (!index && type.has_unsized_array) output.OutFormat("[]");
+				else output.OutFormat("[%[u]]", type.array_counts[index]);
+			}
 		}
 
 		void PrintLayoutSize(uni::OstreamTrait& output, stduint bits) {
@@ -619,11 +621,16 @@ namespace clover {
 			bool ReadTypeSuffix(TypeReference& type) {
 				while (Is("[")) {
 					Advance();
-					stdsint count;
-					if (!ReadNumber(count) || count <= 0 || !Expect("]"))
-						return Error("invalid array type dimension");
 					if (type.array_depth >= TypeReference::MaxArrayDepth)
 						return Error("array type nesting is too deep");
+					stdsint count = 0;
+					if (Is("]")) {
+						if (type.array_depth) return Error("only the outer array dimension may be unsized");
+						type.has_unsized_array = true;
+					}
+					else if (!ReadNumber(count) || count <= 0)
+						return Error("invalid array type dimension");
+					if (!Expect("]")) return false;
 					type.array_counts[type.array_depth++] = (stduint)count;
 				}
 				return true;
@@ -875,6 +882,7 @@ namespace clover {
 						CallArgument argument;
 						argument.by_value = true;
 						if (!ReadTypeReference(*current_module, argument.object_type) ||
+							argument.object_type.has_unsized_array ||
 							!ReadValue(argument.value) || argument.value.type != Type::Ptr)
 							return Error("invalid by-value call argument");
 						instruction.operands.Append(argument.value);
@@ -946,7 +954,8 @@ namespace clover {
 					instruction.opcode = Opcode::Local;
 					if (!has_result || !ReadTypeReference(*current_module,
 						instruction.object_type) ||
-						IsVoidObjectType(instruction.object_type))
+						IsVoidObjectType(instruction.object_type) ||
+						instruction.object_type.has_unsized_array)
 						return Error("invalid local instruction");
 					instruction.has_object_type = true;
 					if (instruction.object_type.IsScalar())
@@ -1108,6 +1117,7 @@ namespace clover {
 					instruction.opcode = Opcode::PtrAdd;
 					if (!has_result || !ReadTypeReference(*current_module,
 						instruction.object_type) || IsVoidObjectType(instruction.object_type) ||
+						instruction.object_type.has_unsized_array ||
 						!ReadBinaryOperands(instruction))
 						return Error("invalid ptradd instruction");
 					instruction.has_object_type = true;
@@ -1129,8 +1139,12 @@ namespace clover {
 						return Error("icmp type mismatch");
 					if (instruction.type == Type::Ptr &&
 						instruction.predicate != ICmpPredicate::EQ &&
-						instruction.predicate != ICmpPredicate::NE)
-						return Error("pointer icmp requires eq or ne");
+						instruction.predicate != ICmpPredicate::NE &&
+						instruction.predicate != ICmpPredicate::ULT &&
+						instruction.predicate != ICmpPredicate::ULE &&
+						instruction.predicate != ICmpPredicate::UGT &&
+						instruction.predicate != ICmpPredicate::UGE)
+						return Error("pointer icmp requires equality or unsigned relation predicate");
 					instruction.result.type = Type::I1;
 				}
 				else if (!StrCompare(operation.reference(), "fcmp")) {
@@ -1235,7 +1249,7 @@ namespace clover {
 						instruction.has_object_type = true;
 						instruction.type = Type::Ptr;
 						if (!ReadTypeReference(*current_module, instruction.object_type) ||
-							!instruction.object_type.IsDefined())
+							(!instruction.object_type.IsDefined() || instruction.object_type.IsArray()))
 							return Error("invalid aggregate call result type");
 					}
 					else if (!ReadType(instruction.type))
@@ -1286,7 +1300,7 @@ namespace clover {
 						instruction.has_object_type = true;
 						instruction.type = Type::Ptr;
 						if (!ReadTypeReference(*current_module, instruction.object_type) ||
-							!instruction.object_type.IsDefined())
+							(!instruction.object_type.IsDefined() || instruction.object_type.IsArray()))
 							return Error("invalid aggregate return type");
 					}
 					else if (!ReadType(instruction.type))
@@ -1449,7 +1463,7 @@ namespace clover {
 						parameter.by_value = true;
 						parameter.value.type = Type::Ptr;
 						if (!ReadTypeReference(module, parameter.object_type) ||
-							!parameter.object_type.IsDefined() ||
+							(!parameter.object_type.IsDefined() || parameter.object_type.IsArray()) ||
 						!ReadResultID(parameter.value.id) || !Define(parameter.value))
 							return Error("invalid by-value function parameter");
 					}
@@ -1471,7 +1485,7 @@ namespace clover {
 					function.returns_by_value = true;
 					function.return_type = Type::Ptr;
 					if (!ReadTypeReference(module, function.return_object_type) ||
-						!function.return_object_type.IsDefined())
+						(!function.return_object_type.IsDefined() || function.return_object_type.IsArray()))
 						return Error("invalid aggregate function return type");
 				}
 				else if (!ReadType(function.return_type)) return false;
@@ -1542,7 +1556,7 @@ namespace clover {
 						parameter.by_value = true;
 						parameter.value.type = Type::Ptr;
 						if (!ReadTypeReference(module, parameter.object_type) ||
-							!parameter.object_type.IsDefined())
+							(!parameter.object_type.IsDefined() || parameter.object_type.IsArray()))
 							return Error("invalid by-value function parameter");
 					}
 					else if (!ReadType(parameter.value.type)) return false;
@@ -1564,7 +1578,7 @@ namespace clover {
 					function.returns_by_value = true;
 					function.return_type = Type::Ptr;
 					if (!ReadTypeReference(module, function.return_object_type) ||
-						!function.return_object_type.IsDefined())
+						(!function.return_object_type.IsDefined() || function.return_object_type.IsArray()))
 						return Error("invalid aggregate function return type");
 				}
 				else if (!ReadType(function.return_type)) return false;
@@ -1652,7 +1666,20 @@ namespace clover {
 								previous.name.reference(), member.name.reference()))
 								return Error("duplicate type member name");
 					stduint member_size;
-					if (!TypeSizeBits(module, member.type, member_size) || !member_size)
+					if (member.type.has_unsized_array) {
+						TypeReference element = member.type;
+						element.has_unsized_array = false;
+						element.array_counts[0] = 1;
+						bool named_prefix = false;
+						for (const TypeMember& previous : output.members)
+							if (previous.name.getByteCount()) named_prefix = true;
+						if (output.kind != TypeDefinitionKind::Structure || !named_prefix ||
+							!member.name.getByteCount() || !Is("}") ||
+							!TypeSizeBits(module, element, member_size))
+							return Error("unsized member must be the named trailing array of a struct");
+						member_size = 0;
+					}
+					else if (!TypeSizeBits(module, member.type, member_size) || !member_size)
 						return Error("type member has invalid size");
 					if (output.kind == TypeDefinitionKind::Structure) {
 						member.offset_bits = structure_offset;
@@ -1667,7 +1694,8 @@ namespace clover {
 				if (!output.members.Count()) return Error("empty aggregate type is not supported");
 				stduint occupied = output.kind == TypeDefinitionKind::Structure ?
 					structure_offset : union_size;
-				if (occupied != output.size_bits)
+				bool flexible_tail = output.members.begin()[output.members.Count() - 1].type.has_unsized_array;
+				if (occupied > output.size_bits || (!flexible_tail && occupied != output.size_bits))
 					return Error("aggregate size does not match its members");
 				return true;
 			}
@@ -1797,6 +1825,8 @@ namespace clover {
 					module.globals.Append(global);
 					return true;
 				}
+				if (global.type.has_unsized_array)
+					return Error("global definition requires a sized array type");
 				if (!Expect("=")) return Error("invalid global initializer");
 				if (Is("data")) {
 					Advance();
@@ -1989,6 +2019,7 @@ namespace clover {
 
 	bool SameType(const TypeReference& left, const TypeReference& right) {
 		if (left.scalar != right.scalar || left.bit_width != right.bit_width ||
+			left.has_unsized_array != right.has_unsized_array ||
 			left.array_depth != right.array_depth ||
 			StrCompare(left.defined_name.reference(), right.defined_name.reference()))
 			return false;
@@ -1998,6 +2029,7 @@ namespace clover {
 	}
 
 	bool TypeSizeBits(const Module& module, const TypeReference& type, stduint& bits) {
+		if (type.has_unsized_array) return false;
 		if (type.IsBits()) bits = type.bit_width;
 		else if (type.IsDefined()) {
 			const TypeDefinition* definition = FindTypeDefinition(

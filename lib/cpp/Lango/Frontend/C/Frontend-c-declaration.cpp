@@ -234,6 +234,20 @@ bool PrepareDeclarator(uni::Nchain& syntax_tree, uni::Nnode* node,
 	context.allow_unspecified_array_bound = allow_unspecified_array_bound;
 	bool success = ParseDeclaratorSequence(node, end, type, identifier,
 		target, context) && identifier && AppendBaseLayers(type, base);
+	if (success) {
+		FrontendCType element = type;
+		element.layer_count = 0;
+		bool flexible_element = type_info.ContainsFlexibleArray(element);
+		for (stduint index = type.layer_count; index; index--) {
+			if (type.layers[index - 1].kind != FrontendCTypeLayerKind::Array)
+				flexible_element = false;
+			else if (flexible_element) {
+				diagnostics.Report(DiagnosticStage::Semantic,
+					"type containing a flexible array cannot be an array element", identifier);
+				return false;
+			}
+		}
+	}
 	if (!success && context.invalid_array_bound)
 		diagnostics.Report(DiagnosticStage::Semantic,
 			"array size must be greater than zero", context.invalid_array_bound);

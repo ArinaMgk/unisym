@@ -38,6 +38,7 @@ struct LoweredValue {
 	bool is_address_value = false; // A non-lvalue object result backed by an address.
 	stduint runtime_shape_id = 0; // One-based runtime array-shape identity.
 	stduint runtime_dimension = 0; // Current array dimension within the shape.
+	bool is_register_object = false; // Source address restrictions; independent of physical allocation.
 };
 
 // Associates a source identifier with its object address.
@@ -58,6 +59,7 @@ struct LocalValue {
 	bool is_variable_length = false; // The object itself is a variable-length array.
 	bool address_ready = false; // The declaration point has produced the object address.
 	bool active = false;
+	bool is_register_object = false;
 };
 
 // One runtime-sized local object whose storage has been allocated.
@@ -199,7 +201,8 @@ bool ParseStaticScalarInitializer(uni::Nnode* node,
 	const uni::Vector<FrontendCEnumerator>& constants,
 	const FrontendCDiagnostics& diagnostics,
 	const StaticInitializerContext& context,
-	StaticScalarInitializer& initializer);
+	StaticScalarInitializer& initializer,
+	uni::lango::frontend_c_detail::ConstantFailure* failure = nullptr);
 bool BuildStaticObjectInitializer(Global& global, const FrontendCType& type,
 	uni::Nnode* initializer, const FrontendCTargetInfo& target,
 	const FrontendCTypeInfo& type_info,
@@ -396,15 +399,14 @@ private:
 		uni::Nnode* argument_node = nullptr);
 	LoweredValue LowerVaBuiltin(uni::Nnode* node);
 	LoweredValue LowerSubscriptOperands(LoweredValue left,
-		uni::Nnode* left_node, uni::Nnode* right_node, uni::Nnode* node);
+		uni::Nnode* left_node, uni::Nnode* right_node, uni::Nnode* node,
+		LoweredValue pre_lowered_right = LoweredValue());
 	LoweredValue LowerSubscript(uni::Nnode* node);
-	const FrontendCRecordMember* FindRecordMember(
-		const FrontendCType& type, const char* name) const;
 	FrontendCType MemberType(const FrontendCType& record_type,
-		const FrontendCRecordMember& member) const;
+		const FrontendCType& member_type) const;
 	LoweredValue LowerRecordMember(Value record_address,
 		const FrontendCType& record_type, stduint record_alignment,
-		bool record_is_lvalue, uni::Nnode* designator);
+		bool record_is_lvalue, uni::Nnode* designator, bool is_register_object = false);
 	LoweredValue LowerMember(uni::Nnode* node);
 	LoweredValue LowerPointerMember(uni::Nnode* node);
 	bool ResolveRecordMemberType(const FrontendCType& record_type,
@@ -414,6 +416,8 @@ private:
 	LoweredValue LowerIncrement(uni::Nnode* operand, bool increment,
 		bool return_updated);
 	bool ResolveExpressionType(uni::Nnode* node, FrontendCType& type);
+	bool IsRegisterObject(uni::Nnode* node);
+	bool CheckRegisterAddresses(uni::Nnode* node);
 	stdsint SizeOf(const FrontendCType& type) const;
 	LoweredValue LowerSizeof(uni::Nnode* operand);
 	LoweredValue LowerCast(uni::Nnode* node, uni::Nnode* operand);

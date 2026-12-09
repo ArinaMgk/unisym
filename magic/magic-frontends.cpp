@@ -27,10 +27,11 @@
 namespace {
 
 	const MagicFrontendInfo frontend_infos[] = {
-		{ MagicFrontend::C, "c", nullptr, ".c", "c99", "C99 subset",
+		{ MagicFrontend::C, "c", nullptr, nullptr, ".c", nullptr,
+			uni::lango::FrontendCLatestStandardName, "C99/C11 subset",
 			clover::IRClass::Soft, true },
-		{ MagicFrontend::SystemVerilog, "systemverilog", "sv", ".sv",
-			"systemverilog-subset", "synthesizable subset",
+		{ MagicFrontend::Verilog, "verilog", "systemverilog", "sv", ".v", ".sv",
+			"systemverilog-subset", "(System)Verilog subset",
 			clover::IRClass::Hard, false },
 	};
 
@@ -47,12 +48,22 @@ namespace {
 		while (length++ < width) output.OutChar(' ');
 	}
 
+	void PrintSuffixes(uni::OstreamTrait& output, const MagicFrontendInfo& info) {
+		uni::String suffixes(info.suffix);
+		if (info.alternate_suffix) {
+			suffixes += "/";
+			suffixes += info.alternate_suffix;
+		}
+		PrintColumn(output, suffixes.reference(), 8);
+	}
+
 }
 
 bool FrontendFromName(rostr name, MagicFrontend& frontend) {
 	for (const MagicFrontendInfo& info : frontend_infos) {
 		if (!StrCompare(name, info.name) ||
-			(info.alias && !StrCompare(name, info.alias))) {
+			(info.alias && !StrCompare(name, info.alias)) ||
+			(info.alternate_alias && !StrCompare(name, info.alternate_alias))) {
 			frontend = info.frontend;
 			return true;
 		}
@@ -62,7 +73,8 @@ bool FrontendFromName(rostr name, MagicFrontend& frontend) {
 
 bool FrontendFromPath(rostr path, MagicFrontend& frontend) {
 	for (const MagicFrontendInfo& info : frontend_infos) {
-		if (HasSuffix(path, info.suffix)) {
+		if (HasSuffix(path, info.suffix) ||
+			(info.alternate_suffix && HasSuffix(path, info.alternate_suffix))) {
 			frontend = info.frontend;
 			return true;
 		}
@@ -83,7 +95,7 @@ void PrintFrontendInformation(uni::OstreamTrait& output) {
 		if (info.ir_class != clover::IRClass::Soft) continue;
 		output.OutFormat("  %c ", info.is_default ? '*' : ' ');
 		PrintColumn(output, info.name, 16);
-		PrintColumn(output, info.suffix, 6);
+		PrintSuffixes(output, info);
 		output.OutFormat("%s\n", info.description);
 	}
 	output.OutFormat("  Hard IR:\n");
@@ -91,7 +103,7 @@ void PrintFrontendInformation(uni::OstreamTrait& output) {
 		if (info.ir_class != clover::IRClass::Hard) continue;
 		output.OutFormat("    ");
 		PrintColumn(output, info.name, 16);
-		PrintColumn(output, info.suffix, 6);
+		PrintSuffixes(output, info);
 		output.OutFormat("%s\n", info.description);
 	}
 }
@@ -100,7 +112,7 @@ uni::lango::FrontendInterface* FrontendCreate(MagicFrontend frontend) {
 	switch (frontend) {
 	case MagicFrontend::C:
 		return new uni::lango::FrontendC();
-	case MagicFrontend::SystemVerilog:
+	case MagicFrontend::Verilog:
 		return new uni::lango::FrontendSystemVerilog();
 	}
 	plogerro("Magice: unsupported frontend");
@@ -114,7 +126,7 @@ bool FrontendPrintAST(MagicFrontend frontend, uni::IstreamTrait& input,
 		uni::lango::FrontendC frontend_c;
 		return frontend_c.PrintAST(input, output, options);
 	}
-	case MagicFrontend::SystemVerilog: {
+	case MagicFrontend::Verilog: {
 		uni::lango::FrontendSystemVerilog frontend_systemverilog;
 		return frontend_systemverilog.PrintAST(input, output, options);
 	}

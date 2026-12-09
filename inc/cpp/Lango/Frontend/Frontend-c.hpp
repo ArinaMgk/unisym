@@ -26,6 +26,29 @@
 
 namespace uni::lango {
 
+// Language revisions currently recognized by the C frontend.
+enum class FrontendCStandard {
+	C99,
+	C11
+};
+
+// Standard-dependent language features queried by semantic analysis.
+enum class FrontendCFeature {
+	AnonymousRecordMember
+};
+
+// One entry in the centralized C standard feature map.
+struct FrontendCFeatureRequirement {
+	FrontendCFeature feature;
+	FrontendCStandard minimum_standard;
+};
+
+constexpr FrontendCStandard FrontendCLatestStandard = FrontendCStandard::C11;
+constexpr const char* FrontendCLatestStandardName = "c11";
+
+// Return whether one C revision provides the requested language feature.
+bool FrontendCSupports(FrontendCStandard standard, FrontendCFeature feature);
+
 // Conventional C integer and pointer width families selected by an ABI.
 enum class CDataModel {
 	ILP32, // int, long, and pointers are 32-bit.

@@ -76,14 +76,15 @@ namespace {
 	struct DocumentBackendInfo {
 		const char* name;
 		const char* description;
+		const char* suffix;
 		MarkProcessor::TextFormat format;
 	};
 
 	const DocumentBackendInfo document_backend_infos[] = {
-		{ "html", "HTML", MarkProcessor::TextFormat::HTML },
-		{ "tex", "LaTeX", MarkProcessor::TextFormat::Tex },
-		{ "md", "Markdown", MarkProcessor::TextFormat::Markdown },
-		{ "stdout", "Standard output", MarkProcessor::TextFormat::STDOUT },
+		{ "html", "HTML", ".html", MarkProcessor::TextFormat::HTML },
+		{ "tex", "LaTeX", ".tex", MarkProcessor::TextFormat::Tex },
+		{ "md", "Markdown", ".md", MarkProcessor::TextFormat::Markdown },
+		{ "stdout", "Standard output", nullptr, MarkProcessor::TextFormat::STDOUT },
 	};
 
 	bool DocumentBackendFromName(const char* name, MarkProcessor::TextFormat& format) {
@@ -109,8 +110,11 @@ void PrintDocumentBackendInformation(uni::OstreamTrait& output) {
 	output.OutFormat("  Docu IR:\n");
 	for (const DocumentBackendInfo& info : document_backend_infos) {
 		output.OutFormat("    ");
-		PrintDocumentBackendColumn(output, info.name);
-		output.OutFormat("%s\n", info.description);
+		if (info.suffix) {
+			PrintDocumentBackendColumn(output, info.description);
+			output.OutFormat("%s\n", info.suffix);
+		}
+		else output.OutFormat("%s\n", info.description);
 	}
 }
 

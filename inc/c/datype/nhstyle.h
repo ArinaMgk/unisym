@@ -9,8 +9,8 @@
 #define は =
 #define お &
 #define ご *
-#define です。 ;
-#define ではありません。 ^ true;
+#define です ;
+#define ではありません ^ true;
 
 
 #endif

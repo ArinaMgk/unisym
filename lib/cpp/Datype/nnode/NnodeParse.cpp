@@ -90,6 +90,8 @@ namespace uni {
 							// a(b), +(b)
 							if (anonymity) fn = chain->Append(nullptr, true, last_parens);
 							NnodeBlock(fn, last_parens->next, crt->getLeft())->type = tok_func;// chain->Adopt(fn, last_parens->next, crt->getLeft());
+							if (anonymity)
+								*fn->GetTnodeField() = *last_parens->GetTnodeField();
 							chain->Remove(last_parens); if (last_parens == tnod) tnod = fn;
 							chain->Remove(crt);
 						}
@@ -110,6 +112,8 @@ namespace uni {
 							NnodeBlock(fn, last_parens->next, crt->getLeft())->type = tok_block;// chain->Adopt
 							fn->GetTnodeField()->col = last_parens->GetTnodeField()->col;
 							fn->GetTnodeField()->row = last_parens->GetTnodeField()->row;
+							fn->GetTnodeField()->source_file =
+								last_parens->GetTnodeField()->source_file;
 							if (last_parens == crt) chain->Remove(last_parens);
 							else {
 								chain->Remove(last_parens);

@@ -34,7 +34,7 @@ namespace uni {
 		if (parameter.linkdest) { error = FilesysError::Unsupported; return false; }
 		if (!fs_loaded || getFaultState() != FilesysFaultState::Healthy) { if (error == FilesysError::Success) error = FilesysError::IoError; return false; }
 		Mutation transaction(*this);
-		if (!transaction.IsReady()) { if (error == FilesysError::Success) error = FilesysError::IoError; return false; }
+		if (!transaction.isReady()) { if (error == FilesysError::Success) error = FilesysError::IoError; return false; }
 
 		// Extract pure filename (Isolate from VFS absolute path)
 		FilesysPathParts path;

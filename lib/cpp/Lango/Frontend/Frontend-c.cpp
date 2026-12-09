@@ -25,6 +25,16 @@
 
 namespace uni::lango {
 
+	bool FrontendCSupports(FrontendCStandard standard, FrontendCFeature feature) {
+		static const FrontendCFeatureRequirement feature_map[] = {
+			{ FrontendCFeature::AnonymousRecordMember, FrontendCStandard::C11 }
+		};
+		for (const FrontendCFeatureRequirement& requirement : feature_map)
+			if (requirement.feature == feature)
+				return (unsigned)standard >= (unsigned)requirement.minimum_standard;
+		return false;
+	}
+
 	namespace {
 		void NormalizeCEllipsis(Dchain& tokens) {
 			for (Dnode* node = tokens.Root(); node; node = node->next) {
@@ -58,12 +68,52 @@ namespace uni::lango {
 					node->type = ToToken(FrontendCToken::Return);
 		}
 
+		void MarkControlStatementBoundaries(uni::Nnode* node, bool mark) {
+			for (; node; node = node->next) {
+				if (mark && (node->type == ToToken(FrontendCToken::If) ||
+					node->type == ToToken(FrontendCToken::Else) ||
+					node->type == ToToken(FrontendCToken::While) ||
+					node->type == ToToken(FrontendCToken::Do) ||
+					node->type == ToToken(FrontendCToken::For) ||
+					node->type == ToToken(FrontendCToken::Switch) ||
+					node->type == ToToken(FrontendCToken::Case) ||
+					node->type == ToToken(FrontendCToken::Default)))
+					node->type = tok_symbol;
+				else if (!mark && node->type == tok_symbol && node->addr) {
+					if (!StrCompare(node->addr, "if"))
+						node->type = ToToken(FrontendCToken::If);
+					else if (!StrCompare(node->addr, "else"))
+						node->type = ToToken(FrontendCToken::Else);
+					else if (!StrCompare(node->addr, "while"))
+						node->type = ToToken(FrontendCToken::While);
+					else if (!StrCompare(node->addr, "do"))
+						node->type = ToToken(FrontendCToken::Do);
+					else if (!StrCompare(node->addr, "for"))
+						node->type = ToToken(FrontendCToken::For);
+					else if (!StrCompare(node->addr, "switch"))
+						node->type = ToToken(FrontendCToken::Switch);
+					else if (!StrCompare(node->addr, "case"))
+						node->type = ToToken(FrontendCToken::Case);
+					else if (!StrCompare(node->addr, "default"))
+						node->type = ToToken(FrontendCToken::Default);
+				}
+				if (node->subf) MarkControlStatementBoundaries(node->subf, mark);
+			}
+		}
+
 		bool ResolveOptions(const FrontendOptions& options,
-			const FrontendCDiagnostics& diagnostics, FrontendCTargetInfo& target) {
+			const FrontendCDiagnostics& diagnostics, FrontendCTargetInfo& target,
+			FrontendCStandard& standard) {
+			standard = FrontendCLatestStandard;
 			if (options.language_standard &&
-				StrCompare(options.language_standard, "c99")) {
+				!StrCompare(options.language_standard, "c99"))
+				standard = FrontendCStandard::C99;
+			else if (options.language_standard &&
+				!StrCompare(options.language_standard, "c11"))
+				standard = FrontendCStandard::C11;
+			else if (options.language_standard) {
 				diagnostics.Report(DiagnosticStage::Semantic,
-					"unsupported C standard; supported standard: c99");
+					"unsupported C standard; supported standards: c99, c11");
 				return false;
 			}
 			target = FrontendCTargetInfo::FromTarget(options.target);
@@ -191,6 +241,9 @@ namespace uni::lango {
 			}
 			if (!frontend_c_detail::ParseCastOperators(
 				syntax_tree, diagnostics, target, type_info)) return false;
+			// Keep unbraced control statements separate from the expression that
+			// follows them while the shared operator parser folds sibling tokens.
+			MarkControlStatementBoundaries(syntax_tree.Root(), true);
 			frontend_c_detail::ListPrefixOperators(
 				*parser.TokenOperatorGroupChain);
 			if (!parser.ParseOperator(syntax_tree.Root())) {
@@ -215,9 +268,12 @@ namespace uni::lango {
 					"invalid trailing operator expression", syntax_tree.Root());
 				return false;
 			}
+			MarkControlStatementBoundaries(syntax_tree.Root(), false);
 			if (!frontend_c_detail::FinalizeEnums(
 				syntax_tree, diagnostics, target, type_info)) return false;
 			if (!frontend_c_detail::FinalizeArrayBounds(
+				diagnostics, target, type_info)) return false;
+			if (!frontend_c_detail::FinalizeRecordLayouts(
 				diagnostics, target, type_info)) return false;
 			if (!frontend_c_detail::AnalyzeControlFlow(
 				syntax_tree, diagnostics, type_info)) return false;
@@ -231,7 +287,7 @@ namespace uni::lango {
 			const uni::Vector<uni::String>& include_paths) {
 			Dchain tokens;
 			frontend_c_preprocessor::Preprocessor preprocessor(
-				diagnostics, target, include_paths);
+				diagnostics, target, type_info.standard, include_paths);
 			if (!preprocessor.Process(input, tokens)) return false;
 			LinearParser::StringConcatenation(tokens);
 			NormalizeCEllipsis(tokens);
@@ -260,12 +316,16 @@ namespace uni::lango {
 		NodeChain operators(NodeHeapFreeSimple);
 		NestedParseUnit* syntax = nullptr;
 		FrontendCDiagnostics diagnostics;
+		FrontendCSourceMap source_map;
 		diagnostics.output = options.diagnostics ? options.diagnostics :
 			&DefaultDiagnosticInterface();
 		diagnostics.source_name = options.source_name ? options.source_name : "<input>";
+		diagnostics.source_map = &source_map;
 		FrontendCTargetInfo target;
-		if (!ResolveOptions(options, diagnostics, target)) return false;
+		FrontendCStandard standard;
+		if (!ResolveOptions(options, diagnostics, target, standard)) return false;
 		FrontendCTypeInfo type_info;
+		type_info.standard = standard;
 		FrontendCDebugInfo debug_info;
 		FrontendCDebugInfo* requested_debug_info = options.debug_source ? &debug_info : nullptr;
 		if (!ParseC(input, operators, syntax, diagnostics, target,
@@ -282,12 +342,16 @@ namespace uni::lango {
 		NodeChain operators(NodeHeapFreeSimple);
 		NestedParseUnit* syntax = nullptr;
 		FrontendCDiagnostics diagnostics;
+		FrontendCSourceMap source_map;
 		diagnostics.output = options.diagnostics ? options.diagnostics :
 			&DefaultDiagnosticInterface();
 		diagnostics.source_name = options.source_name ? options.source_name : "<input>";
+		diagnostics.source_map = &source_map;
 		FrontendCTargetInfo target;
-		if (!ResolveOptions(options, diagnostics, target)) return false;
+		FrontendCStandard standard;
+		if (!ResolveOptions(options, diagnostics, target, standard)) return false;
 		FrontendCTypeInfo type_info;
+		type_info.standard = standard;
 		if (!ParseC(input, operators, syntax, diagnostics, target,
 			type_info, nullptr, options.include_paths)) return false;
 		PrintNode(output, syntax->GetNetwork()->Root());
@@ -299,26 +363,47 @@ namespace uni::lango {
 
 void uni::lango::FrontendCDiagnostics::Report(DiagnosticStage stage,
 	const char* message, const uni::Nnode* node) const {
-	Diagnostic diagnostic;
-	diagnostic.stage = stage;
-	diagnostic.message = message;
-	diagnostic.location.file = source_name ? source_name : "<input>";
-	if (node) {
-		const uni::TnodeField* field =
-			const_cast<uni::Nnode*>(node)->GetTnodeField();
-		diagnostic.location.row = field->row;
-		diagnostic.location.column = field->col;
+	if (!node) {
+		Report(stage, message, source_id, 0, 0);
+		return;
 	}
-	(output ? output : &DefaultDiagnosticInterface())->Report(diagnostic);
+	const uni::TnodeField* field =
+		const_cast<uni::Nnode*>(node)->GetTnodeField();
+	Report(stage, message, field->source_file, field->row, field->col);
 }
 
 void uni::lango::FrontendCDiagnostics::Report(DiagnosticStage stage,
 	const char* message, stduint row, stduint column) const {
+	Report(stage, message, source_id, row, column);
+}
+
+void uni::lango::FrontendCDiagnostics::Report(DiagnosticStage stage,
+	const char* message, stduint source, stduint row, stduint column) const {
 	Diagnostic diagnostic;
 	diagnostic.stage = stage;
 	diagnostic.message = message;
 	diagnostic.location.file = source_name ? source_name : "<input>";
+	if (source_map) {
+		const uni::String* file = source_map->Find(source);
+		if (file) diagnostic.location.file = *file;
+	}
 	diagnostic.location.row = row;
 	diagnostic.location.column = column;
 	(output ? output : &DefaultDiagnosticInterface())->Report(diagnostic);
+	while (source && source_map && source <= source_map->sources.Count()) {
+		const FrontendCSourceMap::Source& included =
+			source_map->sources.begin()[source - 1];
+		if (!included.parent || included.parent > source_map->sources.Count()) break;
+		const FrontendCSourceMap::Source& parent =
+			source_map->sources.begin()[included.parent - 1];
+		Diagnostic note;
+		note.level = DiagnosticLevel::Note;
+		note.stage = stage;
+		note.location.file = parent.file;
+		note.location.row = included.include_row;
+		note.location.column = included.include_column;
+		note.message = "included from here";
+		(output ? output : &DefaultDiagnosticInterface())->Report(note);
+		source = included.parent;
+	}
 }

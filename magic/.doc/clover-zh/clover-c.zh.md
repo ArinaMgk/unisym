@@ -1,18 +1,19 @@
 # 【ZH-CN】 Clover C 前端用户手册
 
-Magice 的 C 前端实现 C99 子集。通用工具链选项与 Clover IR 说明见
+Magice 的 C 前端实现 C99/C11 子集，默认采用当前已支持的最新标准 C11。通用工具链选项与 Clover IR 说明见
 [Clover 参考手册](clover.zh.md)。
 
 ## 使用与目标数据模型
 
 ```text
-mgc --lango=c --std=c99 -Fdata-model=lp64 -Iinclude --emit-ir source.c
+mgc --lango=c --std=c11 -Fdata-model=lp64 -Iinclude --emit-ir source.c
 ```
 
 | 选项 | 用途 |
 | :--- | :--- |
 | `--lango=c` | 选择 C 前端；`.c` 文件默认选择 C 前端 |
-| `--std=c99` | 选择 C99 子集 |
+| `--std=c99` | 选择 C99 子集，并拒绝 C11 专属语法 |
+| `--std=c11` | 选择 C11 子集；当前默认值 |
 | `-Fdata-model=MODEL` | 指定 C 数据模型；默认 `lp64` |
 | `-Ipath`、`-I path` | 添加头文件搜索目录，可重复指定 |
 
@@ -36,8 +37,7 @@ mgc --lango=c --std=c99 -Fdata-model=lp64 -Iinclude --emit-ir source.c
 | `defined` | 支持 `defined NAME` 与 `defined(NAME)` |
 | `#if/#elif` 尺寸判断 | Magice 扩展 `sizeof(内建标量类型或指针类型)`，尺寸取自当前 C 数据模型；不是标准 C 语法 |
 
-预定义宏包括 `_DEV_MGC=1`、`__STDC__=1`、`__STDC_VERSION__=199901L`、
-`__FILE__` 和 `__LINE__`。显式指定目标信息时，另提供 `__BITS__`、`__ARCH__`、
+预定义宏包括 `_DEV_MGC=1`、`__STDC__=1`、`__FILE__` 和 `__LINE__`；`__STDC_VERSION__` 在 C99 模式为 `199901L`，在 C11 模式为 `201112L`。显式指定目标信息时，另提供 `__BITS__`、`__ARCH__`、
 `__ARCH_ENUM__` 和 `__ARCH_CODE__`。当前不预定义 `__SIZEOF_*__` 宏。
 
 `#if` 中的 `sizeof` 只接受内建标量类型及其指针，例如 `sizeof(long)`、
@@ -50,11 +50,20 @@ mgc --lango=c --std=c99 -Fdata-model=lp64 -Iinclude --emit-ir source.c
 | 整数类型 | `char`、`short`、`int`、`long`、`long long`，以及 `signed`、`unsigned` |
 | 布尔类型 | C99 `_Bool`；对象占一个 C 字节，赋值归一化为 0 或 1，整数运算前提升为 `int` |
 | 浮点类型 | `float`、`double`、`long double`；支持十进制与十六进制浮点常量及 `F`、`L` 后缀 |
-| struct/union | 支持有标签和匿名类型定义、typedef、对象声明及嵌套匿名类型；每个匿名定义都是独立类型 |
+| struct/union | 支持有标签和匿名类型定义、typedef、对象声明及嵌套匿名类型；每个匿名定义都是独立类型。C11 模式支持无 declarator 的匿名 struct/union 成员及其成员名称提升，C99 模式明确拒绝 |
+| 不完整数组 | `extern int a[]` 保留数组语义；对象可由初始化器补全长度，包括 `typedef char Ty[]; Ty ty={1,2.3};` |
+| 柔性数组成员 | 支持 struct 最后一个成员 `T name[]`，前面须有其他具名成员；支持成员访问、数组退化和多维元素。`sizeof(struct)` 只计算固定部分，尾部空间由调用方额外提供；不能对成员自身求 `sizeof` 或初始化其元素 |
 | 整数常量 | 十进制、八进制、十六进制；支持 `U`、`L`、`LL` 后缀组合，类型按数值、后缀和数据模型决定 |
 | 字符常量 | 普通字符常量及 C99 转义序列；宽字符和多字符常量暂不支持 |
+| 比较运算 | 支持整数、浮点和兼容指针比较；指针相等比较支持空指针常量，关系比较不支持函数指针 |
+| 静态整数初始化 | 字面量、可见枚举项、整数 cast、`sizeof(type)`、算术、位、比较、逻辑及条件运算；按目标位宽执行整数提升、符号转换和无符号回绕，`&&`、`||`、`?:` 短路求值 |
+| 静态指针初始化 | 保留符号地址及加数；允许整数常量表达式显式转换为数值指针，如 `(void*)~(__SIZE_TYPE__)0`，转换规则与运行期一致 |
 
-支持 `static inline` 函数声明与定义，按普通内部链接函数生成 Clover IR；`inline` 不保证触发代码内联。外部链接 `inline` 及其 C99 定义规则暂不支持。
+支持 `static inline` 函数声明与定义，按普通内部链接函数生成 Clover IR；`inline` 不保证触发代码内联。外部链接 `inline` 及其 C99 定义规则暂不支持。支持块内对象及函数参数的 `register` 存储类，按普通自动对象生成 IR，不保证分配物理寄存器。禁止对该对象及其成员取地址，`sizeof` 内也执行此检查；`register` 数组可声明和求 `sizeof`，转换为指针会报错。数组参数先调整为指针，允许访问其指向的元素。
+
+上述静态初始化同时适用于全局对象、块静态对象和聚合成员。支持 `float`/`double` 常量及其一元正负号到整数类型的初始化和显式转换，按向零截断处理并检查目标范围；`_Bool` 按是否为零转换。不计算函数调用结果或读取变量值；有符号溢出、除零和非法移位会报错。完整浮点常量表达式求值暂不支持。
+
+柔性数组不能是 union 的直接成员；包含柔性数组的 struct，以及递归包含它的 union，不能作为 struct 成员或数组元素。整体赋值只按结构体固定尺寸复制，不按实际尾部元素数量扩展复制范围。
 
 ## 枚举
 
@@ -63,6 +72,7 @@ mgc --lango=c --std=c99 -Fdata-model=lp64 -Iinclude --emit-ir source.c
 | 作用域 | 文件作用域、块作用域及名称遮蔽 |
 | 声明 | 匿名及有标签定义、typedef、定义后直接声明对象；有标签前向声明属于 Magice 扩展 |
 | 兼容整数类型 | 按枚举值范围及当前数据模型，从 `int`、`long`、`long long` 的有符号或无符号类型中选择 |
+| 聚合成员 | 已定义的 enum 可作为 struct/union 成员及成员数组的元素；布局使用其兼容整数类型的尺寸与对齐 |
 | 常量表达式 | 整数和字符常量、先前枚举项、整数 cast、`sizeof(type)`、一元、算术、移位、比较、位、逻辑及条件运算 |
 
 枚举常量表达式不接受赋值、逗号或函数调用。当前求值范围为 `-2^63` 至

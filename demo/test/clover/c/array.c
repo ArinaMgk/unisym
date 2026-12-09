@@ -6,6 +6,9 @@
 int global_vector[] = {2, 3, 4};
 char global_text[] = "AZ";
 unsigned char global_bytes[4] = {"B"};
+int constant_bound[2*3];
+int precedence_bound[2+2*2];
+struct ConstantBound {int values[2*3];};
 
 int sum_vector(int values[], int count) {
 	int index;
@@ -25,6 +28,14 @@ int last(int values[3]) {
 }
 
 int main() {
+	int local_bound[2*3];
+	if (sizeof(local_bound) != 6 * sizeof(int) ||
+		sizeof(int[2*3]) != 6 * sizeof(int) ||
+		sizeof(constant_bound) != 6 * sizeof(int) ||
+		sizeof(precedence_bound) != 6 * sizeof(int) ||
+		sizeof(struct ConstantBound) != 6 * sizeof(int)) return 200;
+	if ("\x41"[0] + "\101"[0] + '\u0041' != 195 ||
+		("\u4E2D"[0] & 255) != 228) return 201;
 	int vector[3] = {1, 2, 3};
 	int matrix[2][4] = {1, 2, 3, 4, 5, 6, 7, 8};
 	int inferred[] = {4, 5, 6};

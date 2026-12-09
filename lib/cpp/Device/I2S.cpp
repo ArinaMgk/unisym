@@ -90,8 +90,44 @@ namespace uni {
 		return true;
 	}
 
-	// AKA HAL_I2S_Init (register configuration + platform prescaler computation)
 	bool I2S_HARD::canMode() {
+		if (id < 1 || id > 3) return false;
+		if (lock || state == I2SXState::BusyTX || state == I2SXState::BusyRX ||
+			state == I2SXState::BusyTxRx || state == I2SXState::Abort) return false;
+		if (state == I2SXState::Reset) return true;
+		bool clock_enabled;
+		#if defined(_MCU_STM32H7x)
+		clock_enabled = id == 1 ? RCC[RCCReg::APB2ENR].bitof(12) :
+			RCC[RCCReg::APB1LENR].bitof(id == 2 ? 14 : 15);
+		#else
+		clock_enabled = id == 1 ? RCC[RCCReg::MP_APB2ENSETR].bitof(8) :
+			RCC[RCCReg::MP_APB1ENSETR].bitof(id == 2 ? 11 : 12);
+		#endif
+		if (clock_enabled) {
+			// SPI and I2S share the register block; never tear down the other personality.
+			if (!self[SPIReg::I2SCFGR].bitof(SPI_I2SCFGR_I2SMOD_Pos)) return false;
+			if (self[SPIReg::CFG1].bitof(SPI_CFG1_TXDMAEN_Pos) || self[SPIReg::CFG1].bitof(SPI_CFG1_RXDMAEN_Pos)) return false;
+			enAble(false);
+			self[SPIReg::IER] = 0;
+			self[SPIReg::CR1] = 0;
+			self[SPIReg::CR2] = 0;
+			self[SPIReg::CFG1] = 0;
+			self[SPIReg::CFG2] = 0;
+			self[SPIReg::I2SCFGR] = 0;
+			self[SPIReg::IFCR] = SPI_IFCR_EOTC | SPI_IFCR_TXTFC | SPI_IFCR_UDRC | SPI_IFCR_OVRC | SPI_IFCR_MODFC | SPI_IFCR_TIFREC;
+		}
+		tx_buff = nullptr; rx_buff = nullptr;
+		tx_size = tx_count = rx_size = rx_count = 0;
+		i2scfg_cur = 0;
+		error_code = 0;
+		state = I2SXState::Reset;
+		return true;
+	}
+
+	// AKA HAL_I2S_Init (register configuration + platform prescaler computation)
+	bool I2S_HARD::setMode() {
+		if (lock || state == I2SXState::BusyTX || state == I2SXState::BusyRX ||
+			state == I2SXState::BusyTxRx || state == I2SXState::Abort) return false;
 		if (!enClock()) return false;
 		stduint i2sdiv = 2, i2sodd = 0;
 

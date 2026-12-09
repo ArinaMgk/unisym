@@ -44,6 +44,7 @@ struct Token {
 	bool leading_space = false;
 	bool line_start = false;
 	uni::String source_name; // Source file whose spelling produced this token.
+	stduint source_id = 0;
 	uni::Vector<uni::String> unavailable_macros; // Expansion exclusions inherited from macro replacement.
 };
 
@@ -97,6 +98,7 @@ private:
 
 	FrontendCDiagnostics diagnostics;
 	const FrontendCTargetInfo* target = nullptr;
+	FrontendCStandard standard = FrontendCLatestStandard;
 	const uni::Vector<uni::String>* include_paths = nullptr;
 	uni::Vector<Macro> macros;
 	uni::Vector<ConditionalFrame> conditionals;
@@ -157,13 +159,15 @@ private:
 
 	bool Materialize(const uni::Vector<Token>& input, uni::Dchain& output) const;
 	bool ProcessSource(uni::IstreamTrait& input, uni::Vector<Token>& output,
-		const char* source_name, stduint include_depth);
+		const char* source_name, stduint source_id, stduint include_depth);
 
 public:
 	Preprocessor(const FrontendCDiagnostics& diagnostic_output,
 		const FrontendCTargetInfo& target_information,
+		FrontendCStandard language_standard,
 		const uni::Vector<uni::String>& header_paths) :
 		diagnostics(diagnostic_output), target(&target_information),
+		standard(language_standard),
 		include_paths(&header_paths) {}
 
 	bool Process(uni::IstreamTrait& input, uni::Dchain& output);

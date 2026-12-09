@@ -12,10 +12,16 @@
 #define FIRST(first, ...) first
 #define REDIRECT TARGET
 #define TARGET(value) value
-#define ALICE_HEADER "../../../../inc/c/system/alice.h"
+#define STDINC_HEADER "../../../../inc/c/stdinc.h"
 
-#include ALICE_HEADER
-#include "../../../../inc/c/system/alice.h"
+#include STDINC_HEADER
+#include "../../../../inc/c/stdinc.h"
+
+#if __STDC_VERSION__ == 201112L
+	#define STANDARD_VERSION_CHECK 1
+#else
+	#define STANDARD_VERSION_CHECK 0
+#endif
 
 #if defined(BASE) && defined NEXT && NEXT == 4
 	#define SELECTED 10
@@ -50,5 +56,5 @@ int main(void) {
 	int MAKE_NAME(local, _value) = TWICE(2);
 	return SELECTED + EXTRA + local_value +
 		FIRST(3, 100) + REDIRECT(5) + STRINGIFY(ok)[0] - 'o' + _BYTE_BITS_ +
-		TARGET_SIZE_CHECK;
+		TARGET_SIZE_CHECK + STANDARD_VERSION_CHECK;
 }

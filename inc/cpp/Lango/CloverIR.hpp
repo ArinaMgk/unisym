@@ -57,6 +57,7 @@ struct TypeReference {
 	uni::String defined_name; // Named type without the leading @.
 	unsigned array_depth = 0; // Number of C-style array suffixes in array_counts.
 	stduint array_counts[MaxArrayDepth] = {}; // Outer-to-inner element counts.
+	bool has_unsized_array = false; // Only the outermost dimension may be [].
 
 	TypeReference() = default;
 	TypeReference(Type type) : scalar(type) {}
@@ -65,6 +66,7 @@ struct TypeReference {
 		bit_width = 0;
 		defined_name.Clear();
 		array_depth = 0;
+		has_unsized_array = false;
 		return *this;
 	}
 	bool IsBits() const { return bit_width != 0; }

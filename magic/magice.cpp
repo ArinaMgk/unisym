@@ -114,6 +114,8 @@ int magic(int argc, char** argv) {
 	rostr language_standard = nullptr;
 	MagicFrontend selected_frontend = MagicFrontend::C;
 	bool frontend_explicit = false;
+	bool systemverilog_explicit = false;
+	bool has_systemverilog_suffix = false;
 	bool language_standard_explicit = false;
 	bool relocation_model_explicit = false;
 	bool inferred_frontend_available = false;
@@ -160,6 +162,8 @@ int magic(int argc, char** argv) {
 				return 1;
 			}
 			frontend_explicit = true;
+			systemverilog_explicit = selected_frontend == MagicFrontend::Verilog &&
+				StrCompare(argv[i] + 8, "verilog");
 		}
 		else if (!options_ended && !StrCompareN(argv[i], "--std=", 6)) {
 			language_standard = argv[i] + 6;
@@ -243,6 +247,10 @@ int magic(int argc, char** argv) {
 			MagicFrontend suffix_frontend;
 			if (FrontendFromPath(argv[i], suffix_frontend)) {
 				has_source_suffix = true;
+				stduint input_length = StrLength(argv[i]);
+				if (suffix_frontend == MagicFrontend::Verilog && input_length >= 3 &&
+					!StrCompareInsensitive(argv[i] + input_length - 3, ".sv"))
+					has_systemverilog_suffix = true;
 				if (!inferred_frontend_available) {
 					inferred_frontend = suffix_frontend;
 					inferred_frontend_available = true;
@@ -278,6 +286,9 @@ int magic(int argc, char** argv) {
 	}
 	const MagicFrontendInfo& frontend_info = FrontendInformation(selected_frontend);
 	if (!language_standard_explicit) language_standard = frontend_info.default_standard;
+	if (!language_standard_explicit && selected_frontend == MagicFrontend::Verilog &&
+		has_source_suffix && !has_systemverilog_suffix && !systemverilog_explicit)
+		language_standard = "verilog-subset";
 	if (selected_frontend == MagicFrontend::C) {
 		const char* unisym_include_root = getenv("uincpath");
 		if (unisym_include_root && unisym_include_root[0]) {

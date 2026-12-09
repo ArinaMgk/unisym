@@ -46,7 +46,7 @@ void  i1  i8  i16  i32  i64  f32  f64  f128  ptr
 `bN` 表示精确 N bit 的位向量，例如 `b3`、`b28`。数组类型采用 C 风格后缀；
 `i32[10][20]` 表示外层 10 个元素、每个元素再包含 20 个 `i32`，等价于
 LLVM IR 的 `[10 x [20 x i32]]`。数组后缀也可以用于命名类型，例如
-`@Point[4]`。
+`@Point[4]`。最外层 `[]` 表示长度未知，例如 `i32[][3]`；`[0]` 不是合法维度。未知长度数组可用于外部对象声明和 struct 的末尾具名数组成员，不能直接用于对象定义、`local` 分配或作为 `ptradd` 的步长类型。元素尺寸和对齐仍可确定，但整个未知长度数组不能求固定尺寸。
 
 struct/union 类型定义格式如下：
 
@@ -69,6 +69,8 @@ Clover 不自动插入 padding：struct 成员按照文本顺序从 bit 0 向高
 union 的所有成员都从 bit 0 开始。struct 的成员尺寸总和、union 的最大成员尺寸
 必须与显式 `size` 相同，因此前端必须把 ABI padding 转换为匿名成员。
 `align` 只规定该类型对象的起始地址对齐，不改变任何成员位置。
+
+struct 的末尾具名数组成员可以使用 `[]`，前面须有其他具名成员；它的偏移仍由前面的显式成员序列决定，不增加固定元素存储。此时 `size` 表示对象固定部分的存储尺寸，可以大于末尾数组的起始偏移，以保留源布局的尾部空间；Clover 不据此调整成员偏移或插入 padding。
 
 广义 Clover 允许继续增加领域类型。Hard IR 使用同一个 `bN` 表示二态硬件位向量；
 以后支持四态逻辑时，应使用独立类型表示未知值和高阻值。Exec IR 可引入客户地址、
@@ -166,9 +168,9 @@ mgc [options] input...
 | `--emit-ast` | 输出前端 AST |
 | `--relocation-model=MODEL` | 在 Clover IR 中记录 `static`、`pic` 或 `pie` 模式 |
 | `--lango=c` | 选择生成 Soft IR 的 C 前端 |
-| `--lango=systemverilog`、`--lango=sv` | 选择生成 Hard IR 的 SystemVerilog 前端 |
-| `--std=c99` | 选择 C99 子集 |
-| `--std=systemverilog-subset` | 选择当前 SystemVerilog 可综合子集 |
+| `--lango=verilog` | 选择生成 Hard IR 的 (System)Verilog 前端；兼容入口为 `systemverilog`、`sv` |
+| `--std=c99`、`--std=c11` | 选择 C 前端语言标准；默认使用当前已支持的最新标准 C11 |
+| `--std=verilog-subset`、`--std=systemverilog-subset` | 选择 Verilog 或 SystemVerilog 可综合子集 |
 | `-march=ARCH` | 选择目标架构：`x86`、`riscv`、`arm32` 或 `arm64` |
 | `-mbits=32/64` | 选择目标机器位宽；会影响前端的目标宏和 C 指针宽度 |
 | `-minst=ISA` | 指定目标指令集；具体取值由目标架构解释，例如 RISC-V 的 `im`、`imfd` |
@@ -181,7 +183,7 @@ mgc [options] input...
 | `-h`、`--help` | 显示帮助信息 |
 | `--` | 结束命令选项解析 |
 
-前端选择顺序为：`--lango`、输入文件后缀、默认 C 前端；`.c` 和 `.sv` 分别选择 C 与 SystemVerilog 前端，单次自动推断不能混用不同前端的文件。源文件默认输出 AST，命令行源码默认输出 Clover IR。`-F` 选项由当前前端解释并严格验证。C 前端的头文件搜索、数据模型、预定义宏及 C99 子集见 [C 前端用户手册](clover-c.zh.md)。`mgc` 将已指定的目标配置写入 Clover IR；`clover-riscv` 优先采用 IR 中的配置，并对显式命令行配置进行冲突校验。旧 IR 未记录目标字段时，后端沿用默认目标或命令行指定值。`--relocation-model` 只适用于生成 Soft IR 的前端。
+前端选择顺序为：`--lango`、输入文件后缀、默认 C 前端；`.c` 选择 C 前端，`.v/.sv` 选择统一的 `verilog` 前端，单次自动推断不能混用不同前端的文件。未指定 `--std` 时，`.v` 使用 Verilog 子集，`.sv` 或 `systemverilog`/`sv` 兼容入口使用 SystemVerilog 子集；同次输入含 `.v` 和 `.sv` 时整体使用 SystemVerilog 子集。源文件默认输出 AST，命令行源码默认输出 Clover IR。`-F` 选项由当前前端解释并严格验证。C 前端的头文件搜索、数据模型、预定义宏及 C99/C11 子集见 [C 前端用户手册](clover-c.zh.md)；硬件前端模式及限制见 [(System)Verilog 前端说明](../hwdesc-zh/hwdesc.zh.md)。`mgc` 将已指定的目标配置写入 Clover IR；`clover-riscv` 优先采用 IR 中的配置，并对显式命令行配置进行冲突校验。旧 IR 未记录目标字段时，后端沿用默认目标或命令行指定值。`--relocation-model` 只适用于生成 Soft IR 的前端。
 
 `clover-riscv` 的命令格式：
 
@@ -377,6 +379,7 @@ declare func @putchar(i32) -> i32
 %buffer = local i8, 24 align 8
 stackrestore %stack_marker
 global @counter i32 = 0
+declare global @external_values i32[] align 4
 internal global @private_counter i32 = 0
 global @points @Point[4] align 4 = 0
 global @handler ptr align 8 = @handle

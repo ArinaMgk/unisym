@@ -172,6 +172,8 @@ public:
 		Nnode* res = Append(StrHeap(tn->addr), false, 0, tn->type);
 		res->GetTnodeField()->col = tn->col;
 		res->GetTnodeField()->row = tn->row;
+		res->GetTnodeField()->source_file =
+			((TnodeField*)((byte*)tn + sizeof(Dnode)))->source_file;
 		return res;
 	}
 	//

@@ -3,7 +3,38 @@
 // Codifiers: @ArinaMgk
 // Copyright: UNISYM, under Apache License 2.0
 
+static int select_value(int condition, int left, int right) {
+	return condition ? left : right;
+}
+
+static int select_expression(int condition, int left, int right) {
+	if (condition) return left ? right + left : left;
+	else return right ? left + right : right;
+}
+
+static char* select_element(char* text, long index, unsigned long length) {
+	return (index < 0) ? text + length + index : text + index;
+}
+
+static int return_comma(int condition, int left, int right) {
+	return left++, condition ? left : right;
+}
+
+static int compare_pointer_qualifiers(int* left, const int* right) {
+	return left == right;
+}
+
+static int compare_object_void_pointer(const void* left, const int* right) {
+	return left == right;
+}
+
 int main() {
+	char text[] = "abc";
+	if (select_value(1, 3, 7) != 3 || select_value(0, 3, 7) != 7 ||
+		select_expression(1, 3, 7) != 10 || select_expression(0, 3, 7) != 10 ||
+		*select_element(text, -1, 3) != 'c' || *select_element(text, 1, 3) != 'b' ||
+		return_comma(1, 3, 7) != 4 || return_comma(0, 3, 7) != 7)
+		return 200;
 	int score = 0;
 	int value;
 	int left;
@@ -12,6 +43,8 @@ int main() {
 	char byte;
 	int values[3] = {2, 4, 6};
 	int* pointer = values;
+	int* next_pointer;
+	const int* const_next_pointer;
 	int comma_values[2] = {(1, 2), 3};
 
 	score = score + (20 - 13 + 12 == 19);
@@ -80,11 +113,25 @@ int main() {
 	(*pointer++) += 3;
 	score = score + (values[0] == 5);
 	score = score + (*pointer == 4);
+	next_pointer = values + 1;
+	const_next_pointer = next_pointer;
 	pointer += 1;
 	score = score + (*pointer == 6);
 	pointer -= 1;
 	score = score + (*pointer == 4);
 	score = score + (!pointer == 0);
+	score = score + (&values[0] < next_pointer);
+	score = score + (next_pointer > &values[0]);
+	score = score + (&values[0] <= next_pointer);
+	score = score + (next_pointer >= &values[0]);
+	score = score + (&values[0] != next_pointer);
+	score = score + (next_pointer == const_next_pointer);
+	score = score + compare_pointer_qualifiers(next_pointer,
+		const_next_pointer);
+	score = score + compare_object_void_pointer((const void*)next_pointer,
+		next_pointer);
+	score = score + (pointer != 0);
+	score = score + ((int*)0 == (1 - 1));
 	score = score + ((value *= 4) == 12);
 	left = 1;
 	right = 3;

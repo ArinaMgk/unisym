@@ -117,6 +117,9 @@ namespace uni {
 		const DMAStream* getRxDMA() const { return hdmarx; }
 
 		Reference operator[](SAIReg reg);
+		// Apply the stored configuration; parameter setters alone do not initialize hardware.
+		bool setMode();
+		// Deinitialize an idle instance; stop transfers first. Shared RCC clocks remain caller-owned.
 		bool canMode();
 		bool enAble(bool ena = true);
 

@@ -161,6 +161,8 @@ static bool ParseOperatorGroup(uni::Nnode*& head, uni::NnodeChain* nc, uni::Toke
 						((uni::mag_node_t*)getExfield(*crt))->bind = tmpop->bindfn;
 					}
 					crt->GetTnodeField()->col = tmp->GetTnodeField()->col;
+					crt->GetTnodeField()->source_file =
+						tmp->GetTnodeField()->source_file;
 					nc->Remove(tmp);
 					for (Nnode* subf = crt->subf; subf; subf = subf->next) {
 						if (!ParseOperatorGroup(subf, nc, tog, exist_sym, LR_but_RL, condi)) return false;

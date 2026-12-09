@@ -169,7 +169,8 @@ namespace {
 				}
 				if (!closed) {
 					diagnostics.Report(DiagnosticStage::Preprocessor,
-						"unterminated block comment", opening.row, opening.column);
+						"unterminated block comment", diagnostics.source_id,
+						opening.row, opening.column);
 					return false;
 				}
 				continue;
@@ -224,7 +225,8 @@ namespace {
 				if (!closed) {
 					diagnostics.Report(DiagnosticStage::Preprocessor,
 						quote == '"' ? "unterminated string literal" :
-						"unterminated character constant", token.row, token.column);
+						"unterminated character constant", diagnostics.source_id,
+						token.row, token.column);
 					return false;
 				}
 			}

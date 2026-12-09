@@ -70,34 +70,6 @@ namespace clover {
 			return true;
 		}
 
-		bool ParseGlobalConstant(uni::Nnode* node,
-			const FrontendCTargetInfo& target,
-			const uni::Vector<FrontendCEnumerator>& constants, stdsint& value) {
-			if (!node) return false;
-			while (node->type == tok_func && !node->addr && node->subf &&
-				!node->subf->next) node = node->subf;
-			if (node->type == tok_number) {
-				FrontendCType type;
-				return ParseIntegerLiteral(node->addr, target, value, type);
-			}
-			if (node->type == ToToken(FrontendCToken::CharacterLiteral))
-				return ParseCharacterLiteral(node->addr, target, value);
-			if (node->type == tok_identy) {
-				const FrontendCEnumerator* constant = FindConstant(constants, node->addr);
-				if (!constant) return false;
-				value = constant->value;
-				return true;
-			}
-			if (node->type == tok_func && node->addr && node->subf &&
-				!node->subf->next && !StrCompare(node->addr, "OP@PRENEGA")) {
-				if (!ParseGlobalConstant(
-					node->subf, target, constants, value)) return false;
-				value = -value;
-				return true;
-			}
-			return false;
-		}
-
 		bool EncodeFloatingConstant(double value, const FrontendCType& destination,
 			stdsint& bits) {
 			if (destination.scalar_kind == FrontendCScalarKind::Float) {
@@ -117,15 +89,23 @@ namespace clover {
 
 		bool ParseGlobalFloatingConstant(uni::Nnode* node,
 			const FrontendCTargetInfo& target,
-			const uni::Vector<FrontendCEnumerator>& constants,
+			const FrontendCTypeInfo& type_info,
 			const FrontendCType& destination, stdsint& bits,
 			stdsint& high_bits) {
 			if (!node) return false;
+			// Fold integer operators before conversion to float/double: -1U is unsigned arithmetic, not the floating-point negation of 1.
+			frontend_c_detail::NumericConstant integer_constant;
+			if (destination.scalar_kind != FrontendCScalarKind::LongDouble &&
+				frontend_c_detail::EvaluateNumericConstant(node, target, type_info,
+					integer_constant, nullptr, false) && integer_constant.type.IsInteger())
+				return EncodeFloatingConstant(integer_constant.type.is_signed ?
+					(double)frontend_c_detail::SignedConstantValue(integer_constant, target) :
+					(double)integer_constant.bits, destination, bits);
 			while (node->type == tok_func && !node->addr && node->subf &&
 				!node->subf->next) node = node->subf;
 			if (node->type == tok_func && node->addr && node->subf &&
 				!node->subf->next && !StrCompare(node->addr, "OP@PRENEGA")) {
-				if (!ParseGlobalFloatingConstant(node->subf, target, constants,
+				if (!ParseGlobalFloatingConstant(node->subf, target, type_info,
 					destination, bits, high_bits)) return false;
 				if (destination.scalar_kind == FrontendCScalarKind::LongDouble)
 					high_bits ^= (stdsint)UINT64_C(0x8000000000000000);
@@ -158,9 +138,12 @@ namespace clover {
 				value = source_type.is_signed ? (double)integer : (double)(uint64)integer;
 				return EncodeFloatingConstant(value, destination, bits);
 			}
-			stdsint integer;
-			if (!ParseGlobalConstant(node, target, constants, integer)) return false;
-			return EncodeFloatingConstant((double)integer, destination, bits);
+			frontend_c_detail::NumericConstant integer;
+			if (!frontend_c_detail::EvaluateNumericConstant(node, target, type_info,
+				integer, nullptr, false) || !integer.type.IsInteger()) return false;
+			return EncodeFloatingConstant(integer.type.is_signed ?
+				(double)frontend_c_detail::SignedConstantValue(integer, target) :
+				(double)integer.bits, destination, bits);
 		}
 
 		FrontendCGlobal* FindGlobal(uni::Vector<FrontendCGlobal>& globals,
@@ -300,19 +283,9 @@ namespace clover {
 				return type.PrependLayer(layer);
 			}
 
-			const FrontendCRecordMember* FindMember(
-				const FrontendCType& type, const char* name) const {
-				if (!type.IsRecord() || !name) return nullptr;
-				const FrontendCRecord* record = type_info.GetRecord(type.record_id);
-				if (!record || !record->complete) return nullptr;
-				for (const FrontendCRecordMember& member : record->members)
-					if (!StrCompare(member.name.reference(), name)) return &member;
-				return nullptr;
-			}
-
 			FrontendCType MemberType(const FrontendCType& record_type,
-				const FrontendCRecordMember& member) const {
-				FrontendCType type = member.type;
+				const FrontendCType& member_type) const {
+				FrontendCType type = member_type;
 				if (record_type.IsConstObject()) {
 					if (type.IsPointer()) type.layers[0].qualifiers.is_const = true;
 					else type.base_qualifiers.is_const = true;
@@ -341,15 +314,17 @@ namespace clover {
 					return true;
 				}
 				if (designator->type != tok_identy || !designator->addr) return false;
-				const FrontendCRecordMember* member =
-					FindMember(record_type, designator->addr);
+				FrontendCResolvedMember resolved;
+				if (!type_info.ResolveRecordMember(record_type,
+					designator->addr, resolved)) return false;
+				const FrontendCRecordMember* member = resolved.member;
 				if (!member || member->is_bit_field ||
-					member->offset_bits % target.char_bits) return false;
-				stduint unsigned_offset = member->offset_bits / target.char_bits;
+					resolved.offset_bits % target.char_bits) return false;
+				stduint unsigned_offset = resolved.offset_bits / target.char_bits;
 				stdsint offset = (stdsint)unsigned_offset;
 				if (offset < 0 || (stduint)offset != unsigned_offset ||
 					!AddOffset(base, offset)) return false;
-				base.type = MemberType(record_type, *member);
+				base.type = MemberType(record_type, resolved.type);
 				value = base;
 				return true;
 			}
@@ -637,6 +612,7 @@ namespace clover {
 			initialized_global.initializer_values.Clear();
 			initialized_global.initializer_fragments.Clear();
 			bool initializer_valid;
+			frontend_c_detail::ConstantFailure failure;
 			if (type.IsArray() || type.IsRecord())
 				initializer_valid = BuildStaticObjectInitializer(initialized_global,
 					type, initializer_node, target, type_info, constants,
@@ -645,7 +621,7 @@ namespace clover {
 				StaticScalarInitializer initializer;
 				initializer_valid = ParseStaticScalarInitializer(initializer_node,
 					type, target, type_info, constants, diagnostics, context,
-					initializer);
+					initializer, &failure);
 				if (initializer_valid) {
 					initialized_global.initializer = initializer.low;
 					initialized_global.initializer_high = initializer.high;
@@ -655,7 +631,8 @@ namespace clover {
 			}
 			if (!initializer_valid) {
 				if (!type.IsArray() && !type.IsRecord()) diagnostics.Report(DiagnosticStage::Lowering,
-					"global initializer must be a constant expression", initializer_node);
+					failure.message ? failure.message : "global initializer must be a constant expression",
+					failure.node ? failure.node : initializer_node);
 				return false;
 			}
 			if (!type.IsArray() && type.integer_rank == FrontendCIntegerRank::Bool &&
@@ -1229,15 +1206,32 @@ namespace clover {
 		const uni::Vector<FrontendCEnumerator>& constants,
 		const FrontendCDiagnostics& diagnostics,
 		const StaticInitializerContext& context,
-		StaticScalarInitializer& initializer) {
+		StaticScalarInitializer& initializer, frontend_c_detail::ConstantFailure* failure) {
 		initializer = StaticScalarInitializer();
 		if (destination.IsFloating())
-			return ParseGlobalFloatingConstant(node, target, constants,
+			return ParseGlobalFloatingConstant(node, target, type_info,
 				destination, initializer.low, initializer.high);
+		frontend_c_detail::NumericConstant numeric;
+		if (frontend_c_detail::EvaluateNumericConstant(node, target, type_info, numeric, failure)) {
+			bool compatible = destination.IsPointer() ?
+				(numeric.type.IsPointer() ? destination.CanAssignFrom(numeric.type) : !numeric.bits) :
+				destination.IsInteger() && (numeric.type.IsArithmetic() ||
+					destination.integer_rank == FrontendCIntegerRank::Bool);
+			if (!compatible) return false;
+			bool floating = numeric.type.IsFloating();
+			if (!frontend_c_detail::ConvertNumericConstant(numeric, destination, target)) {
+				if (floating && failure) {
+					failure->message = "floating constant is out of range for integer type";
+					failure->node = node;
+				}
+				return false;
+			}
+			initializer.low = (stdsint)(numeric.type.IsInteger() && numeric.type.is_signed ?
+				(uint64)frontend_c_detail::SignedConstantValue(numeric, target) : numeric.bits);
+			return true;
+		}
+		if (failure && failure->message) return false;
 		if (destination.IsPointer()) {
-			stdsint integer;
-			if (ParseGlobalConstant(node, target, constants, integer) && !integer)
-				return true;
 			StaticAddressEvaluator evaluator(target, type_info, constants,
 				diagnostics, context);
 			StaticAddressValue address;
@@ -1247,19 +1241,8 @@ namespace clover {
 				initializer.addend = address.addend;
 				return true;
 			}
-			uni::Nnode* cast = StripGroupedExpression(node);
-			if (!cast || cast->type != tok_func || !cast->addr ||
-				StrCompare(cast->addr, "OP@CAST") || !cast->subf ||
-				cast->subf->next) return false;
-			const FrontendCType* cast_type = type_info.Find(cast);
-			if (!cast_type || !cast_type->IsPointer() ||
-				!frontend_c_detail::EvaluateIntegerConstant(cast->subf,
-					target, type_info, integer)) return false;
-			initializer.low = integer;
-			return destination.CanAssignFrom(*cast_type);
 		}
-		return destination.IsInteger() &&
-			ParseGlobalConstant(node, target, constants, initializer.low);
+		return false;
 	}
 
 }

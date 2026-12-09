@@ -1,21 +1,22 @@
-# SystemVerilog 前端与 Clover Hard IR
+# (System)Verilog 前端与 Clover Hard IR
 
-当前 SystemVerilog 前端用于建立从硬件描述源代码到 Clover Hard IR 的最小可综合闭环。它不是完整的 IEEE SystemVerilog 编译器，也不实现四态事件仿真。
+当前 Verilog 前端统一承载 Verilog 和 SystemVerilog 的最小可综合子集，生成 Clover Hard IR。它不实现完整的 IEEE 1364/1800 语言及四态事件仿真。
 
 ## 使用
 
-`.sv` 后缀会自动选择 SystemVerilog 前端，也可以显式使用 `--lango=systemverilog` 或 `--lango=sv`：
+`.v` 和 `.sv` 后缀会自动选择 `verilog` 前端，也可以显式使用 `--lango=verilog`。`--lango=systemverilog` 和 `--lango=sv` 保留为选择该前端并默认使用 SystemVerilog 子集的兼容入口：
 
 ```text
 mgc --emit-ir add1.sv
-mgc --lango=systemverilog --emit-ir add1.sv -o add1.ir
+mgc --lango=verilog --emit-ir add1.sv -o add1.ir
+mgc --lango=verilog --std=verilog-subset --emit-ir add1.v
 ```
 
-当前标准名称为 `systemverilog-subset`。未指定 `--std` 时自动使用该名称；也接受 `--std=systemverilog` 作为别名。
+当前 `--std` 接受 `verilog-subset` 和 `systemverilog-subset`，分别接受 `verilog` 和 `systemverilog` 作为别名。这些名称表示已实现的子集模式，不宣称完整支持某个 IEEE 年份版本。显式 `--std` 优先于前端别名及文件后缀；否则，`.v` 使用 Verilog 子集，`.sv`、无后缀命令行源码或 `systemverilog`/`sv` 入口使用 SystemVerilog 子集。同次输入含 `.v` 和 `.sv` 时整体使用 SystemVerilog 子集。
 
 ## 支持的源语言子集
 
-当前支持 ANSI 风格模块端口、`input`、`output`、`inout`、`logic`、`[N:0]` 二态位宽、十进制非负整数、标识符、二元加法和 `assign` 连续赋值。位宽范围为 1 至 64 位。
+当前支持 ANSI 风格模块端口、`input`、`output`、`inout`、隐式 net 或显式 `wire` 端口、`[N:0]` 二态位宽、十进制非负整数、标识符、二元加法和 `assign` 连续赋值。SystemVerilog 模式额外允许端口声明使用 `logic`；Verilog 模式明确拒绝该类型。位宽范围为 1 至 64 位。
 
 ```systemverilog
 module add1(
@@ -47,7 +48,7 @@ Clover `{endian}` 描述多字节内存值，默认 little endian；它不定义
 
 ## 当前限制
 
-当前不支持 `wire`、`reg`、有符号类型、位选择、切片、拼接、packed struct、减法及其他运算符、`always`、`always_comb`、`always_ff`、阻塞或非阻塞过程赋值、时钟和触发沿、parameter、generate、模块实例、interface、package、预处理指令、四态 `X/Z` 值及事件调度。当前支持的 `[N:0]` 端口范围从右界 0 开始，降低为 `b(N+1)` 时保持索引 0 对应 bit 0；其他范围方向尚未实现。一个 output 或 inout 端口只能有一个连续驱动。
+当前不支持模块体内的独立 `wire` 声明、`reg`、有符号类型、位选择、切片、拼接、packed struct、减法及其他运算符、`always`、`always_comb`、`always_ff`、阻塞或非阻塞过程赋值、时钟和触发沿、parameter、generate、模块实例、interface、package、预处理指令、四态 `X/Z` 值及事件调度。当前支持的 `[N:0]` 端口范围从右界 0 开始，降低为 `b(N+1)` 时保持索引 0 对应 bit 0；其他范围方向尚未实现。一个 output 或 inout 端口只能有一个连续驱动。
 
 SystemVerilog `logic` 在当前子集中降低为二态 `bN`。这只适用于当前可综合子集；以后实现四态仿真时必须增加独立类型和对应操作，不能把未知值或高阻值继续表示成普通 `bN`。
 

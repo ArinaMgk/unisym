@@ -221,8 +221,39 @@ namespace uni {
 		return true;
 	}
 
-	// AKA HAL_SAI_Init
 	bool SAI_Block::canMode() {
+		if (id < 1 || id > 2 || (block != 1 && block != 2) || sai_base != sai_addr[id - 1]) return false;
+		if (lock || dma_stream || state == SAIXState::Busy || state == SAIXState::BusyTX || state == SAIXState::BusyRX) return false;
+		if (state == SAIXState::Reset) return true;
+		#if defined(_MCU_STM32H7x)
+		const bool clock_enabled = SAI[id].isAble();
+		#else
+		const bool clock_enabled = RCC[RCCReg::MP_APB2ENSETR].bitof(id == 1 ? 16 : 17);
+		#endif
+		if (clock_enabled) {
+			if (self[SAIReg::CR1].bitof(SAI_xCR1_DMAEN_Pos)) return false;
+			DisableSai();
+			if (self[SAIReg::CR1].bitof(SAI_xCR1_SAIEN_Pos)) return false;
+			self[SAIReg::IMR] = 0;
+			self[SAIReg::CR2].setof(SAI_xCR2_FFLUSH_Pos);
+			self[SAIReg::CLRFR] = 0xFFFFFFFFU;
+			self[SAIReg::CR1] = 0;
+			self[SAIReg::CR2] = 0;
+			self[SAIReg::FRCR] = 0;
+			self[SAIReg::SLOTR] = 0;
+		}
+		// GCR, PDM configuration, shared IRQ and RCC also serve the sibling block.
+		tx_buff = nullptr; rx_buff = nullptr;
+		tx_size = tx_count = rx_size = rx_count = 0;
+		mute_handler = nullptr;
+		error_code = 0;
+		state = SAIXState::Reset;
+		return true;
+	}
+
+	// AKA HAL_SAI_Init
+	bool SAI_Block::setMode() {
+		if (lock || dma_stream || state == SAIXState::Busy || state == SAIXState::BusyTX || state == SAIXState::BusyRX) return false;
 		uint32 tmpgcr = 0;
 		uint32 syncen = 0;
 		uint32 ckstr = 0;

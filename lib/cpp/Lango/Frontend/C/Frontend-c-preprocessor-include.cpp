@@ -129,8 +129,14 @@ bool Preprocessor::HandleInclude(const uni::Vector<Token>& input,
 		message += header;
 		return Report(message.reference(), directive);
 	}
+	stduint source_id = diagnostics.source_map ? diagnostics.source_map->Add(
+		resolved, directive.source_id, directive.row, directive.column) : 0;
+	if (diagnostics.source_map && !source_id) {
+		delete file;
+		return Report("not enough memory while recording included source", directive);
+	}
 	bool success = ProcessSource(*file, output,
-		resolved.reference(), include_depth + 1);
+		resolved.reference(), source_id, include_depth + 1);
 	delete file;
 	return success;
 }

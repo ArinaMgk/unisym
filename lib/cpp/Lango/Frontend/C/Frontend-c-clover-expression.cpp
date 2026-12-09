@@ -22,6 +22,52 @@
 #include "../../../../../inc/cpp/Lango/Frontend/C/Frontend-c-clover-internal.hpp"
 
 namespace clover::frontend_c_internal {
+	namespace {
+		bool IsComparisonOperator(const char* operation) {
+			return !StrCompare(operation, "OP@JEQUAL") ||
+				!StrCompare(operation, "OP@JNOTEQ") ||
+				!StrCompare(operation, "OP@JBELOW") ||
+				!StrCompare(operation, "OP@JBEEQU") ||
+				!StrCompare(operation, "OP@JGREAT") ||
+				!StrCompare(operation, "OP@JGREQU");
+		}
+
+		bool IsEqualityOperator(const char* operation) {
+			return !StrCompare(operation, "OP@JEQUAL") ||
+				!StrCompare(operation, "OP@JNOTEQ");
+		}
+
+		void RemoveTopLevelQualifier(FrontendCType& type) {
+			if (type.layer_count) type.layers[0].qualifiers.is_const = false;
+			else type.base_qualifiers.is_const = false;
+		}
+
+		bool IsObjectType(const FrontendCType& type) {
+			return !type.IsVoid() && !type.IsFunction();
+		}
+
+		bool PointerTargetsCompatible(const FrontendCType& left,
+			const FrontendCType& right, bool equality) {
+			if (!left.IsPointer() || !right.IsPointer()) return false;
+			FrontendCType left_target = left.DereferenceType();
+			FrontendCType right_target = right.DereferenceType();
+			if (left_target.IsVoid() || right_target.IsVoid()) {
+				if (left_target.IsVoid() && right_target.IsVoid()) return true;
+				return equality && (left_target.IsVoid() ?
+					IsObjectType(right_target) : IsObjectType(left_target));
+			}
+			if (left_target.IsFunction() || right_target.IsFunction()) {
+				if (!equality || !left_target.IsFunction() ||
+					!right_target.IsFunction()) return false;
+				RemoveTopLevelQualifier(left_target);
+				RemoveTopLevelQualifier(right_target);
+				return left_target.IsCompatible(right_target);
+			}
+			RemoveTopLevelQualifier(left_target);
+			RemoveTopLevelQualifier(right_target);
+			return left_target.IsCompatible(right_target);
+		}
+	}
 
 	stduint GreatestCommonDivisor(stduint left, stduint right) {
 		while (right) {
@@ -289,11 +335,15 @@ namespace clover::frontend_c_internal {
 	LoweredValue FunctionBuilder::ToRValue(LoweredValue lowered, const uni::Nnode* node) {
 		if (lowered.valid &&
 			(lowered.type.IsArray() || lowered.type.IsFunction())) {
+			// C99 6.3.2.1: converting a register array to a pointer has undefined behavior.
+			if (lowered.type.IsArray() && lowered.is_register_object)
+				return Error("register array cannot be converted to a pointer", node);
 			if (lowered.type.IsArray() && lowered.runtime_shape_id)
 				lowered.runtime_dimension++;
 			lowered.type = lowered.type.DecayType();
 			lowered.is_lvalue = false;
 			lowered.is_address_value = false;
+			lowered.is_register_object = false;
 			return lowered;
 		}
 		if (lowered.valid && lowered.type.IsRecord()) {
@@ -301,6 +351,7 @@ namespace clover::frontend_c_internal {
 				return Error("record value has no object representation", node);
 			lowered.is_lvalue = false;
 			lowered.is_address_value = true;
+			lowered.is_register_object = false;
 			return lowered;
 		}
 		if (!lowered.valid ||
@@ -309,6 +360,7 @@ namespace clover::frontend_c_internal {
 			lowered.alignment);
 		lowered.is_lvalue = false;
 		lowered.is_address_value = false;
+		lowered.is_register_object = false;
 		// Pointer alignment is not encoded in a loaded pointer value yet.
 		lowered.alignment = lowered.type.IsPointer() ? 1 : 0;
 		return lowered;
@@ -316,7 +368,8 @@ namespace clover::frontend_c_internal {
 
 	Value FunctionBuilder::AsCondition(LoweredValue lowered, const uni::Nnode* node) {
 		lowered = ToRValue(lowered, node);
-		if (!lowered.valid || !lowered.type.IsScalar()) {
+		if (!lowered.valid) return lowered.value;
+		if (!lowered.type.IsScalar()) {
 			Error("condition requires a scalar expression", node);
 			return lowered.value;
 		}
@@ -729,9 +782,12 @@ namespace clover::frontend_c_internal {
 	}
 
 	LoweredValue FunctionBuilder::LowerSubscriptOperands(LoweredValue left,
-		uni::Nnode* left_node, uni::Nnode* right_node, uni::Nnode* node) {
+		uni::Nnode* left_node, uni::Nnode* right_node, uni::Nnode* node,
+		LoweredValue pre_lowered_right) {
 		left = ToRValue(left, left_node);
-		LoweredValue right = ToRValue(LowerExpression(right_node), right_node);
+		LoweredValue right = pre_lowered_right.valid ?
+			ToRValue(pre_lowered_right, right_node) :
+			ToRValue(LowerExpression(right_node), right_node);
 		if (!left.valid || !right.valid) return LoweredValue();
 		if (left.type.IsInteger() && right.type.IsPointer()) {
 			LoweredValue temporary = left;
@@ -754,25 +810,30 @@ namespace clover::frontend_c_internal {
 	LoweredValue FunctionBuilder::LowerSubscript(uni::Nnode* node) {
 		uni::Nnode* left_node = node->subf;
 		uni::Nnode* right_node = left_node ? left_node->next : nullptr;
-		if (!left_node || !right_node || right_node->next)
+		if (!left_node || !right_node)
 			return Error("array subscript requires two operands", node);
+		if (right_node->next) {
+			if (right_node->next->next || !right_node->addr ||
+				(StrCompare(right_node->addr, "OP@PREADD") &&
+					StrCompare(right_node->addr, "OP@PRESUB") &&
+					StrCompare(right_node->addr, "++") &&
+					StrCompare(right_node->addr, "--")))
+				return Error("array subscript requires two operands", node);
+			bool increment = !StrCompare(right_node->addr, "OP@PREADD") ||
+				!StrCompare(right_node->addr, "++");
+			LoweredValue index = LowerIncrement(right_node->next,
+				increment, true);
+			if (!index.valid) return index;
+			return LowerSubscriptOperands(LowerExpression(left_node),
+				left_node, right_node, node, index);
+		}
 		return LowerSubscriptOperands(LowerExpression(left_node),
 			left_node, right_node, node);
 	}
 
-	const FrontendCRecordMember* FunctionBuilder::FindRecordMember(
-		const FrontendCType& type, const char* name) const {
-		if (!type.IsRecord() || !name) return nullptr;
-		const FrontendCRecord* record = type_info->GetRecord(type.record_id);
-		if (!record || !record->complete) return nullptr;
-		for (const FrontendCRecordMember& member : record->members)
-			if (!StrCompare(member.name.reference(), name)) return &member;
-		return nullptr;
-	}
-
 	FrontendCType FunctionBuilder::MemberType(const FrontendCType& record_type,
-		const FrontendCRecordMember& member) const {
-		FrontendCType type = member.type;
+		const FrontendCType& member_type) const {
+		FrontendCType type = member_type;
 		if (record_type.IsConstObject()) {
 			if (type.IsPointer()) type.layers[0].qualifiers.is_const = true;
 			else type.base_qualifiers.is_const = true;
@@ -782,7 +843,7 @@ namespace clover::frontend_c_internal {
 
 	LoweredValue FunctionBuilder::LowerRecordMember(Value record_address,
 		const FrontendCType& record_type, stduint record_alignment,
-		bool record_is_lvalue, uni::Nnode* designator) {
+		bool record_is_lvalue, uni::Nnode* designator, bool is_register_object) {
 		if (!designator)
 			return Error("member access requires a member name", designator);
 		if (designator->type == tok_func && designator->addr &&
@@ -793,25 +854,29 @@ namespace clover::frontend_c_internal {
 				return Error("array subscript requires two operands", designator);
 			LoweredValue member = LowerRecordMember(
 				record_address, record_type, record_alignment,
-				record_is_lvalue, base);
+				record_is_lvalue, base, is_register_object);
 			if (!member.valid) return member;
 			return LowerSubscriptOperands(member, base, index, designator);
 		}
 		if (designator->type != tok_identy || !designator->addr)
 			return Error("member access requires a member name", designator);
-		const FrontendCRecordMember* member =
-			FindRecordMember(record_type, designator->addr);
+		FrontendCResolvedMember resolved;
+		if (!type_info->ResolveRecordMember(record_type,
+			designator->addr, resolved))
+			return Error("record has no such member", designator);
+		const FrontendCRecordMember* member = resolved.member;
 		if (!member) return Error("record has no such member", designator);
 		if (member->is_bit_field)
 			return Error("bit-field expressions are not supported yet", designator);
-		if (member->offset_bits % target->char_bits)
+		if (resolved.offset_bits % target->char_bits)
 			return Error("record member is not byte-addressable", designator);
 		Value address = EmitByteOffset(record_address,
-			member->offset_bits / target->char_bits);
-		return { address, true, MemberType(record_type, *member),
+			resolved.offset_bits / target->char_bits);
+		return { address, true, MemberType(record_type, resolved.type),
 			record_is_lvalue,
 			OffsetAlignment(record_alignment,
-				member->offset_bits / target->char_bits), !record_is_lvalue };
+				resolved.offset_bits / target->char_bits), !record_is_lvalue,
+			0, 0, is_register_object };
 	}
 
 	LoweredValue FunctionBuilder::LowerMember(uni::Nnode* node) {
@@ -825,7 +890,7 @@ namespace clover::frontend_c_internal {
 			!object.type.IsRecord())
 			return Error("member access requires a record object", object_node);
 		return LowerRecordMember(object.value, object.type,
-			object.alignment, object.is_lvalue, member_node);
+			object.alignment, object.is_lvalue, member_node, object.is_register_object);
 	}
 
 	LoweredValue FunctionBuilder::LowerPointerMember(uni::Nnode* node) {
@@ -1194,6 +1259,9 @@ namespace clover::frontend_c_internal {
 		if (!StrCompare(operation, "OP@PREADDR")) {
 			LoweredValue operand = LowerExpression(left_node);
 			if (!operand.valid) return operand;
+			// C99 6.5.3.2 excludes objects declared with register from unary '&'.
+			if (operand.is_register_object)
+				return Error("cannot take the address of a register object", left_node);
 			if (operand.type.IsFunction())
 				return { operand.value, true, operand.type.AddressType(), false,
 					operand.alignment };
@@ -1314,6 +1382,53 @@ namespace clover::frontend_c_internal {
 		LoweredValue left = LowerExpression(left_node);
 		LoweredValue right = LowerExpression(right_node);
 		if (!left.valid || !right.valid) return LoweredValue();
+
+		if (IsComparisonOperator(operation)) {
+			left = ToRValue(left, left_node);
+			right = ToRValue(right, right_node);
+			if (!left.valid || !right.valid) return LoweredValue();
+			if (left.type.IsPointer() || right.type.IsPointer()) {
+				bool equality = IsEqualityOperator(operation);
+				if (left.type.IsPointer() && right.type.IsPointer()) {
+					if (!PointerTargetsCompatible(left.type, right.type, equality))
+						return Error("incompatible pointer comparison", node);
+				}
+				else {
+					LoweredValue& integer = left.type.IsPointer() ? right : left;
+					uni::Nnode* integer_node = left.type.IsPointer() ? right_node : left_node;
+					frontend_c_detail::NumericConstant constant;
+					if (!equality || !integer.type.IsInteger() ||
+						!frontend_c_detail::EvaluateNumericConstant(integer_node,
+							*target, *type_info, constant, nullptr, false) ||
+						!constant.type.IsInteger() || constant.bits)
+						return Error("pointer comparison requires compatible pointer types or a null pointer constant", node);
+					Type integer_type = target->pointer_bits == 32 ? Type::I32 : Type::I64;
+					Value null_pointer = EmitConversion(Opcode::IntToPtr,
+						Type::Ptr, EmitTypedConst(integer_type, 0));
+					integer.value = null_pointer;
+					integer.type = left.type.IsPointer() ? left.type : right.type;
+				}
+
+				ICmpPredicate predicate;
+				if (!StrCompare(operation, "OP@JEQUAL")) predicate = ICmpPredicate::EQ;
+				else if (!StrCompare(operation, "OP@JNOTEQ")) predicate = ICmpPredicate::NE;
+				else if (!StrCompare(operation, "OP@JBELOW")) predicate = ICmpPredicate::ULT;
+				else if (!StrCompare(operation, "OP@JBEEQU")) predicate = ICmpPredicate::ULE;
+				else if (!StrCompare(operation, "OP@JGREAT")) predicate = ICmpPredicate::UGT;
+				else predicate = ICmpPredicate::UGE;
+
+				Instruction instruction;
+				instruction.opcode = Opcode::ICmp;
+				instruction.type = Type::Ptr;
+				instruction.has_result = true;
+				instruction.result = NewValue(Type::I1);
+				instruction.operands.Append(left.value);
+				instruction.operands.Append(right.value);
+				instruction.predicate = predicate;
+				CurrentBlock().instructions.Append(instruction);
+				return { instruction.result, true, IntType(), false };
+			}
+		}
 
 		if (!StrCompare(operation, "OP@ARIADD") ||
 			!StrCompare(operation, "OP@ARISUB")) {
@@ -1494,7 +1609,7 @@ namespace clover::frontend_c_internal {
 			LocalValue* local = FindLocal(node->addr);
 			if (local) return { local->address, true, local->type, true,
 				local->alignment, false, local->runtime_shape_id,
-				local->runtime_dimension };
+				local->runtime_dimension, local->is_register_object };
 			const FrontendCEnumerator* constant = FindConstant(node->addr);
 			if (constant) {
 				FrontendCType type = constant->type;

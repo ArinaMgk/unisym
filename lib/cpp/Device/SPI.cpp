@@ -116,23 +116,48 @@ namespace uni {
 	};
 #endif
 
-	Reference SPI_HARD::operator[](SPIReg reg) {
-		return spin_addr[id - 1] + _IMM(reg);
-	}
-
-	bool SPI_HARD::enClock(bool ena) {
-	#if defined(_MCU_STM32H7x)
-		asrtret(Ranglin(id, 1, 6));
-		auto reg = RCCReg::APB1LENR; byte bit = 0;
-		switch (id) {
+#if defined(_MCU_STM32H7x)
+	// RM0433: resolve the shared SPI/I2S clock gate without reading or changing hardware.
+	static bool spi_getClockGate(byte spi_id, RCCReg::RCCReg& reg, byte& bit) {
+		reg = RCCReg::APB1LENR;
+		switch (spi_id) {
 		case 1: reg = RCCReg::APB2ENR; bit = 12; break;
-		case 2: reg = RCCReg::APB1LENR; bit = 14; break;
-		case 3: reg = RCCReg::APB1LENR; bit = 15; break;
+		case 2: bit = 14; break;
+		case 3: bit = 15; break;
 		case 4: reg = RCCReg::APB2ENR; bit = 13; break;
 		case 5: reg = RCCReg::APB2ENR; bit = 20; break;
 		case 6: reg = RCCReg::APB4ENR; bit = 5; break;
 		default: return false;
 		}
+		return true;
+	}
+	stduint SPI_HARD::getAddress() const {
+		return id >= 1 && id <= numsof(spin_addr) ? spin_addr[id - 1] : nil;
+	}
+	Request_t SPI_HARD::getRequest() const {
+		static const Request_t requests[] = { IRQ_SPI1, IRQ_SPI2, IRQ_SPI3, IRQ_SPI4, IRQ_SPI5, IRQ_SPI6 };
+		return id >= 1 && id <= numsof(requests) ? requests[id - 1] : Request_None;
+	}
+	bool SPI_HARD::isAble() const {
+		RCCReg::RCCReg reg;
+		byte bit;
+		return spi_getClockGate(id, reg, bit) && RCC[reg].bitof(bit);
+	}
+#endif
+
+	Reference SPI_HARD::operator[](SPIReg reg) {
+		#if defined(_MCU_STM32H7x)
+		return getAddress() + _IMM(reg);
+		#else
+		return spin_addr[id - 1] + _IMM(reg);
+		#endif
+	}
+
+	bool SPI_HARD::enClock(bool ena) {
+	#if defined(_MCU_STM32H7x)
+		RCCReg::RCCReg reg;
+		byte bit;
+		if (!spi_getClockGate(id, reg, bit)) return false;
 		RCC[reg].setof(bit, ena);
 		return RCC[reg].bitof(bit) == ena;
 	#elif defined(_MPU_STM32MP13)
@@ -157,6 +182,46 @@ namespace uni {
 	}
 
 	bool SPI_HARD::canMode() {
+		#if defined(_MCU_STM32H7x)
+		if (id < 1 || id > 6) return false;
+		#else
+		if (id < 1 || id > 5) return false;
+		#endif
+		if (lock || state == SPIXState::BusyTX || state == SPIXState::BusyRX ||
+			state == SPIXState::BusyTxRx || state == SPIXState::Abort) return false;
+		if (state == SPIXState::Reset) return true;
+		bool clock_enabled;
+		#if defined(_MCU_STM32H7x)
+		clock_enabled = isAble();
+		#else
+		clock_enabled = id == 1 ? RCC[RCCReg::MP_APB2ENSETR].bitof(8) :
+			id <= 3 ? RCC[RCCReg::MP_APB1ENSETR].bitof(id == 2 ? 11 : 12) :
+			RCC[RCCReg::MP_APB6ENSETR].bitof(id == 4 ? 2 : 3);
+		#endif
+		if (clock_enabled) {
+			// SPI and I2S share the register block; never tear down the other personality.
+			if (self[SPIReg::I2SCFGR].bitof(SPI_I2SCFGR_I2SMOD_Pos)) return false;
+			if (self[SPIReg::CFG1].bitof(SPI_CFG1_TXDMAEN_Pos) || self[SPIReg::CFG1].bitof(SPI_CFG1_RXDMAEN_Pos)) return false;
+			enAble(false);
+			self[SPIReg::IER] = 0;
+			self[SPIReg::CR1] = 0;
+			self[SPIReg::CR2] = 0;
+			self[SPIReg::CFG1] = 0;
+			self[SPIReg::CFG2] = 0;
+			self[SPIReg::I2SCFGR] = 0;
+			self[SPIReg::IFCR] = SPI_IFCR_EOTC | SPI_IFCR_TXTFC | SPI_IFCR_UDRC | SPI_IFCR_OVRC | SPI_IFCR_MODFC | SPI_IFCR_TIFREC;
+		}
+		tx_buff = nullptr; rx_buff = nullptr;
+		tx_size = tx_count = rx_size = rx_count = 0;
+		error_code = 0;
+		state = SPIXState::Reset;
+		return true;
+	}
+
+	bool SPI_HARD::setMode() {
+		// Do not disable/reconfigure an active transfer or an abort in progress.
+		if (lock || state == SPIXState::BusyTX || state == SPIXState::BusyRX ||
+			state == SPIXState::BusyTxRx || state == SPIXState::Abort) return false;
 		if (!enClock()) return false;
 		enAble(false);
 
@@ -204,40 +269,50 @@ namespace uni {
 		if (mode == SPIMode_E::Master)
 			self[SPIReg::CR1].setof(SPI_CR1_MASRX_Pos, rx_autosusp == SPIMasterRxAutoSusp_E::Enable);
 
+		error_code = 0;
+		state = SPIXState::Ready;
 		return true;
 	}
 
 	byte SPI_HARD::Transceive(byte data) {
-		self[SPIReg::CR2].maset(SPI_CR2_TSIZE_Pos, 16, 1);
-		enAble(true);
-		if (mode == SPIMode_E::Master) self[SPIReg::CR1].setof(SPI_CR1_CSTART_Pos);
-		while (!self[SPIReg::SR].bitof(SPI_SR_TXP_Pos));
-		self[SPIReg::TXDR] = data;
-		while (!self[SPIReg::SR].bitof(SPI_SR_RXWNE_Pos));
-		byte res = (byte)self[SPIReg::RXDR];
-		while (!self[SPIReg::SR].bitof(SPI_SR_EOT_Pos));
-		self[SPIReg::IFCR] = SPI_IFCR_EOTC;
-		enAble(false);
-		return res;
+		return (byte)Transceivex(data, 8);
 	}
 
 	stduint SPI_HARD::Transceivex(stduint data, byte blen) {
+		if (state != SPIXState::Ready) return 0;
 		MIN(blen, 32);
 		if (blen < 4) blen = 4;
+		state = SPIXState::BusyTxRx;
+		error_code = 0;
 		stduint old_cfg1 = self[SPIReg::CFG1];
 		self[SPIReg::CFG1].maset(SPI_CFG1_DSIZE_Pos, 5, blen - 1);
+		// RM0433 SPI: one frame must satisfy RXP even with a larger configured FIFO threshold.
+		self[SPIReg::CFG1] &= ~SPI_CFG1_FTHLV_Msk;
 		self[SPIReg::CR2].maset(SPI_CR2_TSIZE_Pos, 16, 1);
 		enAble(true);
 		if (mode == SPIMode_E::Master) self[SPIReg::CR1].setof(SPI_CR1_CSTART_Pos);
-		while (!self[SPIReg::SR].bitof(SPI_SR_TXP_Pos));
-		self[SPIReg::TXDR] = data;
-		while (!self[SPIReg::SR].bitof(SPI_SR_RXWNE_Pos));
-		stduint res = self[SPIReg::RXDR];
-		while (!self[SPIReg::SR].bitof(SPI_SR_EOT_Pos));
-		self[SPIReg::IFCR] = SPI_IFCR_EOTC;
-		enAble(false);
+		uint64 tickstart = SysTick::getTick();
+		stduint res = 0;
+		bool ready = waitFlag(SPI_SR_TXP_Pos, true, tickstart, _SPI_TIMEOUT_VALUE);
+		if (ready) {
+			const stduint txdr = spin_addr[id - 1] + _IMM(SPIReg::TXDR);
+			if (blen <= 8) *(volatile uint8*)txdr = (uint8)data;
+			else if (blen <= 16) *(volatile uint16*)txdr = (uint16)data;
+			else *(volatile uint32*)txdr = data;
+			ready = waitFlag(SPI_SR_RXP_Pos, true, tickstart, _SPI_TIMEOUT_VALUE);
+		}
+		if (ready) {
+			const stduint rxdr = spin_addr[id - 1] + _IMM(SPIReg::RXDR);
+			if (blen <= 8) res = *(volatile uint8*)rxdr;
+			else if (blen <= 16) res = *(volatile uint16*)rxdr;
+			else res = *(volatile uint32*)rxdr;
+			ready = waitFlag(SPI_SR_EOT_Pos, true, tickstart, _SPI_TIMEOUT_VALUE);
+		}
+		if (!ready) error_code |= _SPI_ERR_TIMEOUT;
+		CloseTransfer();
 		self[SPIReg::CFG1] = old_cfg1;
-		return res;
+		state = SPIXState::Ready;
+		return error_code ? 0 : res;
 	}
 
 	void SPI_HARD::SendStart() {
@@ -275,11 +350,17 @@ namespace uni {
 
 	// AKA SPI_WaitOnFlagUntilTimeout
 	bool SPI_HARD::waitFlag(stduint pos, bool val, uint64 tickstart, stduint timeout) {
+	#if defined(_MCU_STM32H7x)
+		auto status = self[SPIReg::SR];
+		SysTick::WaitBit(timeout, status, pos, val);
+		return status.bitof(pos) == val;
+	#else
 		while (self[SPIReg::SR].bitof(pos) != val) {
 			if (timeout != ~0u && (SysTick::getTick() - tickstart) > timeout)
 				return false;
 		}
 		return true;
+	#endif
 	}
 
 	// H7/MP13 DMAMUX1 request line IDs for SPI1~SPI5 (SPI6 routes via BDMA/DMAMUX2)
@@ -404,6 +485,11 @@ namespace uni {
 		if (mode == SPIMode_E::Master) self[SPIReg::CR1].setof(SPI_CR1_CSTART_Pos);
 		uint64 tickstart = SysTick::getTick();
 		while (tx_count > 0) {
+		#if defined(_MCU_STM32H7x)
+			if (!waitFlag(SPI_SR_TXP_Pos, true, tickstart, _SPI_TIMEOUT_VALUE)) {
+				error_code |= _SPI_ERR_TIMEOUT; break;
+			}
+		#endif
 			if (self[SPIReg::SR].bitof(SPI_SR_TXP_Pos)) {
 				if (ds > 15) {
 					*txdr = *(const uint32*)tx_buff; tx_buff += 4; tx_count--;
@@ -425,11 +511,13 @@ namespace uni {
 					}
 				}
 			}
+		#if !defined(_MCU_STM32H7x)
 			else if ((SysTick::getTick() - tickstart) > _SPI_TIMEOUT_VALUE) {
 				error_code |= _SPI_ERR_TIMEOUT; break;
 			}
+		#endif
 		}
-		if (!waitFlag(SPI_SR_EOT_Pos, true, tickstart, _SPI_TIMEOUT_VALUE)) error_code |= _SPI_ERR_TIMEOUT;
+		if (!error_code && !waitFlag(SPI_SR_EOT_Pos, true, tickstart, _SPI_TIMEOUT_VALUE)) error_code |= _SPI_ERR_TIMEOUT;
 		CloseTransfer();
 		state = SPIXState::Ready;
 		return error_code ? 0 : size;
@@ -479,25 +567,52 @@ namespace uni {
 		state = SPIXState::BusyRX; error_code = 0;
 		rx_buff = rx; rx_size = size; rx_count = size;
 		tx_buff = nullptr; tx_size = 0; tx_count = 0;
+	#if defined(_MCU_STM32H7x)
+		const stduint old_cfg1 = self[SPIReg::CFG1];
+		self[SPIReg::CFG1] &= ~SPI_CFG1_FTHLV_Msk;
+		tx_count = master_2lines ? size : 0;
+	#endif
 		self[SPIReg::CR2].maset(SPI_CR2_TSIZE_Pos, 16, size);
 		enAble(true);
 		if (mode == SPIMode_E::Master) self[SPIReg::CR1].setof(SPI_CR1_CSTART_Pos);
 		uint64 tickstart = SysTick::getTick();
 		while (rx_count > 0) {
+		#if defined(_MCU_STM32H7x)
+			if (tx_count) {
+				if (!waitFlag(SPI_SR_TXP_Pos, true, tickstart, _SPI_TIMEOUT_VALUE)) {
+					error_code |= _SPI_ERR_TIMEOUT; break;
+				}
+				const stduint txdr = spin_addr[id - 1] + _IMM(SPIReg::TXDR);
+				if (ds > 15) *(volatile uint32*)txdr = ~uint32(0);
+				else if (ds > 7) *(volatile uint16*)txdr = ~uint16(0);
+				else *(volatile uint8*)txdr = ~uint8(0);
+				--tx_count;
+			}
+			if (!waitFlag(SPI_SR_RXP_Pos, true, tickstart, _SPI_TIMEOUT_VALUE)) {
+				error_code |= _SPI_ERR_TIMEOUT; break;
+			}
+			if (self[SPIReg::SR].bitof(SPI_SR_RXP_Pos)) {
+		#else
 			if (master_2lines && self[SPIReg::SR].bitof(SPI_SR_TXP_Pos)) {
 				self[SPIReg::TXDR] = 0xFF; // dummy to generate clock
 			}
 			if (self[SPIReg::SR].bitof(SPI_SR_RXWNE_Pos)) {
+		#endif
 				if (ds > 15) { *(uint32*)rx_buff = *(volatile uint32*)(spin_addr[id - 1] + _IMM(SPIReg::RXDR)); rx_buff += 4; rx_count--; }
 				else if (ds > 7) { *(uint16*)rx_buff = *(volatile uint16*)(spin_addr[id - 1] + _IMM(SPIReg::RXDR)); rx_buff += 2; rx_count--; }
 				else { *rx_buff = *(volatile uint8*)(spin_addr[id - 1] + _IMM(SPIReg::RXDR)); rx_buff += 1; rx_count--; }
 			}
+		#if !defined(_MCU_STM32H7x)
 			else if ((SysTick::getTick() - tickstart) > _SPI_TIMEOUT_VALUE) {
 				error_code |= _SPI_ERR_TIMEOUT; break;
 			}
+		#endif
 		}
-		if (!waitFlag(SPI_SR_EOT_Pos, true, tickstart, _SPI_TIMEOUT_VALUE)) error_code |= _SPI_ERR_TIMEOUT;
+		if (!error_code && !waitFlag(SPI_SR_EOT_Pos, true, tickstart, _SPI_TIMEOUT_VALUE)) error_code |= _SPI_ERR_TIMEOUT;
 		CloseTransfer();
+	#if defined(_MCU_STM32H7x)
+		self[SPIReg::CFG1] = old_cfg1;
+	#endif
 		state = SPIXState::Ready;
 		return error_code ? 0 : size;
 	}
@@ -551,13 +666,24 @@ namespace uni {
 		state = SPIXState::BusyTxRx; error_code = 0;
 		tx_buff = tx; tx_size = size; tx_count = size;
 		rx_buff = rx; rx_size = size; rx_count = size;
+	#if defined(_MCU_STM32H7x)
+		const stduint old_cfg1 = self[SPIReg::CFG1];
+		self[SPIReg::CFG1] &= ~SPI_CFG1_FTHLV_Msk;
+	#endif
 		self[SPIReg::CR2].maset(SPI_CR2_TSIZE_Pos, 16, size);
 		enAble(true);
 		if (mode == SPIMode_E::Master) self[SPIReg::CR1].setof(SPI_CR1_CSTART_Pos);
 		uint64 tickstart = SysTick::getTick();
 		while (tx_count > 0 || rx_count > 0) {
+		#if defined(_MCU_STM32H7x)
+			const stduint previous_tx = tx_count, previous_rx = rx_count;
+		#endif
 			if (tx_count > 0 && self[SPIReg::SR].bitof(SPI_SR_TXP_Pos)) {
 				if (ds > 15) { *txdr = *(const uint32*)tx_buff; tx_buff += 4; tx_count--; }
+			#if defined(_MCU_STM32H7x)
+				else if (ds > 7) { *(volatile uint16*)txdr = *(const uint16*)tx_buff; tx_buff += 2; tx_count--; }
+				else { *(volatile uint8*)txdr = *tx_buff++; tx_count--; }
+			#else
 				else if (ds > 7) {
 					if (tx_count > 1 && _IMM(fifo_threshold) > 0x00) { *txdr = *(const uint32*)tx_buff; tx_buff += 4; tx_count -= 2; }
 					else { *(volatile uint16*)txdr = *(const uint16*)tx_buff; tx_buff += 2; tx_count--; }
@@ -567,18 +693,32 @@ namespace uni {
 					else if (tx_count > 1 && _IMM(fifo_threshold) > 0x00) { *(volatile uint16*)txdr = *(const uint16*)tx_buff; tx_buff += 2; tx_count -= 2; }
 					else { *(volatile uint8*)txdr = *tx_buff; tx_buff += 1; tx_count--; }
 				}
+			#endif
 			}
+		#if defined(_MCU_STM32H7x)
+			if (rx_count > 0 && self[SPIReg::SR].bitof(SPI_SR_RXP_Pos)) {
+		#else
 			if (rx_count > 0 && self[SPIReg::SR].bitof(SPI_SR_RXWNE_Pos)) {
+		#endif
 				if (ds > 15) { *(uint32*)rx_buff = *rxdr; rx_buff += 4; rx_count--; }
 				else if (ds > 7) { *(uint16*)rx_buff = *(volatile uint16*)rxdr; rx_buff += 2; rx_count--; }
 				else { *rx_buff = *(volatile uint8*)rxdr; rx_buff += 1; rx_count--; }
 			}
+		#if defined(_MCU_STM32H7x)
+			if (previous_tx == tx_count && previous_rx == rx_count &&
+				!waitFlag(tx_count ? SPI_SR_TXP_Pos : SPI_SR_RXP_Pos,
+					true, tickstart, _SPI_TIMEOUT_VALUE)) {
+		#else
 			if ((SysTick::getTick() - tickstart) > _SPI_TIMEOUT_VALUE) {
+		#endif
 				error_code |= _SPI_ERR_TIMEOUT; break;
 			}
 		}
-		if (!waitFlag(SPI_SR_EOT_Pos, true, tickstart, _SPI_TIMEOUT_VALUE)) error_code |= _SPI_ERR_TIMEOUT;
+		if (!error_code && !waitFlag(SPI_SR_EOT_Pos, true, tickstart, _SPI_TIMEOUT_VALUE)) error_code |= _SPI_ERR_TIMEOUT;
 		CloseTransfer();
+	#if defined(_MCU_STM32H7x)
+		self[SPIReg::CFG1] = old_cfg1;
+	#endif
 		state = SPIXState::Ready;
 		return error_code ? 0 : size;
 	}

@@ -53,6 +53,16 @@ extern "C" {
 
 // ---- FILEMAN
 
+	// POSIX.1 file access and size operations.
+	#define F_OK 0
+	#define R_OK 4
+	#define W_OK 2
+	#define X_OK 1
+	int truncate(const char* path, off_t length);
+	int ftruncate(int fd, off_t length);
+	int access(const char* path, int mode);
+	int faccessat(int directory_fd, const char* path, int mode, int flags);
+	int unlinkat(int directory_fd, const char* path, int flags);
 	// open in fcntl.h
 
 	/// @brief  change current working directory

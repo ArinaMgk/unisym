@@ -120,6 +120,7 @@ namespace uni {
 			Letvar(tf, TnodeField* const, getExfield(*newd));
 			tf->row = inp->GetTnodeField()->row;
 			tf->col = inp->GetTnodeField()->col + width;
+			tf->source_file = inp->GetTnodeField()->source_file;
 			((char*)inp->offs)[width] = 0;
 			return NNODE_DIVSYM_HEAD;
 		}
@@ -131,6 +132,7 @@ namespace uni {
 			Letvar(tf, TnodeField* const, getExfield(*newd));
 			tf->row = inp->GetTnodeField()->row;
 			tf->col = inp->GetTnodeField()->col;
+			tf->source_file = inp->GetTnodeField()->source_file;
 			inp->addr = StrHeap(inp->addr + idx);
 			inp->GetTnodeField()->col += slen - width;
 			newd->addr[slen - width] = 0;
@@ -147,6 +149,9 @@ namespace uni {
 			newleft->GetTnodeField()->row = newright->GetTnodeField()->row = inp->GetTnodeField()->row;
 			newleft->GetTnodeField()->col = inp->GetTnodeField()->col;
 			newright->GetTnodeField()->col = inp->GetTnodeField()->col + idx + width;
+			newleft->GetTnodeField()->source_file =
+				newright->GetTnodeField()->source_file =
+				inp->GetTnodeField()->source_file;
 			inp->GetTnodeField()->col += idx;
 
 			if (root_node == inp) root_node = newleft;

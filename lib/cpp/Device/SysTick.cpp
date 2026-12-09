@@ -46,7 +46,8 @@ namespace uni {
 	bool SysTick::enClock(uint32 Hz) {
 		NVIC_t nvic;
 		SysTick_Map* st = (SysTick_Map*)ADDR_SysTick_Map;
-		if (SystemCoreClock / Hz > 0xFFFFFF) return false;
+		if (!Hz || SystemCoreClock / Hz > 0xFFFFFF) return false;
+		SysTickHz = Hz;
 		uwTickStep = 1000 / Hz;
 		uwTickPrio = (1 << _NVIC_PRIO_BITS) - 1;
 		st->LOAD = SystemCoreClock / Hz - 1;
@@ -63,7 +64,8 @@ namespace uni {
 namespace uni {
 	bool SysTick::enClock(uint32 Hz) {
 		//aka HAL_SYSTICK_Config core_cm4::SysTick_Config
-		if (SystemCoreClock / Hz - 1 > 0xFFFFFF/*wo CortexM4*/) return false;
+		if (!Hz || SystemCoreClock / Hz - 1 > 0xFFFFFF/*wo CortexM4*/) return false;
+		SysTickHz = Hz;
 		uwTickStep = 1000 / Hz;
 		uwTickPrio = (1 << _NVIC_PRIO_BITS) - 1;
 		ref().LOAD = SystemCoreClock / Hz - 1;
@@ -213,10 +215,17 @@ extern "C" {
 	void SysTick_Handler(void);
 }
 
+// Retained for legacy callers; SysDelay() no longer writes or waits on this countdown.
 volatile stduint delay_count = 0;
+#if !defined(_MPU_STM32MP13)
+static volatile uint32 delay_ticks = 0;
+#endif
 void SysTick_Handler(void) {
 	#if defined(_MCU_STM32) && !defined(_MPU_STM32MP13)
 	uwTick += uwTickStep;// AKA HAL_IncTick
+	#endif
+	#if !defined(_MPU_STM32MP13)
+	++delay_ticks;
 	#endif
 	asserv(delay_count)--;
 	#if defined(_MCU_STM32H7x)
@@ -224,28 +233,53 @@ void SysTick_Handler(void) {
 	if (callback) callback();
 	#endif
 }
+namespace {
+	void DelayTicks(uint64 units, bool halt_wait) {
+		if (!units) return;
+		#if defined(_MPU_STM32MP13)
+		const uint64 start = uni::SysTick::getTick();
+		while (uint64(uni::SysTick::getTick() - start) < units) {}
+		#else
+		constexpr uint32 MaxDelayChunk = 0x7FFFFFFFu;
+		while (units) {
+			const uint32 count = units > MaxDelayChunk ? MaxDelayChunk : uint32(units);
+			const uint32 start = delay_ticks;
+			// Same-width unsigned subtraction handles wrap; every caller owns its start value.
+			while (uint32(delay_ticks - start) < count) {
+				if (halt_wait) HALT();
+			}
+			units -= count;
+		}
+		#endif
+	}
+
+	void DelayScaled(stduint duration, stduint scale, bool halt_wait) {
+		if (!SysTickHz) return;
+		// Bound each product even when stduint is wider than the supported 32-bit MCUs.
+		const uint64 max_duration = ~uint64(0) / SysTickHz;
+		while (duration) {
+			const stduint part = uint64(duration) > max_duration ? stduint(max_duration) : duration;
+			const uint64 scaled = uint64(part) * SysTickHz;
+			const uint64 units = scaled / scale + (scaled % scale != 0);
+			DelayTicks(units, halt_wait);
+			duration -= part;
+		}
+	}
+}
+
 void SysDelay(stduint unit, bool halt_wait) {
-#if defined(_MPU_STM32MP13)
-	using namespace uni;
-	uint64 endo = SysTick::getTick() + unit;
-	while (true) if (SysTick::getTick() >= endo) break;
-	// stduint count = (SystemCoreClock / 1000) * unit;
-	// for (volatile stduint i = 0; i < count; i++);
-#else
-	//{ISSUE} append systick-enable check?
-	delay_count = unit;
-	while (delay_count) if (halt_wait) HALT();
-#endif
+	DelayTicks(unit, halt_wait);
 }
 void SysDelay_ms(stduint ms, bool halt_wait) {
-	SysDelay(ms * SysTickHz / 1000, halt_wait);
+	DelayScaled(ms, 1000, halt_wait);
 }
 
 void SysDelay_us(stduint us, bool halt_wait) {
-	if (us * SysTickHz < 1000000) {
+	constexpr stduint MicrosecondsPerSecond = 1000000;
+	if (!SysTickHz || us <= (MicrosecondsPerSecond - 1) / SysTickHz) {
 		for (volatile stduint i = 0; i < SystemCoreClock / 1000000 * us; i++);
 	}
-	else SysDelay(us * SysTickHz / 1000000, halt_wait);
+	else DelayScaled(us, MicrosecondsPerSecond, halt_wait);
 }
 
 #if defined(_MPU_STM32MP13)

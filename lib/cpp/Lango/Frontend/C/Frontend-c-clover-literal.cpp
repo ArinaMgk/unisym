@@ -450,3 +450,8 @@ bool uni::lango::frontend_c_detail::ParseCharacterLiteral(const char* text,
 	const FrontendCTargetInfo& target, stdsint& value) {
 	return clover::frontend_c_internal::ParseCharacterLiteral(text, target, value);
 }
+
+bool uni::lango::frontend_c_detail::ParseFloatingLiteral(const char* text,
+	stdsint& bits, FrontendCType& type) {
+	return clover::frontend_c_internal::ParseFloatingLiteral(text, bits, type);
+}

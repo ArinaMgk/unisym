@@ -89,7 +89,8 @@ enum class FrontendCStorageClass {
 	None,
 	Static,
 	Extern,
-	Typedef
+	Typedef,
+	Register // Automatic object with source-level restrictions on taking its address.
 };
 
 // Type qualifiers attached to one level of a C declarator.
@@ -365,9 +366,21 @@ struct FrontendCType {
 struct FrontendCRecordMember {
 	uni::String name;
 	FrontendCType type;
+	stduint source_row = 0; // Copy locations because inline type syntax can be removed during preparation.
+	stduint source_column = 0;
 	stduint offset_bits = 0;
 	stduint bit_width = 0; // Zero is meaningful for an unnamed alignment barrier.
 	bool is_bit_field = false; // Retain the declared C type independently of bN layout.
+	bool is_flexible_array = false; // C99 trailing array; contributes alignment, not elements.
+	bool is_anonymous_record = false; // C11 unnamed struct/union member promoting nested names.
+};
+
+// One resolved direct or promoted record member and its nested member path.
+struct FrontendCResolvedMember {
+	const FrontendCRecordMember* member = nullptr;
+	FrontendCType type;
+	uni::Vector<stduint> indices;
+	stduint offset_bits = 0;
 };
 
 // Layout policy selected for one Magice record definition.
@@ -387,11 +400,17 @@ struct FrontendCRecord {
 	const uni::Nnode* scope = nullptr;
 	stduint size_bits = 0;
 	stduint align_bits = 0;
+	stduint source_row = 0;
+	stduint source_column = 0;
 	bool is_union = false;
 	bool has_tag = false; // Anonymous records have identity only through record_id.
 	FrontendCRecordLayout layout = FrontendCRecordLayout::Default;
 	stduint explicit_align_bits = 0; // Alignment requested by alignb or aligne.
-	bool complete = false;
+	bool members_prepared = false; // The definition is parsed; its layout may still depend on an enum.
+	bool complete = false; // Member offsets, size, and alignment have been computed.
+	bool HasFlexibleArrayMember() const {
+		return members.Count() && members.begin()[members.Count() - 1].is_flexible_array;
+	}
 	bool HasBitFields() const {
 		for (const FrontendCRecordMember& member : members)
 			if (member.is_bit_field) return true;
@@ -530,6 +549,7 @@ struct FrontendCGotoControl {
 
 // Type information collected before generic operator parsing rearranges nodes.
 struct FrontendCTypeInfo {
+	FrontendCStandard standard = FrontendCLatestStandard;
 	uni::Vector<FrontendCTypedNode> nodes;
 	uni::Vector<FrontendCStorageNode> storage_nodes;
 	uni::Vector<FrontendCFunctionType> function_types;
@@ -563,6 +583,9 @@ struct FrontendCTypeInfo {
 		const uni::Nnode* scope) const;
 	const FrontendCRecord* GetRecord(stduint record_id) const;
 	FrontendCRecord* GetRecord(stduint record_id);
+	bool ResolveRecordMember(const FrontendCType& record_type,
+		const char* name, FrontendCResolvedMember& result) const;
+	bool ContainsFlexibleArray(const FrontendCType& type) const;
 	stduint FindEnum(const char* tag, const uni::Nnode* use = nullptr) const;
 	stduint FindEnumInScope(const char* tag, const uni::Nnode* scope) const;
 	FrontendCTagReference FindTagInScope(const char* tag,
@@ -602,24 +625,80 @@ struct FrontendCDebugInfo {
 	const uni::String* Find(const uni::Nnode* node) const;
 };
 
+struct FrontendCSourceMap {
+	struct Source {
+		uni::String file;
+		stduint parent = 0;
+		stduint include_row = 0;
+		stduint include_column = 0;
+	};
+	uni::Vector<Source> sources;
+
+	stduint Add(const uni::String& file, stduint parent = 0,
+		stduint row = 0, stduint column = 0) {
+		Source source;
+		source.file = file;
+		source.parent = parent;
+		source.include_row = row;
+		source.include_column = column;
+		return sources.Append(source) ? sources.Count() : 0;
+	}
+	const uni::String* Find(stduint id) const {
+		return id && id <= sources.Count() ? &sources.begin()[id - 1].file : nullptr;
+	}
+};
+
 // Diagnostic destination and source identity shared by C frontend phases.
 struct FrontendCDiagnostics {
 	DiagnosticInterface* output = nullptr;
 	const char* source_name = nullptr;
+	FrontendCSourceMap* source_map = nullptr;
+	stduint source_id = 0;
 
 	void Report(DiagnosticStage stage, const char* message,
 		const uni::Nnode* node = nullptr) const;
 	void Report(DiagnosticStage stage, const char* message,
 		stduint row, stduint column) const;
+	void Report(DiagnosticStage stage, const char* message,
+		stduint source, stduint row, stduint column) const;
 };
 
 namespace frontend_c_detail {
+
+	// A typed numeric bit pattern; symbolic addresses stay relocations.
+	struct NumericConstant {
+		uint64 bits = 0;
+		FrontendCType type;
+	};
+
+	// Keep failure details independent of diagnostics for callers probing constants.
+	struct ConstantFailure {
+		const char* message = nullptr;
+		const uni::Nnode* node = nullptr;
+	};
+
+	unsigned IntegerTypeBits(const FrontendCType& type,
+		const FrontendCTargetInfo& target);
+	FrontendCType PromoteIntegerType(FrontendCType type,
+		const FrontendCTargetInfo& target);
+	FrontendCType CommonIntegerType(FrontendCType left, FrontendCType right,
+		const FrontendCTargetInfo& target);
+	bool ConvertNumericConstant(NumericConstant& value,
+		const FrontendCType& destination, const FrontendCTargetInfo& target);
+	// Evaluate normalized C expressions without executing or reading runtime objects.
+	bool EvaluateNumericConstant(const uni::Nnode* node,
+		const FrontendCTargetInfo& target, const FrontendCTypeInfo& type_info,
+		NumericConstant& value, ConstantFailure* failure = nullptr,
+		bool allow_pointers = true);
+	int64 SignedConstantValue(const NumericConstant& value,
+		const FrontendCTargetInfo& target);
 
 	// Parse one C99 integer constant and select its target-dependent C type.
 	bool ParseIntegerLiteral(const char* text, const FrontendCTargetInfo& target,
 		stdsint& value, FrontendCType& type);
 	bool ParseCharacterLiteral(const char* text, const FrontendCTargetInfo& target,
 		stdsint& value);
+	bool ParseFloatingLiteral(const char* text, stdsint& bits, FrontendCType& type);
 	bool EvaluateIntegerConstant(uni::Nnode* node,
 		const FrontendCTargetInfo& target, const FrontendCTypeInfo& type_info,
 		stdsint& value);
@@ -644,6 +723,8 @@ namespace frontend_c_detail {
 		const FrontendCDiagnostics& diagnostics, const FrontendCTargetInfo& target,
 		FrontendCTypeInfo& type_info);
 	bool FinalizeArrayBounds(const FrontendCDiagnostics& diagnostics,
+		const FrontendCTargetInfo& target, FrontendCTypeInfo& type_info);
+	bool FinalizeRecordLayouts(const FrontendCDiagnostics& diagnostics,
 		const FrontendCTargetInfo& target, FrontendCTypeInfo& type_info);
 	// Resolve labels and validate jumps across variably modified identifier scopes.
 	bool AnalyzeControlFlow(uni::Nchain& syntax_tree,

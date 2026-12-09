@@ -19,6 +19,14 @@ static int add_file_value(int value) {
 	return value + file_value;
 }
 
+static inline int add_inline(int left, int right) {
+	return left + right;
+}
+
+inline static int sub_inline(int left, int right) {
+	return left - right;
+}
+
 static int factorial(int value) {
 	if (value <= 1) return 1;
 	return value * factorial(value - 1);
@@ -74,6 +82,7 @@ int block_static_alias() {
 int late_external = 6;
 
 int main() {
+	if (add_inline(2, 3) + sub_inline(5, 2) != 8) return 200;
 	int first = next_value();
 	int second = next_value();
 	int zero_first = next_zero();

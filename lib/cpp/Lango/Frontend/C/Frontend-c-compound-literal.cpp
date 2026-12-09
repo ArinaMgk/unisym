@@ -143,9 +143,15 @@ namespace {
 					return false;
 				}
 				if (!type.HasIncompleteArray() && !type_info.SizeBits(type, target)) {
-					diagnostics.Report(DiagnosticStage::Semantic,
-						"compound literal requires a complete object type", node);
-					return false;
+					const FrontendCRecord* record = type_info.GetRecord(type.record_id);
+					const FrontendCEnum* enumeration = type_info.GetEnum(type.enum_id);
+					bool pending = (record && record->members_prepared && !record->complete) ||
+						(enumeration && enumeration->body && !enumeration->complete && !type.is_incomplete);
+					if (!pending) {
+						diagnostics.Report(DiagnosticStage::Semantic,
+							"compound literal requires a complete object type", node);
+						return false;
+					}
 				}
 				if (!PrepareInitializer(syntax_tree, initializer, diagnostics) ||
 					!PrepareCompoundLiteralList(syntax_tree, initializer->subf,

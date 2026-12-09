@@ -15,14 +15,16 @@
 // Frontend selected for the current Magice compilation unit.
 enum class MagicFrontend {
 	C, // C language frontend.
-	SystemVerilog, // SystemVerilog synthesis-subset frontend.
+	Verilog, // Verilog/SystemVerilog synthesis-subset frontend.
 };
 
 struct MagicFrontendInfo {
 	MagicFrontend frontend;
 	const char* name;
 	const char* alias;
+	const char* alternate_alias;
 	const char* suffix;
+	const char* alternate_suffix;
 	const char* default_standard;
 	const char* description;
 	clover::IRClass ir_class;

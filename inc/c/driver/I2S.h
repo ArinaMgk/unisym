@@ -86,6 +86,9 @@ namespace uni {
 		Reference operator[](SPIReg reg);
 		bool enClock(bool ena = true);
 		bool enAble(bool ena = true);
+		// Apply the stored configuration; parameter setters alone do not initialize hardware.
+		bool setMode();
+		// Deinitialize an idle instance; stop transfers first. Shared RCC clocks remain caller-owned.
 		bool canMode();
 
 		I2S_HARD& setMode(I2SMode_E val) { mode = val; return self; }

@@ -125,6 +125,7 @@ namespace clover::frontend_c_internal {
 			local.scope = scope;
 			local.is_variable_length = type.IsArray() &&
 				type.HasVariableArrayBound();
+			local.is_register_object = storage_class == FrontendCStorageClass::Register;
 			locals.Append(local);
 			return true;
 		}
@@ -185,6 +186,7 @@ namespace clover::frontend_c_internal {
 		local.scope = scope;
 		local.global_index = global_index;
 		local.is_external_alias = is_extern;
+		local.is_register_object = storage_class == FrontendCStorageClass::Register;
 		local.address_ready = true;
 		locals.Append(local);
 		return true;
@@ -333,6 +335,7 @@ namespace clover::frontend_c_internal {
 		global.initializer_values.Clear();
 		global.initializer_fragments.Clear();
 		bool initialized = false;
+		uni::lango::frontend_c_detail::ConstantFailure failure;
 		if (local.type.IsArray() || local.type.IsRecord()) {
 			initialized = BuildStaticObjectInitializer(global, local.type,
 				initializer, *target, *type_info, *visible_constants,
@@ -342,7 +345,7 @@ namespace clover::frontend_c_internal {
 			StaticScalarInitializer value;
 			initialized = ParseStaticScalarInitializer(initializer, local.type,
 				*target, *type_info, *visible_constants, *diagnostics, context,
-				value);
+				value, &failure);
 			if (initialized) {
 				global.initializer = value.low;
 				global.initializer_high = value.high;
@@ -351,8 +354,9 @@ namespace clover::frontend_c_internal {
 			}
 		}
 		if (!initialized)
-			return Error("block static initializer must be a constant expression",
-				initializer).valid;
+			return Error(failure.message ? failure.message :
+				"block static initializer must be a constant expression",
+				failure.node ? const_cast<uni::Nnode*>(failure.node) : initializer).valid;
 		if (local.type.integer_rank == FrontendCIntegerRank::Bool &&
 			!local.type.enum_id) global.initializer = global.initializer != 0;
 		module->globals[local.global_index - 1] = global;
@@ -1107,7 +1111,7 @@ namespace clover::frontend_c_internal {
 				return Error("missing function parameter type", parameter_node).valid;
 			FrontendCType type = *parameter_type;
 			if (!PredeclareLocal(parameter_node->addr, type,
-				parameter_node, body)) return false;
+				parameter_node, body, type_info->FindStorage(parameter_node))) return false;
 			LocalValue* local = FindDeclaredLocal(
 				parameter_node->addr, parameter_node);
 			if (!local) return Error("invalid function parameter", parameter_node).valid;

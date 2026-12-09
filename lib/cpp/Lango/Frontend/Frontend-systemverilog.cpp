@@ -147,6 +147,7 @@ namespace uni::lango {
 			DiagnosticInterface* diagnostics;
 			const char* source_name;
 			bool failed = false;
+			bool systemverilog;
 
 			void Advance() {
 				token = lexer.Next();
@@ -232,7 +233,12 @@ namespace uni::lango {
 				else if (Is("inout")) port.direction = clover::PortDirection::InOut;
 				else return Error("expected input, output, or inout port");
 				Advance();
-				if (!Expect("logic")) return false;
+				// IEEE 1364-2005 ports use nets; IEEE 1800 adds the logic data type.
+				if (Is("wire")) Advance();
+				if (Is("logic")) {
+					if (!systemverilog) return Error("logic requires SystemVerilog mode");
+					Advance();
+				}
 				if (Is("[")) {
 					Advance();
 					uint64 left, right;
@@ -292,7 +298,8 @@ namespace uni::lango {
 
 		public:
 			SVParser(uni::IstreamTrait& input, DiagnosticInterface* output,
-				const char* file) : lexer(input), diagnostics(output), source_name(file) {
+				const char* file, bool use_systemverilog) : lexer(input), diagnostics(output),
+				source_name(file), systemverilog(use_systemverilog) {
 				Advance();
 			}
 
@@ -310,14 +317,19 @@ namespace uni::lango {
 			}
 		};
 
-		bool ResolveOptions(const FrontendOptions& options) {
+		bool ResolveOptions(const FrontendOptions& options, bool& systemverilog) {
+			systemverilog = !options.language_standard ||
+				!StrCompare(options.language_standard, "systemverilog-subset") ||
+				!StrCompare(options.language_standard, "systemverilog");
 			if (options.language_standard &&
+				StrCompare(options.language_standard, "verilog-subset") &&
+				StrCompare(options.language_standard, "verilog") &&
 				StrCompare(options.language_standard, "systemverilog-subset") &&
 				StrCompare(options.language_standard, "systemverilog")) {
 				Diagnostic diagnostic;
 				diagnostic.stage = DiagnosticStage::Semantic;
 				diagnostic.location.file = options.source_name ? options.source_name : "<input>";
-				diagnostic.message = "unsupported SystemVerilog standard; supported value: systemverilog-subset";
+				diagnostic.message = "unsupported Verilog standard; supported values: verilog-subset, systemverilog-subset";
 				(options.diagnostics ? options.diagnostics :
 					&DefaultDiagnosticInterface())->Report(diagnostic);
 				return false;
@@ -431,22 +443,24 @@ namespace uni::lango {
 
 	bool FrontendSystemVerilog::Generate(IstreamTrait& input, clover::Module& module,
 		const FrontendOptions& options) {
-		if (!ResolveOptions(options)) return false;
+		bool systemverilog;
+		if (!ResolveOptions(options, systemverilog)) return false;
 		uni::Vector<SVModule> modules;
-		SVParser parser(input, options.diagnostics, options.source_name);
+		SVParser parser(input, options.diagnostics, options.source_name, systemverilog);
 		return parser.Parse(modules) && Lower(modules, module, options);
 	}
 
 	bool FrontendSystemVerilog::PrintAST(IstreamTrait& input, OstreamTrait& output,
 		const FrontendOptions& options) {
-		if (!ResolveOptions(options)) return false;
+		bool systemverilog;
+		if (!ResolveOptions(options, systemverilog)) return false;
 		uni::Vector<SVModule> modules;
-		SVParser parser(input, options.diagnostics, options.source_name);
+		SVParser parser(input, options.diagnostics, options.source_name, systemverilog);
 		if (!parser.Parse(modules)) return false;
 		for (const SVModule& module : modules) {
 			output.OutFormat("Module %s\n", module.name.reference());
 			for (const SVPort& port : module.ports)
-				output.OutFormat("  Port %s logic[%[u]] %s\n",
+				output.OutFormat("  Port %s bits[%[u]] %s\n",
 					DirectionName(port.direction), port.width, port.name.reference());
 			for (const SVAssign& assignment : module.assignments) {
 				output.OutFormat("  Assign %s\n", assignment.target.reference());

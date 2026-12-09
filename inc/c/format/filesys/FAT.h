@@ -263,7 +263,7 @@ namespace uni {
 			~Mutation();
 			Mutation(const Mutation&) = delete;
 			Mutation& operator=(const Mutation&) = delete;
-			bool IsReady() const { return active; }
+			bool isReady() const { return active; }
 			// Only the owning scope commits; borrowed scopes leave publication to their caller.
 			bool Finish(bool success);
 		};

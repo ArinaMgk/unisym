@@ -255,6 +255,11 @@
 #define _SPI_ERR_UDR      0x80
 #define _SPI_ERR_TIMEOUT  0x100
 #define _SPI_ERR_NOT_SUPPORTED 0x400
+#if defined(_MCU_STM32H7x)
+// Maximum hardware SysTick periods for each blocking flag wait; no tick interrupt is required.
+#define _SPI_TIMEOUT_VALUE 100UL
+#else
 #define _SPI_TIMEOUT_VALUE 0x1FFFFFFUL
+#endif
 
 #endif

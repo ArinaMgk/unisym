@@ -47,6 +47,7 @@ static void ParseStatements_CPL(Nchain& nchain, Nnode* beg_nod) {
 			NnodeBlock(fn, left0_nod, crt->getLeft())->type = tok_statement;// chain->Adopt
 			fn->GetTnodeField()->col = left0_nod->GetTnodeField()->col;
 			fn->GetTnodeField()->row = left0_nod->GetTnodeField()->row;
+			fn->GetTnodeField()->source_file = left0_nod->GetTnodeField()->source_file;
 			nchain.Remove(crt);
 			crt = fn;
 			left0_nod = crt->next;
@@ -73,6 +74,7 @@ static void ParseStatements_CPL(Nchain& nchain, Nnode* beg_nod) {
 		NnodeBlock(fn, left0_nod, left0_nod->Tail())->type = tok_statement;// chain->Adopt
 		fn->GetTnodeField()->col = left0_nod->GetTnodeField()->col;
 		fn->GetTnodeField()->row = left0_nod->GetTnodeField()->row;
+		fn->GetTnodeField()->source_file = left0_nod->GetTnodeField()->source_file;
 	}
 }
 

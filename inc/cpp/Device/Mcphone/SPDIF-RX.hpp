@@ -81,7 +81,9 @@ namespace uni {
 		Handler_t DataHalfHandler = nullptr, ControlHandler = nullptr, ControlHalfHandler = nullptr;
 		Handler_t ErrorHandler = nullptr;
 
+		// Configure and initialize the receiver; board code still owns pins and the kernel clock.
 		bool setMode(const SPDIFRXConfig_t& config);
+		// Stop transfers, reset the receiver and disable its RCC gate; failure leaves DMA buffers reserved.
 		bool canMode();
 		bool setDataFormat(const SPDIFRXDataFormat& format);
 		// Foreground only. Each word is a 32-bit DR or CSR read. Async modes wait only for link acquisition.

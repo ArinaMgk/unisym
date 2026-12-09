@@ -103,6 +103,7 @@ typedef struct DnodeChain_t {
 	typedef struct TnodeField // extn_field
 	{
 		stduint row, col;
+		stduint source_file;
 		#ifdef _INC_CPP
 		
 		inline bool difline(const TnodeField& nodf) {
@@ -267,6 +268,7 @@ using DnodeChain = Dchain;
 typedef void(*_tok_bindfunc_t)(DnodeChain* io);
 typedef struct mag_node_t {
 	stduint row, col;// same with tnode
+	stduint source_file;
 	_tok_bindfunc_t bind;
 } mag_node_t;
 

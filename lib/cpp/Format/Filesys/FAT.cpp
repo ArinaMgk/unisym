@@ -53,8 +53,21 @@ namespace uni {
 		return result == BlockCommitResult::Success;
 	}
 
+	static constexpr unsigned FAT_IO_RETRIES = 1;
+
 	bool FilesysFAT::ReadBlock(stduint block, void* destination) {
-		if (storage && destination && (mutation ? mutation->Read(block, destination) : storage->Read(block, destination))) return true;
+		if (storage && destination) {
+			if (mutation) {
+				if (mutation->Read(block, destination)) return true;
+			}
+			else {
+				for (unsigned attempt = 0; ; ++attempt) {
+					if (storage->Read(block, destination)) return true;
+					if (attempt == FAT_IO_RETRIES) break;
+					plogwarn("FAT: block read failed, retrying");
+				}
+			}
+		}
 		error = FilesysError::IoError;
 		return false;
 	}
@@ -62,7 +75,11 @@ namespace uni {
 	bool FilesysFAT::WriteBlock(stduint block, const void* source) {
 		if (!storage || !source || getFaultState() != FilesysFaultState::Healthy) return false;
 		if (mutation) return mutation->Write(block, source);
-		if (storage->Write(block, source)) return true;
+		for (unsigned attempt = 0; ; ++attempt) {
+			if (storage->Write(block, source)) return true;
+			if (attempt == FAT_IO_RETRIES) break;
+			plogwarn("FAT: block write failed, retrying");
+		}
 		error = FilesysError::IoError;
 		MarkWriteFault();
 		current_sector = 0xFFFFFFFF;
@@ -607,7 +624,7 @@ namespace uni {
 			if (bool(entry->attribute.read_only) != read_only) {
 				entry->attribute.read_only = read_only;
 				Mutation transaction(*this);
-				if (!transaction.IsReady() || !WriteBlock(file->dir_sector, buffer.Data()) || !transaction.Finish(true)) return false;
+				if (!transaction.isReady() || !WriteBlock(file->dir_sector, buffer.Data()) || !transaction.Finish(true)) return false;
 			}
 		}
 		result.mode = entry->attribute.read_only ? 0 : 0222;
@@ -1051,7 +1068,7 @@ namespace uni {
 	bool FilesysFAT::set_fat_entry(uint32_t cluster, uint32_t value, FAT_TableScratch* fat_cache) {
 		if (!IsDataCluster(cluster) || !storage || !fat_count) return false;
 		Mutation transaction(*this);
-		if (!transaction.IsReady()) return false;
+		if (!transaction.isReady()) return false;
 		byte* buffer = fat_cache ? fat_cache->buffer : buffer_fatable;
 		auto* cached = fat_cache ? &fat_cache->current_sector : &current_sector;
 		*cached = 0xFFFFFFFF;

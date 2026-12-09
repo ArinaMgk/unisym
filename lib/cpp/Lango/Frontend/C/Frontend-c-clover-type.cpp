@@ -33,7 +33,22 @@ namespace clover::frontend_c_internal {
 			while (count) text << digits[--count];
 		}
 
-		uni::String CloverRecordName(stduint record_id) {
+		uni::String CloverRecordName(stduint record_id,
+			const FrontendCTypeInfo& type_info) {
+			const FrontendCRecord* record = type_info.GetRecord(record_id);
+			if (record && record->has_tag && record->tag.getByteCount()) {
+				uni::String name = record->tag;
+				unsigned matches = 0;
+				for (const FrontendCRecord& candidate : type_info.records)
+					if (candidate.complete && candidate.has_tag &&
+						!StrCompare(candidate.tag.reference(), record->tag.reference()))
+						matches++;
+				if (matches > 1) {
+					name << '.';
+					AppendUnsigned(name, record_id);
+				}
+				return name;
+			}
 			uni::String name = ".record.";
 			AppendUnsigned(name, record_id);
 			return name;
@@ -98,6 +113,8 @@ namespace clover::frontend_c_internal {
 		FrontendCType element = type;
 		while (element.IsArray()) {
 			if (result.array_depth >= TypeReference::MaxArrayDepth) return TypeReference();
+			if (!result.array_depth && element.layers[0].array_bound_kind ==
+				FrontendCArrayBoundKind::Incomplete) result.has_unsized_array = true;
 			result.array_counts[result.array_depth++] = element.ArrayDimension(0);
 			element = element.RemoveOuterLayer();
 		}
@@ -105,7 +122,7 @@ namespace clover::frontend_c_internal {
 		else if (element.record_id) {
 			const FrontendCRecord* record = type_info.GetRecord(element.record_id);
 			if (!record || !record->complete) return TypeReference();
-			result.defined_name = CloverRecordName(element.record_id);
+			result.defined_name = CloverRecordName(element.record_id, type_info);
 		}
 		else result.scalar = CloverTypeFor(element, target);
 		return result;
@@ -134,7 +151,7 @@ namespace clover::frontend_c_internal {
 		for (stduint record_id : ordered_records) {
 			const FrontendCRecord& record = type_info.records.begin()[record_id - 1];
 			TypeDefinition definition;
-			definition.name = CloverRecordName(record_id);
+			definition.name = CloverRecordName(record_id, type_info);
 			definition.kind = record.is_union ? TypeDefinitionKind::Union :
 				TypeDefinitionKind::Structure;
 			definition.size_bits = record.size_bits;
@@ -145,14 +162,14 @@ namespace clover::frontend_c_internal {
 		for (stduint record_id : ordered_records) {
 			const FrontendCRecord& record = type_info.records.begin()[record_id - 1];
 			TypeDefinition* definition = FindTypeDefinition(
-				module, CloverRecordName(record_id).reference());
+				module, CloverRecordName(record_id, type_info).reference());
 			if (!definition) return false;
 			stduint occupied = 0;
 			for (const FrontendCRecordMember& source : record.members) {
 				if (source.is_bit_field && !source.bit_width) continue;
 				stduint member_size = source.is_bit_field ? source.bit_width :
 					type_info.SizeBits(source.type, target);
-				if (!member_size) return false;
+				if (!member_size && !source.is_flexible_array) return false;
 				if (!record.is_union) {
 					if (source.offset_bits < occupied ||
 						!AppendPadding(*definition, occupied,
@@ -165,9 +182,10 @@ namespace clover::frontend_c_internal {
 				else member.type = CloverObjectTypeFor(source.type, target, type_info);
 				member.offset_bits = record.is_union ? 0 : source.offset_bits;
 				stduint lowered_size;
-				if (!TypeSizeBits(module, member.type, lowered_size) ||
-					lowered_size != member_size ||
-					!definition->members.Append(member)) return false;
+				if (!source.is_flexible_array &&
+					(!TypeSizeBits(module, member.type, lowered_size) ||
+					 lowered_size != member_size)) return false;
+				if (!definition->members.Append(member)) return false;
 				if (record.is_union) {
 					if (member_size > occupied) occupied = member_size;
 				}
@@ -178,7 +196,7 @@ namespace clover::frontend_c_internal {
 				if (occupied < record.size_bits &&
 					!AppendPadding(*definition, 0, record.size_bits)) return false;
 			}
-			else if (!AppendPadding(*definition, occupied,
+			else if (!record.HasFlexibleArrayMember() && !AppendPadding(*definition, occupied,
 				record.size_bits - occupied))
 				return false;
 		}
@@ -186,15 +204,7 @@ namespace clover::frontend_c_internal {
 	}
 
 	unsigned FunctionBuilder::IntegerBits(const FrontendCType& type) const {
-		switch (type.integer_rank) {
-		case FrontendCIntegerRank::Bool: return 1;
-		case FrontendCIntegerRank::Char: return target->char_bits;
-		case FrontendCIntegerRank::Short: return target->short_bits;
-		case FrontendCIntegerRank::Int: return target->int_bits;
-		case FrontendCIntegerRank::Long: return target->long_bits;
-		case FrontendCIntegerRank::LongLong: return target->long_long_bits;
-		}
-		return 0;
+		return uni::lango::frontend_c_detail::IntegerTypeBits(type, *target);
 	}
 
 	Type FunctionBuilder::CloverType(const FrontendCType& type) const {
@@ -327,33 +337,12 @@ namespace clover::frontend_c_internal {
 	}
 
 	FrontendCType FunctionBuilder::PromoteType(FrontendCType type) const {
-		if (!type.IsInteger()) return type;
-		type.base_qualifiers = {};
-		type.enum_id = 0;
-		type.is_incomplete = false;
-		if (type.integer_rank < FrontendCIntegerRank::Int) {
-			if (type.is_signed || IntegerBits(type) < target->int_bits)
-				return IntType();
-			type.integer_rank = FrontendCIntegerRank::Int;
-			type.is_signed = false;
-		}
-		return type;
+		return uni::lango::frontend_c_detail::PromoteIntegerType(type, *target);
 	}
 
 	FrontendCType FunctionBuilder::CommonIntegerType(FrontendCType left,
 		FrontendCType right) const {
-		left = PromoteType(left);
-		right = PromoteType(right);
-		if (left.is_signed == right.is_signed)
-			return left.integer_rank >= right.integer_rank ? left : right;
-		FrontendCType signed_type = left.is_signed ? left : right;
-		FrontendCType unsigned_type = left.is_signed ? right : left;
-		if (unsigned_type.integer_rank >= signed_type.integer_rank)
-			return unsigned_type;
-		if (IntegerBits(signed_type) > IntegerBits(unsigned_type))
-			return signed_type;
-		signed_type.is_signed = false;
-		return signed_type;
+		return uni::lango::frontend_c_detail::CommonIntegerType(left, right, *target);
 	}
 
 	FrontendCType FunctionBuilder::CommonArithmeticType(FrontendCType left,
@@ -429,14 +418,41 @@ namespace clover::frontend_c_internal {
 			return true;
 		}
 		if (designator->type != tok_identy || !designator->addr) return false;
-		const FrontendCRecordMember* member =
-			FindRecordMember(record_type, designator->addr);
-		if (!member) return false;
+		FrontendCResolvedMember resolved;
+		if (!type_info->ResolveRecordMember(record_type,
+			designator->addr, resolved)) return false;
+		const FrontendCRecordMember* member = resolved.member;
 		if (member->is_bit_field) {
 			Error("bit-field expressions are not supported yet", designator);
 			return false;
 		}
-		type = MemberType(record_type, *member);
+		type = MemberType(record_type, resolved.type);
+		return true;
+	}
+
+	bool FunctionBuilder::IsRegisterObject(uni::Nnode* node) {
+		if (!node) return false;
+		if (node->type == tok_identy) {
+			const LocalValue* local = FindLocal(node->addr);
+			return local && local->is_register_object;
+		}
+		if (node->type != tok_func) return false;
+		if (!node->addr && node->subf && !node->subf->next)
+			return IsRegisterObject(node->subf);
+		if (node->addr && !StrCompare(node->addr, "OP@SUFMEMB")) {
+			uni::Nnode* member = node->subf ? node->subf->next : nullptr;
+			return member && member->type == tok_identy && IsRegisterObject(node->subf);
+		}
+		return false;
+	}
+
+	bool FunctionBuilder::CheckRegisterAddresses(uni::Nnode* node) {
+		for (; node; node = node->next) {
+			if (node->type == tok_func && node->addr &&
+				!StrCompare(node->addr, "OP@PREADDR") && IsRegisterObject(node->subf))
+				return Error("cannot take the address of a register object", node->subf).valid;
+			if (node->subf && !CheckRegisterAddresses(node->subf)) return false;
+		}
 		return true;
 	}
 
@@ -564,6 +580,11 @@ namespace clover::frontend_c_internal {
 			return ResolveRecordMemberType(record_type, right, type);
 		}
 		if (!StrCompare(node->addr, "OP@PREADDR")) {
+			// Constraints still apply to unevaluated operands such as sizeof(&object).
+			if (IsRegisterObject(left)) {
+				Error("cannot take the address of a register object", left);
+				return false;
+			}
 			type = left_type.AddressType();
 			return true;
 		}
@@ -647,6 +668,8 @@ namespace clover::frontend_c_internal {
 	}
 
 	LoweredValue FunctionBuilder::LowerSizeof(uni::Nnode* operand) {
+		// C99 6.5.3.2 constraints also apply inside unevaluated sizeof expressions.
+		if (!CheckRegisterAddresses(operand)) return LoweredValue();
 		FrontendCType operand_type;
 		bool is_type_name = frontend_c_detail::ParseTypeName(operand, operand_type,
 			*target, *type_info);
@@ -669,8 +692,10 @@ namespace clover::frontend_c_internal {
 			}
 			return LowerRuntimeTypeSize(operand_type, operand);
 		}
+		stdsint size = SizeOf(operand_type);
+		if (!size) return Error("sizeof requires a complete object type", operand);
 		FrontendCType result_type = SizeType();
-		return { EmitConst(SizeOf(operand_type), result_type), true,
+		return { EmitConst(size, result_type), true,
 			result_type, false };
 	}
 

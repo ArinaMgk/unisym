@@ -134,6 +134,16 @@ namespace uni {
 	#endif
 	public:
 		SPI_HARD(byte _id) : id(_id) {}
+	#if defined(_MCU_STM32H7x)
+		// Instance identity and metadata do not enable clocks or configure pins.
+		byte getID() const { return id; }
+		// Return zero for an invalid instance number.
+		stduint getAddress() const;
+		// Return Request_None for an invalid instance number.
+		Request_t getRequest() const;
+		// Read the shared SPI/I2S RCC gate; this does not report SPE or transfer readiness.
+		bool isAble() const;
+	#endif
 
 		Reference operator[](SPIReg reg);
 		bool enClock(bool ena = true);
@@ -161,6 +171,9 @@ namespace uni {
 		SPI_HARD& setMasterKeepIO(SPIMasterKeepIO_E val) { keep_io = val; return self; }
 		SPI_HARD& setIOSwap(SPIIOSwap_E val) { ioswap = val; return self; }
 
+		// Apply the stored configuration; parameter setters alone do not initialize hardware.
+		bool setMode();
+		// Deinitialize an idle instance; stop transfers first. Shared RCC clocks remain caller-owned.
 		bool canMode();
 		//
 		virtual byte Transceive(byte data) override;

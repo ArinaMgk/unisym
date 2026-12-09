@@ -862,11 +862,6 @@
               <FilePath>..\..\..\lib\c\dnode\DnodeRewind.c</FilePath>
             </File>
             <File>
-              <FileName>DnodeSort.c</FileName>
-              <FileType>1</FileType>
-              <FilePath>..\..\..\lib\c\dnode\DnodeSort.c</FilePath>
-            </File>
-            <File>
               <FileName>DnodeAppendX.cpp</FileName>
               <FileType>8</FileType>
               <FilePath>..\..\..\lib\cpp\Datype\dnode\DnodeAppendX.cpp</FilePath>

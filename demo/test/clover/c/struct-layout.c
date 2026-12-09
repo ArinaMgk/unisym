@@ -117,11 +117,164 @@ alignb(8) struct AlignedBits {
 	unsigned int value : 3;
 };
 
+struct Flexible {
+	int x, y[];
+};
+
+struct FlexibleWide {
+	long long prefix;
+	char marker, bytes[];
+};
+
+packed struct FlexiblePacked {
+	char prefix;
+	short values[];
+};
+
+alignb(16) struct FlexibleAligned {
+	int count;
+	int values[];
+};
+
+struct FlexibleMatrix {
+	int rows;
+	int cells[][3];
+};
+
+union FlexibleContainer {
+	struct Flexible value;
+	long long alignment;
+};
+
+void* malloc(__SIZE_TYPE__);
+void free(void*);
+static struct Flexible flexible_header = {7};
+
+int flexible_score(void) {
+	struct Flexible local = {3};
+	struct Flexible* first = (struct Flexible*)malloc(sizeof(*first) + 3 * sizeof(first->y[0]));
+	struct Flexible* second = (struct Flexible*)malloc(sizeof(*second) + 3 * sizeof(second->y[0]));
+	struct FlexibleWide* wide = (struct FlexibleWide*)malloc(sizeof(*wide) + 4);
+	struct FlexiblePacked* packed_value = (struct FlexiblePacked*)malloc(sizeof(*packed_value) + 2 * sizeof(short));
+	struct FlexibleAligned* aligned_value = (struct FlexibleAligned*)malloc(sizeof(*aligned_value) + 2 * sizeof(int));
+	struct FlexibleMatrix* matrix = (struct FlexibleMatrix*)malloc(sizeof(*matrix) + 2 * sizeof(matrix->cells[0]));
+	if (!first || !second || !wide || !packed_value || !aligned_value || !matrix) return 1;
+	first->x = 3;
+	first->y[0] = 11;
+	first->y[1] = 13;
+	first->y[2] = 17;
+	second->y[0] = 19;
+	*second = *first;
+	wide->bytes[1] = 23;
+	packed_value->values[1] = 257;
+	aligned_value->values[1] = 29;
+	matrix->rows = 2;
+	matrix->cells[1][2] = 31;
+	int result = 0;
+	if (sizeof(struct Flexible) != sizeof(int) || local.x != 3 || flexible_header.x != 7 ||
+		first->y[1] != 13 || *(first->y + 2) != 17 || second->x != 3 || second->y[0] != 19)
+		result = 2;
+	if ((__SIZE_TYPE__)wide->bytes - (__SIZE_TYPE__)wide != sizeof(long long) + sizeof(char) ||
+		sizeof(*wide) < sizeof(long long) + sizeof(char) || wide->bytes[1] != 23 ||
+		packed_value->values[1] != 257 || sizeof(*packed_value) != 1 ||
+		sizeof(*aligned_value) != 16 || aligned_value->values[1] != 29 ||
+		(__SIZE_TYPE__)aligned_value->values - (__SIZE_TYPE__)aligned_value != sizeof(int) ||
+		sizeof(matrix->cells[0]) != 3 * sizeof(int) || matrix->cells[1][2] != 31)
+		result = 3;
+	free((void*)first);
+	free((void*)second);
+	free((void*)wide);
+	free((void*)packed_value);
+	free((void*)aligned_value);
+	free((void*)matrix);
+	return result;
+}
+
 int increment(int value) {
 	return value + 1;
 }
 
+typedef struct {int value;} AnonymousValue, *AnonymousPointer;
+typedef union {int word; char bytes[4];} AnonymousNumber;
+struct {int value;} anonymous_global = {1};
+struct AnonymousOuter {struct {int value;} inner;};
+
+struct C11AnonymousMembers {
+	int prefix;
+	struct {
+		int value;
+		union {
+			int number;
+			char bytes[4];
+		};
+	};
+	int suffix;
+};
+
+static struct C11AnonymousMembers anonymous_members_global = {
+	.value = 5,
+	.number = 7,
+	.suffix = 11
+};
+
+int scope_score(void) {
+	struct Scope {int value;};
+	struct Scope outer = {3};
+	{
+		struct Scope;
+		struct Scope* hidden;
+	}
+	{
+		struct Scope {char value;};
+		struct Scope inner = {2};
+		if (sizeof(inner) != 1 || inner.value != 2) return 1;
+	}
+	{
+		union Scope {char value;};
+		union Scope inner = {2};
+		if (sizeof(inner) != 1 || inner.value != 2) return 2;
+	}
+	{
+		enum Scope {Item};
+		if (sizeof(enum Scope) != sizeof(int) || Item != 0) return 3;
+	}
+	{
+		struct Local {int value;} object = {6};
+		if (object.value != 6) return 4;
+	}
+	AnonymousValue value = {5};
+	AnonymousPointer pointer = &value;
+	AnonymousNumber number = {7};
+	struct {int direct;} direct_object = {1};
+	struct AnonymousOuter nested = {{2}};
+	if (sizeof(outer) != sizeof(int) || outer.value != 3 ||
+		pointer->value != 5 || number.word != 7 || anonymous_global.value != 1 ||
+		direct_object.direct != 1 || nested.inner.value != 2 ||
+		sizeof(AnonymousValue) != sizeof(int) || sizeof(AnonymousNumber) != sizeof(int))
+		return 5;
+	return 0;
+}
+
+int anonymous_member_score(void) {
+	struct C11AnonymousMembers value = {.number = 13, 17};
+	struct C11AnonymousMembers* pointer = &value;
+	int* promoted_address = &value.value;
+	value.prefix = 2;
+	*promoted_address = 3;
+	pointer->number += 4;
+	if (sizeof(value) != 16 || value.prefix != 2 || value.value != 3 ||
+		pointer->number != 17 || value.suffix != 17 ||
+		anonymous_members_global.value != 5 ||
+		anonymous_members_global.number != 7 ||
+		anonymous_members_global.suffix != 11)
+		return 1;
+	return 0;
+}
+
 int main() {
+	if (flexible_score()) return 200 + flexible_score();
+	if (scope_score()) return 210 + scope_score();
+	if (anonymous_member_score()) return 220 + anonymous_member_score();
 	struct Header header;
 	struct WideValue wide_value;
 	struct ScalarOrder scalar_order;

@@ -100,6 +100,11 @@ namespace {
 			!StrCompare(node->addr, symbol);
 	}
 
+	bool IsStorageClassSpecifier(const uni::Nnode* node) {
+		return IsKeyword(node, "static") || IsKeyword(node, "extern") ||
+			IsKeyword(node, "typedef") || IsKeyword(node, "register");
+	}
+
 	bool IsAssignmentStart(const uni::Nnode* node) {
 		return node && node->type == tok_symbol && node->addr &&
 			node->addr[0] == '=';
@@ -179,8 +184,7 @@ namespace {
 		uni::Nnode* cursor = declaration;
 		bool allow_tag = false;
 		while (cursor && cursor->type == tok_identy && cursor->addr &&
-			(IsTypeSpecifier(cursor) || IsKeyword(cursor, "static") ||
-				IsKeyword(cursor, "extern") || IsKeyword(cursor, "typedef"))) {
+			(IsTypeSpecifier(cursor) || IsStorageClassSpecifier(cursor))) {
 			allow_tag = IsKeyword(cursor, "struct") ||
 				IsKeyword(cursor, "union") || IsKeyword(cursor, "enum");
 			cursor = cursor->next;
@@ -199,8 +203,7 @@ namespace {
 
 	bool IsDeclarationStart(const uni::Nnode* node,
 		const FrontendCTypeInfo& type_info) {
-		return IsTypeSpecifier(node) || IsKeyword(node, "static") ||
-			IsKeyword(node, "extern") || IsKeyword(node, "typedef") ||
+		return IsTypeSpecifier(node) || IsStorageClassSpecifier(node) ||
 			IsKeyword(node, "inline") ||
 			(node && node->type == tok_identy && node->addr &&
 				type_info.FindTypedef(node->addr, node));
@@ -213,8 +216,7 @@ namespace {
 		inline_specifier = false;
 		uni::Nnode* cursor = node;
 		while (cursor && cursor->type == tok_identy && cursor->addr &&
-			(IsTypeSpecifier(cursor) || IsKeyword(cursor, "static") ||
-				IsKeyword(cursor, "extern") || IsKeyword(cursor, "typedef") ||
+			(IsTypeSpecifier(cursor) || IsStorageClassSpecifier(cursor) ||
 				IsKeyword(cursor, "inline"))) {
 			if (IsKeyword(cursor, "inline")) {
 				if (inline_specifier) {
@@ -232,7 +234,7 @@ namespace {
 			bool is_static = IsKeyword(cursor, "static");
 			bool is_extern = IsKeyword(cursor, "extern");
 			bool is_typedef = IsKeyword(cursor, "typedef");
-			if (!is_static && !is_extern && !is_typedef) {
+			if (!is_static && !is_extern && !is_typedef && !IsKeyword(cursor, "register")) {
 				cursor = cursor->next;
 				continue;
 			}
@@ -243,7 +245,7 @@ namespace {
 			}
 			storage_class = is_static ? FrontendCStorageClass::Static :
 				is_extern ? FrontendCStorageClass::Extern :
-				FrontendCStorageClass::Typedef;
+				is_typedef ? FrontendCStorageClass::Typedef : FrontendCStorageClass::Register;
 			uni::Nnode* next = cursor->next;
 			if (cursor == node) node = next;
 			syntax_tree.Remove(cursor);
@@ -334,7 +336,18 @@ namespace {
 					if (!PrepareEnumTypeBody(after_type, enum_tag, enum_body,
 						EnclosingBlock(after_type), diagnostics, type_info, type_id))
 						return false;
+					// Retain the enumerator syntax until the shared operator and constant passes run.
+					uni::Nnode* owner = after_type;
+					while (owner->type != tok_statement && owner->getParent())
+						owner = owner->getParent();
+					uni::Nnode* marker = syntax_tree.Append(nullptr, true, owner);
+					*marker->GetTnodeField() = *after_type->GetTnodeField();
 					after_type = enum_body->next;
+					syntax_tree.Adopt(marker, enum_body, enum_body, false);
+					marker->type = ToToken(FrontendCToken::EnumDefinition);
+					FrontendCEnum* enumeration = type_info.GetEnum(type_id);
+					enumeration->declaration = marker;
+					if (enum_tag) enumeration->tag_declaration = marker;
 					while (node != after_type) node = syntax_tree.Remove(node);
 					type = FrontendCType();
 					type.enum_id = type_id;
@@ -682,6 +695,11 @@ namespace {
 		if (!ExtractStorageClass(syntax_tree, declarator, storage_class,
 			inline_specifier,
 			diagnostics)) return false;
+		if (global && storage_class == FrontendCStorageClass::Register) {
+			diagnostics.Report(DiagnosticStage::Semantic,
+				"register storage class is not allowed at file scope", statement);
+			return false;
+		}
 		NormalizeParenthesizedDeclarator(syntax_tree, declarator, type_info);
 		if (statement) statement->subf = declarator;
 		FrontendCType type;
@@ -722,6 +740,11 @@ namespace {
 			return false;
 		}
 		if (one_declarator && declared_type.IsFunction()) {
+			if (storage_class == FrontendCStorageClass::Register) {
+				diagnostics.Report(DiagnosticStage::Semantic,
+					"function cannot have register storage class", statement);
+				return false;
+			}
 			if (inline_specifier && storage_class != FrontendCStorageClass::Static) {
 				diagnostics.Report(DiagnosticStage::Semantic,
 					"inline function without static is not supported yet", statement);
@@ -814,6 +837,18 @@ namespace {
 				function_type.has_prototype = true;
 				return true;
 			}
+			uni::Nnode* parameter_start = node;
+			FrontendCStorageClass parameter_storage;
+			bool parameter_inline;
+			if (!ExtractStorageClass(syntax_tree, node, parameter_storage,
+				parameter_inline, diagnostics)) return false;
+			if (parameter_head == parameter_start) parameter_head = node;
+			if (parameter_inline || (parameter_storage != FrontendCStorageClass::None &&
+				parameter_storage != FrontendCStorageClass::Register)) {
+				diagnostics.Report(DiagnosticStage::Semantic,
+					"parameter storage class must be register", node ? node : function);
+				return false;
+			}
 			FrontendCType type;
 			if (!ParseTypeSpecifiers(syntax_tree, node, type, diagnostics,
 				target, type_info)) {
@@ -885,6 +920,7 @@ namespace {
 					srs(parameter->addr, StrHeap(identifier->addr));
 				parameter->type = ToToken(FrontendCToken::Parameter);
 				type_info.Add(parameter, type);
+				type_info.AddStorage(parameter, parameter_storage);
 			}
 			++count;
 
@@ -933,8 +969,7 @@ namespace {
 	}
 
 	const uni::Nnode* SkipRecordLayoutModifiers(const uni::Nnode* node) {
-		while (IsRecordLayoutModifier(node) || IsKeyword(node, "extern") ||
-			IsKeyword(node, "static") || IsKeyword(node, "typedef")) node = node->next;
+		while (IsRecordLayoutModifier(node) || IsStorageClassSpecifier(node)) node = node->next;
 		return node;
 	}
 
@@ -958,7 +993,7 @@ namespace {
 
 	bool IsEnumDefinition(const uni::Nnode* statement) {
 		const uni::Nnode* keyword = statement ? statement->subf : nullptr;
-		if (IsKeyword(keyword, "typedef")) keyword = keyword->next;
+		while (IsStorageClassSpecifier(keyword)) keyword = keyword->next;
 		const uni::Nnode* tag = keyword ? keyword->next : nullptr;
 		if (!IsKeyword(keyword, "enum")) return false;
 		const uni::Nnode* body = tag && tag->type == tok_identy && tag->addr ?
@@ -1024,11 +1059,18 @@ namespace {
 		const FrontendCDiagnostics& diagnostics, const FrontendCTargetInfo& target,
 		FrontendCTypeInfo& type_info) {
 		uni::Nnode* keyword = statement ? statement->subf : nullptr;
-		bool is_typedef = IsKeyword(keyword, "typedef");
-		if (is_typedef) {
-			statement->subf = syntax_tree.Remove(keyword);
-			keyword = statement->subf;
+		FrontendCStorageClass storage_class;
+		bool inline_specifier;
+		if (!ExtractStorageClass(syntax_tree, keyword, storage_class,
+			inline_specifier, diagnostics)) return false;
+		statement->subf = keyword;
+		if (inline_specifier || (global && storage_class == FrontendCStorageClass::Register)) {
+			diagnostics.Report(DiagnosticStage::Semantic,
+				inline_specifier ? "inline specifier requires a function declarator" :
+				"register storage class is not allowed at file scope", statement);
+			return false;
 		}
+		bool is_typedef = storage_class == FrontendCStorageClass::Typedef;
 		uni::Nnode* tag = keyword ? keyword->next : nullptr;
 		bool has_tag = tag && tag->type == tok_identy && tag->addr;
 		uni::Nnode* body = has_tag ? tag->next : tag;
@@ -1081,22 +1123,26 @@ namespace {
 			FrontendCType type;
 			type.enum_id = enum_id;
 			type_info.Add(declaration, type);
+			type_info.AddStorage(declaration, storage_class);
 			NormalizeDeclaratorSeparators(syntax_tree, declaration->subf);
 			if (is_typedef) {
 				if (!PrepareTypedefDeclarators(syntax_tree, declaration->subf,
 					type, declaration, scope, diagnostics, target, type_info))
 					return false;
-				type_info.AddStorage(declaration, FrontendCStorageClass::Typedef);
 			}
 			else {
 				if (!RegisterObjectDeclarators(syntax_tree, declaration->subf, type,
 					declaration, scope, target, type_info, diagnostics)) return false;
-				type_info.AddStorage(declaration, FrontendCStorageClass::None);
 			}
 		}
 		else if (is_typedef) {
 			diagnostics.Report(DiagnosticStage::Parser,
 				"typedef enum definition requires a declarator", statement);
+			return false;
+		}
+		else if (storage_class == FrontendCStorageClass::Register) {
+			diagnostics.Report(DiagnosticStage::Semantic,
+				"register declaration requires an object declarator", statement);
 			return false;
 		}
 		marker->type = ToToken(FrontendCToken::EnumDefinition);
@@ -1159,8 +1205,7 @@ namespace {
 		storage_class = FrontendCStorageClass::None;
 		layout = FrontendCRecordLayout::Default;
 		explicit_align_bits = 0;
-		while (IsRecordLayoutModifier(keyword) || IsKeyword(keyword, "extern") ||
-			IsKeyword(keyword, "static") || IsKeyword(keyword, "typedef")) {
+		while (IsRecordLayoutModifier(keyword) || IsStorageClassSpecifier(keyword)) {
 			if (!IsRecordLayoutModifier(keyword)) {
 				if (storage_class != FrontendCStorageClass::None) {
 					diagnostics.Report(DiagnosticStage::Parser,
@@ -1169,7 +1214,8 @@ namespace {
 				}
 				storage_class = IsKeyword(keyword, "extern") ? FrontendCStorageClass::Extern :
 					IsKeyword(keyword, "static") ? FrontendCStorageClass::Static :
-					FrontendCStorageClass::Typedef;
+					IsKeyword(keyword, "typedef") ? FrontendCStorageClass::Typedef :
+					FrontendCStorageClass::Register;
 				uni::Nnode* next = keyword->next;
 				syntax_tree.Remove(keyword);
 				keyword = next;
@@ -1201,7 +1247,6 @@ namespace {
 	// C99 6.7.2.1: retain unnamed fields and zero-width allocation barriers.
 	bool AppendRecordBitField(stduint record_id, uni::Nnode* identifier,
 		const FrontendCType& type, stdsint width, const uni::Nnode* source,
-		FrontendCRecordLayout layout, stduint& size_bits, stduint& align_bits,
 		const FrontendCDiagnostics& diagnostics, const FrontendCTargetInfo& target,
 		FrontendCTypeInfo& type_info) {
 		if (!type.IsInteger() || type.enum_id) {
@@ -1225,37 +1270,31 @@ namespace {
 		}
 		FrontendCRecord* record = type_info.GetRecord(record_id);
 		if (!record || !type_size || !type_align) return false;
-		if (identifier) for (const FrontendCRecordMember& previous : record->members)
-			if (!StrCompare(previous.name.reference(), identifier->addr)) {
+		if (record->HasFlexibleArrayMember()) {
+			diagnostics.Report(DiagnosticStage::Semantic,
+				"flexible array member must be last", source);
+			return false;
+		}
+		if (identifier) {
+			FrontendCType record_type;
+			record_type.record_id = record_id;
+			FrontendCResolvedMember previous;
+			if (type_info.ResolveRecordMember(record_type,
+				identifier->addr, previous)) {
 				diagnostics.Report(DiagnosticStage::Semantic,
 					"duplicate record member", identifier);
 				return false;
 			}
-		bool packed = layout == FrontendCRecordLayout::Packed;
-		stduint offset = record->is_union ? 0 : size_bits;
-		if (!record->is_union) {
-			if (!width) offset = AlignUp(offset, type_align);
-			else if (!packed && offset % type_size + (stduint)width > type_size)
-				offset = AlignUp(offset, type_align);
 		}
 		FrontendCRecordMember member;
 		if (identifier) member.name = identifier->addr;
 		member.type = type;
-		member.offset_bits = offset;
+		const uni::TnodeField* location = const_cast<uni::Nnode*>(source)->GetTnodeField();
+		member.source_row = location->row;
+		member.source_column = location->col;
 		member.bit_width = (stduint)width;
 		member.is_bit_field = true;
-		if (!record->members.Append(member)) return false;
-		stduint end = offset + (stduint)width;
-		if (end < offset) {
-			diagnostics.Report(DiagnosticStage::Semantic,
-				"record layout is too large", source);
-			return false;
-		}
-		if (end > size_bits) size_bits = end;
-		// Named fields contribute their declared alignment; anonymous fields do not.
-		stduint alignment = !packed && identifier ? type_align : target.char_align_bits;
-		if (width && alignment > align_bits) align_bits = alignment;
-		return true;
+		return record->members.Append(member);
 	}
 
 	bool PrepareRecordDeclaration(uni::Nnode* statement,
@@ -1294,62 +1333,126 @@ namespace {
 		return true;
 	}
 
-	// Add one completely parsed member and update its structure or union layout.
+	bool AnonymousMemberNamesAvailable(stduint outer_record_id,
+		const FrontendCType& member_type, const uni::Nnode* source,
+		const FrontendCDiagnostics& diagnostics,
+		const FrontendCTypeInfo& type_info) {
+		const FrontendCRecord* nested = type_info.GetRecord(member_type.record_id);
+		if (!nested || !nested->members_prepared) {
+			diagnostics.Report(DiagnosticStage::Semantic,
+				"anonymous record member requires a complete type", source);
+			return false;
+		}
+		FrontendCType outer_type;
+		outer_type.record_id = outer_record_id;
+		for (const FrontendCRecordMember& member : nested->members) {
+			if (member.name.getByteCount()) {
+				FrontendCResolvedMember previous;
+				if (type_info.ResolveRecordMember(outer_type,
+					member.name.reference(), previous)) {
+					diagnostics.Report(DiagnosticStage::Semantic,
+						"anonymous record member introduces a duplicate member name", source);
+					return false;
+				}
+			}
+			else if (member.is_anonymous_record &&
+				!AnonymousMemberNamesAvailable(outer_record_id, member.type,
+					source, diagnostics, type_info)) return false;
+		}
+		return true;
+	}
+
+	// Register members before layout so enum-compatible integer types can be resolved first.
 	bool AppendRecordMember(stduint record_id, uni::Nnode* identifier,
-		const FrontendCType& member_type, FrontendCRecordLayout layout,
-		stduint& size_bits, stduint& align_bits,
-		const FrontendCDiagnostics& diagnostics, const FrontendCTargetInfo& target,
-		FrontendCTypeInfo& type_info) {
+		const FrontendCType& member_type,
+		const FrontendCDiagnostics& diagnostics,
+		FrontendCTypeInfo& type_info, const uni::Nnode* source = nullptr,
+		bool anonymous_record = false) {
 		FrontendCRecord* record = type_info.GetRecord(record_id);
-		if (!record || !identifier || !identifier->addr) return false;
+		if (!record || (!anonymous_record && (!identifier || !identifier->addr)))
+			return false;
+		if (!source) source = identifier;
+		if (record->HasFlexibleArrayMember()) {
+			diagnostics.Report(DiagnosticStage::Semantic,
+				"flexible array member must be last", source);
+			return false;
+		}
 		if (member_type.IsVoid()) {
 			diagnostics.Report(DiagnosticStage::Semantic,
-				"record member cannot have void type", identifier);
+				"record member cannot have void type", source);
 			return false;
 		}
 		if (member_type.IsFunction()) {
 			diagnostics.Report(DiagnosticStage::Semantic,
-				"record member cannot have function type", identifier);
+				"record member cannot have function type", source);
 			return false;
 		}
-		if (member_type.HasVariablyModifiedType()) {
+		// C99 6.7.2.1: a later definition must not repair an incomplete by-value member.
+		if (!member_type.StorageElementIsPointer()) {
+			const FrontendCRecord* nested = type_info.GetRecord(member_type.record_id);
+			const FrontendCEnum* enumeration = type_info.GetEnum(member_type.enum_id);
+			if ((member_type.record_id && (!nested || !nested->members_prepared)) ||
+				(member_type.enum_id && (!enumeration || !enumeration->body ||
+					member_type.is_incomplete))) {
+				diagnostics.Report(DiagnosticStage::Semantic,
+					"record member has incomplete type", source);
+				return false;
+			}
+		}
+		if (anonymous_record && !member_type.IsRecord()) {
 			diagnostics.Report(DiagnosticStage::Semantic,
-				"record member cannot have a variably modified type", identifier);
+				"anonymous member requires a struct or union type", source);
 			return false;
 		}
-		for (const FrontendCRecordMember& previous : record->members)
-			if (!StrCompare(previous.name.reference(), identifier->addr)) {
+		if (!anonymous_record) {
+			FrontendCType record_type;
+			record_type.record_id = record_id;
+			FrontendCResolvedMember previous;
+			if (type_info.ResolveRecordMember(record_type,
+				identifier->addr, previous)) {
 				diagnostics.Report(DiagnosticStage::Semantic,
 					"duplicate record member", identifier);
 				return false;
 			}
-		stduint member_size = type_info.SizeBits(member_type, target);
-		stduint member_align = type_info.AlignBits(member_type, target);
-		if (!member_size || !member_align) {
+		}
+		else if (!AnonymousMemberNamesAvailable(record_id, member_type,
+			source, diagnostics, type_info)) return false;
+		bool flexible = member_type.IsArray() &&
+			member_type.layers[0].array_bound_kind == FrontendCArrayBoundKind::Incomplete;
+		bool named_prefix = false;
+		for (const FrontendCRecordMember& previous : record->members) {
+			if (previous.name.getByteCount()) named_prefix = true;
+			else if (previous.is_anonymous_record) {
+				const FrontendCRecord* nested = type_info.GetRecord(previous.type.record_id);
+				if (nested) for (const FrontendCRecordMember& promoted : nested->members)
+					if (promoted.name.getByteCount()) named_prefix = true;
+			}
+		}
+		if (flexible && (record->is_union || !named_prefix)) {
 			diagnostics.Report(DiagnosticStage::Semantic,
-				"record member has incomplete type", identifier);
+				"flexible array requires a struct prefix and a complete element type", source);
 			return false;
 		}
-		bool is_packed = layout == FrontendCRecordLayout::Packed;
-		if (!record->is_union)
-			size_bits = AlignUp(size_bits, is_packed ? target.char_bits : member_align);
-		FrontendCRecordMember member;
-		member.name = identifier->addr;
-		member.type = member_type;
-		member.offset_bits = record->is_union ? 0 : size_bits;
-		record->members.Append(member);
-		if (record->is_union) {
-			if (member_size > size_bits) size_bits = member_size;
+		if ((!record->is_union || member_type.IsArray()) &&
+			type_info.ContainsFlexibleArray(member_type)) {
+			diagnostics.Report(DiagnosticStage::Semantic,
+				"type containing a flexible array cannot be a struct member or array element", source);
+			return false;
 		}
-		else size_bits += member_size;
-		if (!is_packed && member_align > align_bits) align_bits = member_align;
-		return true;
+		FrontendCRecordMember member;
+		if (identifier) member.name = identifier->addr;
+		member.type = member_type;
+		const uni::TnodeField* location = const_cast<uni::Nnode*>(source)->GetTnodeField();
+		member.source_row = location->row;
+		member.source_column = location->col;
+		member.is_flexible_array = flexible;
+		member.is_anonymous_record = anonymous_record;
+		return record->members.Append(member);
 	}
 
 	// Parse all comma-separated declarators sharing one record member base type.
 	bool PrepareRecordMemberDeclarators(uni::Nchain& syntax_tree,
 		uni::Nnode* node, const FrontendCType& base_type, stduint record_id,
-		FrontendCRecordLayout layout, stduint& size_bits, stduint& align_bits,
 		const FrontendCDiagnostics& diagnostics, const FrontendCTargetInfo& target,
 		FrontendCTypeInfo& type_info) {
 		while (node) {
@@ -1398,14 +1501,14 @@ namespace {
 					return false;
 				}
 				if (!AppendRecordBitField(record_id, identifier, member_type, width,
-					expression, layout, size_bits, align_bits, diagnostics, target,
+					expression, diagnostics, target,
 					type_info)) return false;
 				// The semantic member owns the width; keep ':' out of expression parsing.
 				syntax_tree.Remove(wrapper);
 				syntax_tree.Remove(colon);
 			}
-			else if (!AppendRecordMember(record_id, identifier, member_type, layout,
-				size_bits, align_bits, diagnostics, target, type_info)) return false;
+			else if (!AppendRecordMember(record_id, identifier, member_type,
+				diagnostics, type_info)) return false;
 			node = comma ? comma->next : nullptr;
 			if (comma && !node) {
 				diagnostics.Report(DiagnosticStage::Parser,
@@ -1413,6 +1516,98 @@ namespace {
 				return false;
 			}
 		}
+		return true;
+	}
+
+	bool FinalizeTypeArrayBounds(FrontendCType& type,
+		const FrontendCDiagnostics& diagnostics, const FrontendCTargetInfo& target,
+		const FrontendCTypeInfo& type_info);
+
+	// Layout is eager when dependencies are known, and retried after enum evaluation otherwise.
+	bool LayoutRecord(stduint record_id, bool final_pass,
+		const FrontendCDiagnostics& diagnostics, const FrontendCTargetInfo& target,
+		FrontendCTypeInfo& type_info) {
+		FrontendCRecord* record = type_info.GetRecord(record_id);
+		if (!record || record->complete || !record->members_prepared) return true;
+		stduint size_bits = 0;
+		stduint align_bits = 0;
+		bool packed = record->layout == FrontendCRecordLayout::Packed;
+		for (FrontendCRecordMember& member : record->members) {
+			FrontendCType& type = member.type;
+			if (!FinalizeTypeArrayBounds(type, diagnostics, target, type_info)) return false;
+			if (type.HasVariablyModifiedType()) {
+				if (!final_pass) return true;
+				diagnostics.Report(DiagnosticStage::Semantic,
+					"record member cannot have a variably modified type",
+					member.source_row, member.source_column);
+				return false;
+			}
+			if (!type.StorageElementIsPointer()) {
+				const FrontendCEnum* enumeration = type_info.GetEnum(type.enum_id);
+				if (enumeration && enumeration->complete) {
+					type.integer_rank = enumeration->integer_rank;
+					type.is_signed = enumeration->is_signed;
+				}
+				if (type.record_id && !LayoutRecord(type.record_id, final_pass,
+					diagnostics, target, type_info)) return false;
+			}
+			stduint member_size = type_info.SizeBits(type, target);
+			stduint member_align = type_info.AlignBits(type, target);
+			bool flexible = member.is_flexible_array;
+			if ((!member_size && !flexible) || !member_align ||
+				(flexible && !type_info.SizeBits(type.RemoveOuterLayer(), target))) {
+				if (!final_pass) return true;
+				diagnostics.Report(DiagnosticStage::Semantic,
+					"record member has incomplete type", member.source_row, member.source_column);
+				return false;
+			}
+			stduint offset = record->is_union ? 0 : size_bits;
+			if (member.is_bit_field) {
+				if (!record->is_union) {
+					if (!member.bit_width) offset = AlignUp(offset, member_align);
+					else if (!packed && offset % member_size + member.bit_width > member_size)
+						offset = AlignUp(offset, member_align);
+				}
+				member_size = member.bit_width;
+				// Named fields contribute alignment; anonymous fields and zero-width barriers do not.
+				if (!member_size) member_align = 0;
+				else if (!member.name.getByteCount()) member_align = target.char_align_bits;
+			}
+			else if (!record->is_union)
+				offset = AlignUp(offset, packed ? target.char_bits : member_align);
+			member.offset_bits = offset;
+			stduint end = offset + member_size;
+			if (end < offset || (!record->is_union && offset < size_bits)) {
+				diagnostics.Report(DiagnosticStage::Semantic,
+					"record layout is too large", member.source_row, member.source_column);
+				return false;
+			}
+			if (end > size_bits) size_bits = end;
+			if (!packed && member_align > align_bits) align_bits = member_align;
+		}
+		if ((!packed && !align_bits) || (packed && !size_bits)) {
+			diagnostics.Report(DiagnosticStage::Semantic,
+				packed ? "empty packed record is not supported" : "empty record is not supported",
+				record->source_row, record->source_column);
+			return false;
+		}
+		stduint natural_align = packed ? target.char_align_bits : align_bits;
+		if (record->explicit_align_bits && !packed && record->explicit_align_bits < natural_align) {
+			diagnostics.Report(DiagnosticStage::Semantic,
+				"explicit alignment cannot reduce padded ABI alignment",
+				record->source_row, record->source_column);
+			return false;
+		}
+		record->align_bits = record->explicit_align_bits ? record->explicit_align_bits : natural_align;
+		record->size_bits = AlignUp(size_bits, record->align_bits);
+		record->complete = true;
+		return true;
+	}
+
+	bool LayoutRecords(bool final_pass, const FrontendCDiagnostics& diagnostics,
+		const FrontendCTargetInfo& target, FrontendCTypeInfo& type_info) {
+		for (stduint index = 0; index < type_info.records.Count(); index++)
+			if (!LayoutRecord(index + 1, final_pass, diagnostics, target, type_info)) return false;
 		return true;
 	}
 
@@ -1445,7 +1640,7 @@ namespace {
 					"record tag defined with a different kind", tag);
 				return false;
 			}
-			if (record && record->complete) {
+			if (record && record->body) {
 				diagnostics.Report(DiagnosticStage::Semantic,
 					"redefinition of record type", tag);
 				return false;
@@ -1467,12 +1662,18 @@ namespace {
 		if (has_tag && !record->tag_declaration)
 			record->tag_declaration = source;
 		record->body = body;
+		const uni::TnodeField* location = source->GetTnodeField();
+		record->source_row = location->row;
+		record->source_column = location->col;
 		record->layout = layout;
 		record->explicit_align_bits = explicit_align_bits;
-		stduint size_bits = 0;
-		stduint align_bits = 0;
 		for (uni::Nnode* member_statement = body->subf;
 			member_statement; member_statement = member_statement->next) {
+			if (type_info.GetRecord(record_id)->HasFlexibleArrayMember()) {
+				diagnostics.Report(DiagnosticStage::Semantic,
+					"flexible array member must be last", member_statement);
+				return false;
+			}
 			if (member_statement->type != tok_statement || !member_statement->subf) {
 				diagnostics.Report(DiagnosticStage::Parser,
 					"expected record member declaration", member_statement);
@@ -1481,43 +1682,40 @@ namespace {
 			uni::Nnode* declarator = member_statement->subf;
 			NormalizeParenthesizedDeclarator(syntax_tree, declarator, type_info);
 			member_statement->subf = declarator;
+			uni::Nnode* direct_specifier = declarator;
+			while (IsKeyword(direct_specifier, "const"))
+				direct_specifier = direct_specifier->next;
+			bool direct_record_specifier = IsKeyword(direct_specifier, "struct") ||
+				IsKeyword(direct_specifier, "union");
+			bool anonymous_record_specifier = direct_record_specifier &&
+				direct_specifier->next && direct_specifier->next->type == tok_block;
 			FrontendCType member_type;
 			if (!ParseTypeSpecifiers(syntax_tree, declarator, member_type,
 				diagnostics, target, type_info)) return false;
 			if (!declarator) {
+				if (anonymous_record_specifier) {
+					if (!FrontendCSupports(type_info.standard,
+						FrontendCFeature::AnonymousRecordMember)) {
+						diagnostics.Report(DiagnosticStage::Semantic,
+							"anonymous struct or union member requires C11", member_statement);
+						return false;
+					}
+					if (!AppendRecordMember(record_id, nullptr, member_type,
+						diagnostics, type_info,
+						member_statement, true)) return false;
+					continue;
+				}
 				diagnostics.Report(DiagnosticStage::Parser,
 					"record member requires a declarator", member_statement);
 				return false;
 			}
 			NormalizeDeclaratorSeparators(syntax_tree, declarator);
 			if (!PrepareRecordMemberDeclarators(syntax_tree, declarator,
-				member_type, record_id, layout, size_bits, align_bits,
+				member_type, record_id,
 				diagnostics, target, type_info)) return false;
 		}
-		bool is_packed = layout == FrontendCRecordLayout::Packed;
-		if (!is_packed && !align_bits) {
-			diagnostics.Report(DiagnosticStage::Semantic,
-				"empty record is not supported in C99", body);
-			return false;
-		}
-		if (is_packed && !size_bits) {
-			diagnostics.Report(DiagnosticStage::Semantic,
-				"empty packed record is not supported", body);
-			return false;
-		}
-		FrontendCRecord* completed = type_info.GetRecord(record_id);
-		stduint natural_align_bits = is_packed ? target.char_align_bits : align_bits;
-		if (explicit_align_bits && !is_packed &&
-			explicit_align_bits < natural_align_bits) {
-			diagnostics.Report(DiagnosticStage::Semantic,
-				"explicit alignment cannot reduce padded ABI alignment", source);
-			return false;
-		}
-		completed->align_bits = explicit_align_bits ?
-			explicit_align_bits : natural_align_bits;
-		completed->size_bits = AlignUp(size_bits, completed->align_bits);
-		completed->complete = true;
-		return true;
+		type_info.GetRecord(record_id)->members_prepared = true;
+		return LayoutRecord(record_id, false, diagnostics, target, type_info);
 	}
 
 	bool PrepareRecordDefinition(uni::Nchain& syntax_tree, uni::Nnode* statement,
@@ -1530,6 +1728,11 @@ namespace {
 		FrontendCStorageClass storage_class;
 		if (!ParseRecordDefinitionPrefix(statement, diagnostics, target,
 			keyword, layout, explicit_align_bits, storage_class, syntax_tree)) return false;
+		if (global && storage_class == FrontendCStorageClass::Register) {
+			diagnostics.Report(DiagnosticStage::Semantic,
+				"register storage class is not allowed at file scope", statement);
+			return false;
+		}
 		uni::Nnode* tag = keyword->next;
 		bool has_tag = tag && tag->type == tok_identy && tag->addr;
 		uni::Nnode* body = has_tag ? tag->next : tag;
@@ -1558,6 +1761,11 @@ namespace {
 			}
 			else if (!RegisterObjectDeclarators(syntax_tree, declaration->subf, type,
 				declaration, scope, target, type_info, diagnostics)) return false;
+		}
+		else if (storage_class == FrontendCStorageClass::Register) {
+			diagnostics.Report(DiagnosticStage::Semantic,
+				"register declaration requires an object declarator", statement);
+			return false;
 		}
 		statement->type = ToToken(FrontendCToken::RecordDefinition);
 		return true;
@@ -1796,22 +2004,33 @@ namespace {
 				continue;
 			}
 			MarkPrefixKeywords(node->subf);
-			for (uni::Nnode* child = node->subf; child; child = child->next)
+			// C99 6.8: only statement prefixes can introduce labels or control keywords.
+			for (uni::Nnode* child = node->subf; child; child = child->next) {
 				if (child->type == tok_block) {
 					if (!PrepareBlock(syntax_tree, child, diagnostics, target, type_info, debug_info)) return false;
+					continue;
 				}
-				else {
-					bool child_label;
-					if (!PrepareOneLabel(syntax_tree, child,
-						diagnostics, child_label)) return false;
-					if (child_label) continue;
-					ClassifyControlNode(child, debug_info);
-					if (!PrepareForInitializer(syntax_tree, child, diagnostics,
-						target, type_info)) return false;
-					if ((child->type == tok_identy || child->type == tok_func) &&
-						IsKeyword(child, "return"))
-						child->type = ToToken(FrontendCToken::Return);
-				}
+				bool child_label;
+				if (!PrepareOneLabel(syntax_tree, child,
+					diagnostics, child_label)) return false;
+				if (child_label || child->type == ToToken(FrontendCToken::Label) ||
+					child->type == ToToken(FrontendCToken::Case) ||
+					child->type == ToToken(FrontendCToken::Default)) continue;
+				ClassifyControlNode(child, debug_info);
+				if (!PrepareForInitializer(syntax_tree, child, diagnostics,
+					target, type_info)) return false;
+				if (child->type == ToToken(FrontendCToken::If) ||
+					child->type == ToToken(FrontendCToken::Else) ||
+					child->type == ToToken(FrontendCToken::While) ||
+					child->type == ToToken(FrontendCToken::Do) ||
+					child->type == ToToken(FrontendCToken::For) ||
+					child->type == ToToken(FrontendCToken::Switch)) continue;
+				if ((child->type == tok_identy || child->type == tok_func) &&
+					IsKeyword(child, "return"))
+					child->type = ToToken(FrontendCToken::Return);
+				// C99 6.8.6.4: tokens after return up to ';' belong to its expression.
+				break;
+			}
 			uni::Nnode* first = node->subf;
 			if (first && first->type == ToToken(FrontendCToken::Return) && first->subf) {
 				node->type = ToToken(FrontendCToken::Return);
@@ -1893,7 +2112,7 @@ bool frontend_c_detail::ParseTypeName(const uni::Nnode* node,
 		if (!dimension) return false;
 		if (dimension == node->subf) {
 			if (!ParseTypeName(node->subf, type, target, type_info) ||
-				type.IsArray()) return false;
+				type.IsArray() || type_info.ContainsFlexibleArray(type)) return false;
 			return type.AppendArrayDimension(0);
 		}
 		const uni::Nnode* base = node->subf;
@@ -1903,6 +2122,7 @@ bool frontend_c_detail::ParseTypeName(const uni::Nnode* node,
 		}
 		else if (!ParseTypeName(base, type, target, type_info, dimension))
 			return false;
+		if (type_info.ContainsFlexibleArray(type)) return false;
 		stdsint count;
 		if (frontend_c_detail::EvaluateIntegerConstant(
 			const_cast<uni::Nnode*>(dimension), target, type_info, count))
@@ -1962,6 +2182,7 @@ bool frontend_c_detail::ParseTypeName(const uni::Nnode* node,
 			type = FrontendCType();
 			type.record_id = record_id;
 			type.base_qualifiers.is_const = const_count != 0;
+			if (type_info.ContainsFlexibleArray(type)) return false;
 			return type.AppendArrayDimension((stduint)count);
 		}
 		if (const_count > 1 || !tag || tag == end ||
@@ -2216,6 +2437,56 @@ FrontendCRecord* FrontendCTypeInfo::GetRecord(stduint record_id) {
 		&records.begin()[record_id - 1] : nullptr;
 }
 
+bool FrontendCTypeInfo::ResolveRecordMember(const FrontendCType& record_type,
+	const char* name, FrontendCResolvedMember& result) const {
+	result = FrontendCResolvedMember();
+	if (!record_type.IsRecord() || !name) return false;
+	const FrontendCRecord* record = GetRecord(record_type.record_id);
+	if (!record) return false;
+	for (stduint index = 0; index < record->members.Count(); index++) {
+		const FrontendCRecordMember& member = record->members.begin()[index];
+		if (member.name.getByteCount() &&
+			!StrCompare(member.name.reference(), name)) {
+			result.member = &member;
+			result.type = member.type;
+			result.offset_bits = member.offset_bits;
+			return result.indices.Append(index);
+		}
+	}
+	for (stduint index = 0; index < record->members.Count(); index++) {
+		const FrontendCRecordMember& member = record->members.begin()[index];
+		if (!member.is_anonymous_record) continue;
+		FrontendCResolvedMember nested;
+		if (!ResolveRecordMember(member.type, name, nested)) continue;
+		result.member = nested.member;
+		result.type = nested.type;
+		if (member.type.IsConstObject()) {
+			if (result.type.IsPointer())
+				result.type.layers[0].qualifiers.is_const = true;
+			else result.type.base_qualifiers.is_const = true;
+		}
+		result.offset_bits = member.offset_bits + nested.offset_bits;
+		if (!result.indices.Append(index)) return false;
+		for (stduint nested_index : nested.indices)
+			if (!result.indices.Append(nested_index)) return false;
+		return true;
+	}
+	return false;
+}
+
+bool FrontendCTypeInfo::ContainsFlexibleArray(const FrontendCType& type) const {
+	for (stduint index = 0; index < type.layer_count; index++)
+		if (type.layers[index].kind != FrontendCTypeLayerKind::Array) return false;
+	const FrontendCRecord* record = GetRecord(type.record_id);
+	if (!record || !record->members_prepared) return false;
+	if (record->HasFlexibleArrayMember()) return true;
+	// C99 6.7.2.1 also restricts unions recursively containing such a struct.
+	if (record->is_union)
+		for (const FrontendCRecordMember& member : record->members)
+			if (ContainsFlexibleArray(member.type)) return true;
+	return false;
+}
+
 stduint FrontendCTypeInfo::FindEnumInScope(
 	const char* tag, const uni::Nnode* scope) const {
 	if (!tag) return 0;
@@ -2297,7 +2568,19 @@ const FrontendCEnumerator* FrontendCTypeInfo::FindEnumerator(
 			const FrontendCEnumerator& enumerator =
 				enumeration.enumerators.begin()[item_index - 1];
 			if (!StrCompare(enumerator.name.reference(), name) &&
-				NodePrecedes(enumerator.declaration, use)) return &enumerator;
+				NodePrecedes(enumerator.declaration, use)) {
+				// A runtime object or parameter can hide an outer enumeration item. It must not become a constant merely because the spelling matches.
+				for (const FrontendCOrdinaryName& ordinary : ordinary_names)
+					if (ordinary.declaration != enumerator.declaration &&
+						!StrCompare(ordinary.name.reference(), name) &&
+						ScopeContains(enumeration.scope, ordinary.scope) &&
+						ScopeContains(ordinary.scope, use_scope) &&
+						NodePrecedes(ordinary.declaration, use) &&
+						(ordinary.scope != enumeration.scope ||
+						 !NodePrecedes(ordinary.declaration, enumerator.declaration)))
+						return nullptr;
+				return &enumerator;
+			}
 		}
 	}
 	return nullptr;
@@ -2325,8 +2608,10 @@ stduint FrontendCTypeInfo::SizeBits(const FrontendCType& type,
 		FrontendCIntegerRank rank = type.integer_rank;
 		if (type.enum_id) {
 			const FrontendCEnum* enumeration = GetEnum(type.enum_id);
-			if (!enumeration || !enumeration->complete) return 0;
-			rank = enumeration->integer_rank;
+			if (!enumeration || !enumeration->complete) {
+				if (!type.StorageElementIsPointer()) return 0;
+			}
+			else rank = enumeration->integer_rank;
 		}
 		if (type.scalar_kind == FrontendCScalarKind::Integer) {
 			switch (rank) {
@@ -2444,6 +2729,11 @@ bool frontend_c_detail::Prepare(uni::Nchain& syntax_tree,
 		if (!ExtractStorageClass(syntax_tree, node, storage_class,
 			inline_specifier,
 			diagnostics)) return false;
+		if (storage_class == FrontendCStorageClass::Register) {
+			diagnostics.Report(DiagnosticStage::Semantic,
+				"function cannot have register storage class", node);
+			return false;
+		}
 		FrontendCType return_type;
 		if (!ParseTypeSpecifiers(syntax_tree, node, return_type, diagnostics,
 			target, type_info)) {
@@ -2585,23 +2875,6 @@ namespace {
 		return (stdsint)((stduint)-1 >> 1);
 	}
 
-	bool CastIntegerValue(stdsint& value, const FrontendCType& type,
-		const FrontendCTargetInfo& target) {
-		unsigned bits = IntegerRankBits(type.integer_rank, target);
-		if (!bits || bits > sizeof(stduint) * 8) return false;
-		if (type.integer_rank == FrontendCIntegerRank::Bool) {
-			value = value != 0;
-			return true;
-		}
-		stduint pattern = (stduint)value;
-		if (bits < sizeof(stduint) * 8)
-			pattern &= (stduint(1) << bits) - 1;
-		if (type.is_signed && bits < sizeof(stduint) * 8 &&
-			(pattern & (stduint(1) << (bits - 1))))
-			pattern |= ~((stduint(1) << bits) - 1);
-		value = (stdsint)pattern;
-		return true;
-	}
 
 	bool SelectEnumCompatibleType(stdsint minimum, stdsint maximum,
 		const FrontendCTargetInfo& target, FrontendCIntegerRank& rank,
@@ -2748,128 +3021,13 @@ namespace {
 	bool EvaluateEnumeratorValue(uni::Nnode* node,
 		const FrontendCTargetInfo& target, const FrontendCTypeInfo& type_info,
 		stdsint& value) {
-		if (!node) return false;
-		if (node->type == tok_number) {
-			FrontendCType literal_type;
-			if (!frontend_c_detail::ParseIntegerLiteral(
-				node->addr, target, value, literal_type)) return false;
-			return literal_type.is_signed || value >= 0 ||
-				IntegerRankBits(literal_type.integer_rank, target) < 64;
-		}
-		if (node->type == ToToken(FrontendCToken::CharacterLiteral))
-			return frontend_c_detail::ParseCharacterLiteral(node->addr, target, value);
-		if (node->type == tok_identy) {
-			const FrontendCEnumerator* enumerator =
-				type_info.FindEnumerator(node->addr, node);
-			if (!enumerator) return false;
-			value = enumerator->value;
-			return true;
-		}
-		if (node->type != tok_func || !node->subf) return false;
-		if (!node->addr)
-			return !node->subf->next && EvaluateEnumeratorValue(
-				node->subf, target, type_info, value);
-		uni::Nnode* left_node = node->subf;
-		uni::Nnode* right_node = left_node->next;
-		if (!StrCompare(node->addr, "OP@CAST")) {
-			const FrontendCType* cast_type = type_info.Find(node);
-			if (right_node || !cast_type || !cast_type->IsInteger() ||
-				!EvaluateEnumeratorValue(left_node, target, type_info, value) ||
-				!CastIntegerValue(value, *cast_type, target)) return false;
-			return cast_type->is_signed || value >= 0 ||
-				IntegerRankBits(cast_type->integer_rank, target) < 64;
-		}
-		if (!StrCompare(node->addr, "OP@SIZEOF") ||
-			!StrCompare(node->addr, "sizeof")) {
-			FrontendCType operand_type;
-			if (right_node || !frontend_c_detail::ParseTypeName(
-				left_node, operand_type, target, type_info)) return false;
-			stduint bits = type_info.SizeBits(operand_type, target);
-			if (!bits || bits % target.char_bits) return false;
-			value = (stdsint)(bits / target.char_bits);
-			return true;
-		}
-		if (!right_node) {
-			if (!EvaluateEnumeratorValue(left_node, target, type_info, value)) return false;
-			if (!StrCompare(node->addr, "OP@PREPOSI")) return true;
-			if (!StrCompare(node->addr, "OP@PRENEGA")) {
-				if (value == SignedMinimum()) return false;
-				value = -value;
-				return true;
-			}
-			if (!StrCompare(node->addr, "OP@BITNOT")) {
-				value = ~value;
-				return true;
-			}
-			if (!StrCompare(node->addr, "OP@LOGNOT")) {
-				value = !value;
-				return true;
-			}
+		frontend_c_detail::NumericConstant constant;
+		if (!frontend_c_detail::EvaluateNumericConstant(node, target, type_info,
+			constant, nullptr, false) || !constant.type.IsInteger()) return false;
+		// This legacy interface cannot represent unsigned values above INT64_MAX.
+		if (!constant.type.is_signed && constant.bits > (uint64)SignedMaximum())
 			return false;
-		}
-		if (!StrCompare(node->addr, "OP@LOGAND")) {
-			if (!EvaluateEnumeratorValue(left_node, target, type_info, value)) return false;
-			if (!value) return true;
-			return EvaluateEnumeratorValue(right_node, target, type_info, value) &&
-				(value = value != 0, true);
-		}
-		if (!StrCompare(node->addr, "OP@LOGIOR")) {
-			if (!EvaluateEnumeratorValue(left_node, target, type_info, value)) return false;
-			if (value) {
-				value = 1;
-				return true;
-			}
-			return EvaluateEnumeratorValue(right_node, target, type_info, value) &&
-				(value = value != 0, true);
-		}
-		if (!StrCompare(node->addr, "OP@TERNAR")) {
-			uni::Nnode* false_node = right_node->next;
-			if (!false_node || false_node->next ||
-				!EvaluateEnumeratorValue(left_node, target, type_info, value)) return false;
-			return EvaluateEnumeratorValue(value ? right_node : false_node,
-				target, type_info, value);
-		}
-		if (right_node->next) return false;
-		stdsint left, right;
-		if (!EvaluateEnumeratorValue(left_node, target, type_info, left) ||
-			!EvaluateEnumeratorValue(right_node, target, type_info, right)) return false;
-		if (!StrCompare(node->addr, "OP@ARIADD"))
-			return !__builtin_add_overflow(left, right, &value);
-		if (!StrCompare(node->addr, "OP@ARISUB"))
-			return !__builtin_sub_overflow(left, right, &value);
-		if (!StrCompare(node->addr, "OP@ARIMUL"))
-			return !__builtin_mul_overflow(left, right, &value);
-		if (!StrCompare(node->addr, "OP@ARIDIV")) {
-			if (!right || (left == SignedMinimum() && right == -1)) return false;
-			value = left / right;
-			return true;
-		}
-		if (!StrCompare(node->addr, "OP@ARIREM")) {
-			if (!right || (left == SignedMinimum() && right == -1)) return false;
-			value = left % right;
-			return true;
-		}
-		if (!StrCompare(node->addr, "OP@BITSHL")) {
-			if (left < 0 || right < 0 || right >= (stdsint)(sizeof(stdsint) * 8) ||
-				left > (SignedMaximum() >> right)) return false;
-			value = left << right;
-			return true;
-		}
-		if (!StrCompare(node->addr, "OP@BITSHR")) {
-			if (right < 0 || right >= (stdsint)(sizeof(stdsint) * 8)) return false;
-			value = left >> right;
-			return true;
-		}
-		if (!StrCompare(node->addr, "OP@BITAND")) value = left & right;
-		else if (!StrCompare(node->addr, "OP@BITXOR")) value = left ^ right;
-		else if (!StrCompare(node->addr, "OP@BITWOR")) value = left | right;
-		else if (!StrCompare(node->addr, "OP@JEQUAL")) value = left == right;
-		else if (!StrCompare(node->addr, "OP@JNOTEQ")) value = left != right;
-		else if (!StrCompare(node->addr, "OP@JBELOW")) value = left < right;
-		else if (!StrCompare(node->addr, "OP@JBEEQU")) value = left <= right;
-		else if (!StrCompare(node->addr, "OP@JGREAT")) value = left > right;
-		else if (!StrCompare(node->addr, "OP@JGREQU")) value = left >= right;
-		else return false;
+		value = (stdsint)frontend_c_detail::SignedConstantValue(constant, target);
 		return true;
 	}
 
@@ -2965,6 +3123,12 @@ bool frontend_c_detail::FinalizeArrayBounds(
 	return true;
 }
 
+bool frontend_c_detail::FinalizeRecordLayouts(
+	const FrontendCDiagnostics& diagnostics, const FrontendCTargetInfo& target,
+	FrontendCTypeInfo& type_info) {
+	return LayoutRecords(true, diagnostics, target, type_info);
+}
+
 bool frontend_c_detail::FinalizeEnums(uni::Nchain& syntax_tree,
 	const FrontendCDiagnostics& diagnostics, const FrontendCTargetInfo& target,
 	FrontendCTypeInfo& type_info) {
@@ -3039,6 +3203,9 @@ bool frontend_c_detail::FinalizeEnums(uni::Nchain& syntax_tree,
 			FrontendCEnumerator enumerator;
 			enumerator.name = name_node->addr;
 			enumerator.value = value;
+			// Earlier items can be referenced before the enclosing enum is complete.
+			SelectEnumCompatibleType(value, value, target,
+				enumerator.type.integer_rank, enumerator.type.is_signed);
 			enumerator.declaration = name_node;
 			enumeration.enumerators.Append(enumerator);
 			FrontendCOrdinaryName ordinary;
@@ -3067,6 +3234,7 @@ bool frontend_c_detail::FinalizeEnums(uni::Nchain& syntax_tree,
 		compatible_type.is_signed = enumeration.is_signed;
 		for (FrontendCEnumerator& enumerator : enumeration.enumerators)
 			enumerator.type = compatible_type;
+		if (!LayoutRecords(false, diagnostics, target, type_info)) return false;
 	}
 	for (FrontendCTypedNode& typed_node : type_info.nodes)
 		ApplyEnumCompatibleType(typed_node.type, type_info);

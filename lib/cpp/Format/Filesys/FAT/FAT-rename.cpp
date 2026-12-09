@@ -34,7 +34,7 @@ namespace uni {
 		auto* target = static_cast<FAT_FileHandle*>(parameter.replaced_handler);
 		if (!source || source->is_unlinked || !source->dir_sector || (target && target->is_unlinked)) { if (error == FilesysError::Success) error = FilesysError::IoError; return false; }
 		Mutation transaction(*this);
-		if (!transaction.IsReady()) { if (error == FilesysError::Success) error = FilesysError::IoError; return false; }
+		if (!transaction.isReady()) { if (error == FilesysError::Success) error = FilesysError::IoError; return false; }
 		// Keep path, parent handles and entry snapshots off embedded service stacks.
 		struct Scratch {
 			char source_parent_path[256];

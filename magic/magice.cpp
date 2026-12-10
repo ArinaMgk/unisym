@@ -69,6 +69,7 @@ static void PrintMagicHelp() {
 	PrintMagicOption("-Fname[=value]", "Pass one option to the selected frontend");
 	PrintMagicOption("-Fdata-model=MODEL", "C model: ilp32, lp64, or llp64");
 	PrintMagicOption("-o output", "Write output to a file");
+	PrintMagicOption("-v", "Print the version");
 	PrintMagicOption("-h, --help", "Print this help");
 	uni::Console.OutFormat("\n");
 	PrintFrontendInformation(uni::Console);
@@ -231,6 +232,10 @@ int magic(int argc, char** argv) {
 			PrintMagicHelp();
 			return 0;
 		}
+		else if (!options_ended && !StrCompare(argv[i], "-v")) {
+			uni::Console.OutFormat("[1.0]\n");
+			return 0;
+		}
 		else if (!options_ended && !StrCompare(argv[i], "-o")) {
 			if (++i >= argc) {
 				plogerro("expected filename after -o");
@@ -388,7 +393,8 @@ int main(int argc, char** argv)
 	for (int i = 1; i < argc; i++) {
 		if (!stop_options && !StrCompare(argv[i], "--")) stop_options = true;
 		else if (!stop_options &&
-			(!StrCompare(argv[i], "-h") || !StrCompare(argv[i], "--help")))
+			(!StrCompare(argv[i], "-h") || !StrCompare(argv[i], "--help") ||
+			 !StrCompare(argv[i], "-v")))
 			return magic(argc, argv);
 	}
 

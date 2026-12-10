@@ -28,7 +28,45 @@ static int compare_object_void_pointer(const void* left, const int* right) {
 	return left == right;
 }
 
+static int return_prefix(int condition, int value) {
+	if (condition == 1) return (int)(unsigned char)(value + 256);
+	else if (condition == 2) return -value;
+	while (condition == 3) return ~value;
+	if (condition == 4) return !value;
+	return (int)(value);
+}
+
+static int* return_null_pointer(int condition) {
+	if (condition) return 0;
+	return 2 - 2;
+}
+
+static const char* return_object_pointer(const char* value) {
+	return value;
+}
+
+static const char* return_void_pointer(void) {
+	return (void*)0;
+}
+
+static int pointer_is_null(const char* value) {
+	return value == 0;
+}
+
 int main() {
+	if (return_prefix(1, 5) != 5 || return_prefix(2, 5) != -5 ||
+		return_prefix(3, 5) != -6 || return_prefix(4, 0) != 1 ||
+		return_prefix(0, 7) != 7) return 201;
+	if (return_null_pointer(1) != 0 || return_null_pointer(0) != 0)
+		return 202;
+	if (return_object_pointer("x")[0] != 'x' || return_void_pointer() != 0)
+		return 203;
+	int* null_pointer = 2 - 2;
+	void* void_pointer = 0;
+	const char* const_pointer = "x";
+	if (null_pointer != 0 || !pointer_is_null(0)) return 204;
+	null_pointer = void_pointer;
+	if (null_pointer != 0 || const_pointer[0] != 'x') return 205;
 	char text[] = "abc";
 	if (select_value(1, 3, 7) != 3 || select_value(0, 3, 7) != 7 ||
 		select_expression(1, 3, 7) != 10 || select_expression(0, 3, 7) != 10 ||

@@ -25,7 +25,7 @@
 
 namespace uni {
 
-	bool FilesysFAT::truncate(void* fil_handler, stduint size) {
+	bool FilesysFAT::truncate(void* fil_handler, uint64 size) {
 		error = FilesysError::Success;
 		if (uint64(uint32_t(size)) != uint64(size)) { error = FilesysError::Overflow; return false; }
 		FAT_FileHandle* fh = (FAT_FileHandle*)fil_handler;

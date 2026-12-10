@@ -8,7 +8,7 @@
 //{} fpos_t
 #if defined(_ACCM) || defined(_MCCA)
 typedef struct __mcca_FILE FILE;
-typedef long fpos_t;
+typedef sint64 fpos_t;
 #endif
 
 // ---- MACRO

@@ -63,9 +63,9 @@ namespace {
 
 	void EmitSymbolText(const char* text, uni::OstreamTrait& output) {
 		while (*text) {
-			if (text[0] == '.' && text[1] == 'L' && text[2] == '.') {
+			if (text[0] == '.' && text[1] == 'L') {
 				output.OutFormat("__L_");
-				text += 3;
+				text += 2;
 			}
 			else output.OutChar(*text++);
 		}
@@ -73,9 +73,9 @@ namespace {
 
 	void EmitConvertedOperands(const char* text, uni::OstreamTrait& output) {
 		while (*text) {
-			if (text[0] == '.' && text[1] == 'L' && text[2] == '.') {
+			if (text[0] == '.' && text[1] == 'L') {
 				output.OutFormat("__L_");
-				text += 3;
+				text += 2;
 				continue;
 			}
 			const char* number = text;
@@ -158,14 +158,16 @@ bool RISCVAssemblyOutputAASM::EmitAddress(const char* symbol, bool through_got,
 	uni::OstreamTrait&) {
 	unsigned label = address_label++;
 	if (through_got) {
-		destination.OutFormat("__L_addr_%[u]:\n\tAUIPC t0, GOT %s\n",
-			label, symbol);
+		destination.OutFormat("__L_addr_%[u]:\n\tAUIPC t0, GOT ", label);
+		EmitSymbolText(symbol, destination);
+		destination.OutChar('\n');
 		destination.OutFormat("\t%s t0, [t0 + PCREL_LOW __L_addr_%[u]]\n",
 			bits == 32 ? "LW" : "LD", label);
 	}
 	else {
-		destination.OutFormat("__L_addr_%[u]:\n\tAUIPC t0, PCREL_HIGH %s\n",
-			label, symbol);
+		destination.OutFormat("__L_addr_%[u]:\n\tAUIPC t0, PCREL_HIGH ", label);
+		EmitSymbolText(symbol, destination);
+		destination.OutChar('\n');
 		destination.OutFormat("\tADDI t0, t0, PCREL_LOW __L_addr_%[u]\n",
 			label);
 	}
@@ -356,10 +358,10 @@ bool RISCVAssemblyOutputAASM::EmitLine() {
 		else {
 			if (mnemonic != text) destination.out(text, mnemonic - text);
 			bool is_label = mnemonic_length && mnemonic[mnemonic_length - 1] == ':';
-			if (mnemonic_length >= 3 && mnemonic[0] == '.' &&
-				mnemonic[1] == 'L' && mnemonic[2] == '.') {
+			if (mnemonic_length >= 2 && mnemonic[0] == '.' &&
+				mnemonic[1] == 'L') {
 				destination.OutFormat("__L_");
-				destination.out(mnemonic + 3, mnemonic_length - 3);
+				destination.out(mnemonic + 2, mnemonic_length - 2);
 			}
 			else destination.out(mnemonic, mnemonic_length);
 			if (*operands) {

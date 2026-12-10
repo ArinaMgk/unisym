@@ -674,8 +674,12 @@ namespace clover::frontend_c_internal {
 		if (!lowered.valid) return false;
 		if (type.IsArithmetic())
 			lowered = ConvertArithmetic(lowered, type, initializer);
-		else if (!type.CanAssignFrom(lowered.type))
-			return Error("incompatible initializer type", initializer).valid;
+		else {
+			if (type.IsPointer())
+				lowered = ConvertPointerValue(lowered, type, initializer);
+			if (!type.CanAssignFrom(lowered.type))
+				return Error("incompatible initializer type", initializer).valid;
+		}
 		if (!lowered.valid) return false;
 		EmitStore(lowered.value, address, alignment);
 		return true;

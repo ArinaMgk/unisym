@@ -41,16 +41,17 @@
 
  //{} Append property-call for += ... operator
 namespace uni {
-	template <typename type0>
+	template <typename type0, typename type1 = stduint>
 	struct Slice_T {
-		stduint address = 0;
-		stduint length = 0;
+		type1 address = 0;
+		type1 length = 0;
 		//
-		stduint getLength() const { return length * sizeof(type0); }
-		stduint getEndoaddr() const { return stduint(address + length); }
+		type1 getLength() const { return length * sizeof(type0); }
+		type1 getEndoaddr() const { return type1(address + length); }
 	};
 
 	typedef Slice_T<byte> Slice;
+	typedef Slice_T<byte, uint64> Slice64;
 
 	// Forward declaration so String knows what StringFixed is
 	template <typename CharT>

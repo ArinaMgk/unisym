@@ -27,6 +27,22 @@ inline static int sub_inline(int left, int right) {
 	return left - right;
 }
 
+static inline int unused_inline(int value) {
+	return value + 100;
+}
+
+static inline int address_only_inline(int value) {
+	return value + 1;
+}
+
+static inline int unused_address_holder(void) {
+	return (int)(unsigned long)&address_only_inline;
+}
+
+static inline int address_taken_inline(int value) {
+	return value + 2;
+}
+
 static int factorial(int value) {
 	if (value <= 1) return 1;
 	return value * factorial(value - 1);
@@ -83,6 +99,8 @@ int late_external = 6;
 
 int main() {
 	if (add_inline(2, 3) + sub_inline(5, 2) != 8) return 200;
+	int (*inline_callback)(int) = address_taken_inline;
+	if (inline_callback(3) != 5) return 201;
 	int first = next_value();
 	int second = next_value();
 	int zero_first = next_zero();

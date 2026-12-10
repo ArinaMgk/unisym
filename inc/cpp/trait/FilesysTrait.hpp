@@ -73,7 +73,7 @@ Harddisk_PATA IDE1_1(0x11);// ... XXX
 
 
 	enum class FilesysCmd {
-		FS_CMD_GET_SIZE = 0x01,  // moreinfo points to stduint for output
+		FS_CMD_GET_SIZE = 0x01,  // moreinfo points to uint64 for output
 		FS_CMD_GET_ISDIR = 0x02, // moreinfo points to bool for output
 #ifdef _FILESYS_DATETIME
 		FS_CMD_GET_INFO = 0x03,  // moreinfo points to FilesysFileInfo for output
@@ -155,7 +155,7 @@ Harddisk_PATA IDE1_1(0x11);// ... XXX
 	};
 
 	struct FilesysFileInfo {
-		stduint size;
+		uint64 size;
 		bool is_dir;
 		datime_t created;
 		datime_t accessed;
@@ -173,7 +173,7 @@ Harddisk_PATA IDE1_1(0x11);// ... XXX
 	struct FilesysSearchArgs {
 		void* handle_buffer;     // formerly moreinfo[0]
 		void* dir_info;          // formerly moreinfo[1]
-		stduint (*on_segment)(void* handle, const char* name, stduint is_dir, stduint size, void* user_data);
+		stduint (*on_segment)(void* handle, const char* name, stduint is_dir, uint64 size, void* user_data);
 		void* user_data;
 	};
 
@@ -319,14 +319,14 @@ Harddisk_PATA IDE1_1(0x11);// ... XXX
 		virtual bool enumer(void* dir_handler, _tocall_ft _fn, FilesysEnumState* state = nullptr) = 0;
 
 		// Return bytes read within the slice; symlink handles expose target bytes without following or appending NUL.
-		virtual stduint readfl(void* fil_handler, Slice file_slice, byte*) = 0;// Read file
+		virtual stduint readfl(void* fil_handler, Slice64 file_slice, byte*) = 0;// Read file
 
 		// Return the bytes written
-		virtual stduint writfl(void* fil_handler, Slice file_slice, const byte*) = 0;// Write file
+		virtual stduint writfl(void* fil_handler, Slice64 file_slice, const byte*) = 0;// Write file
 		//
 		virtual rostr nextlink(rostr fullpath) { return NULL; }// If a hard/soft link
 
-		virtual bool truncate(void* fil_handler, stduint size) { error = FilesysError::Unsupported; return false; }// Adjust file size
+		virtual bool truncate(void* fil_handler, uint64 size) { error = FilesysError::Unsupported; return false; }// Adjust file size
 
 		// Commit replacement before updating either handle; a null replaced_handler requires an absent destination.
 		virtual bool rename(rostr src_path, rostr dst_path, FilesysRenameParameter& parameter) { error = FilesysError::Unsupported; return false; }
@@ -384,11 +384,11 @@ Harddisk_PATA IDE1_1(0x11);// ... XXX
 	private:
 		FilesysTrait* fs;
 		void* file_handle;
-		stduint file_size;
+		uint64 file_size;
 		bool allow_growth;
 
 	public:
-		FileBlockBridge(FilesysTrait* filesystem, void* handle, stduint f_size, stduint block_size = 512, bool allow_growth = false) {
+		FileBlockBridge(FilesysTrait* filesystem, void* handle, uint64 f_size, stduint block_size = 512, bool allow_growth = false) {
 			this->allow_growth = allow_growth;
 			this->Block_buffer = nullptr;
 			this->fs = filesystem;
@@ -403,19 +403,19 @@ Harddisk_PATA IDE1_1(0x11);// ... XXX
 		using BlockTrait::Write;
 
 		virtual int operator[](uint64 offset) override {
-			if (!readable || !fs || !file_handle || offset >= file_size || offset > (stduint)-1) return -1;
+			if (!readable || !fs || !file_handle || offset >= file_size) return -1;
 			byte value;
-			return fs->readfl(file_handle, Slice{stduint(offset), 1}, &value) == 1 ? value : -1;
+			return fs->readfl(file_handle, Slice64{offset, 1}, &value) == 1 ? value : -1;
 		}
 
 		virtual bool Read(stduint block, void* dest, stduint count = 1) override {
 			if (!readable || !fs || !file_handle || !dest || !count || !Block_Size ||
-				block > (stduint)-1 / Block_Size || count > (stduint)-1 / Block_Size) return false;
-			stduint offset = block * Block_Size, requested = count * Block_Size;
+				count > (stduint)-1 / Block_Size) return false;
+			uint64 offset = uint64(block) * Block_Size;
+			stduint requested = count * Block_Size;
 			if (offset >= file_size) return false;
-			stduint length = file_size - offset;
-			if (length > requested) length = requested;
-			stduint received = fs->readfl(file_handle, Slice{offset, length}, (byte*)dest);
+			stduint length = stduint(minof(file_size - offset, uint64(requested)));
+			stduint received = fs->readfl(file_handle, Slice64{offset, length}, (byte*)dest);
 			if (received > length) return false;
 			// Safety Erase
 			// Preserve the block view's zero-filled final partial block.
@@ -425,24 +425,26 @@ Harddisk_PATA IDE1_1(0x11);// ... XXX
 
 		virtual bool Write(stduint block, const void* source, stduint count = 1) override {
 			if (!writable || !fs || !file_handle || !source || !count || !Block_Size ||
-				block > (stduint)-1 / Block_Size || count > (stduint)-1 / Block_Size) return false;
-			stduint offset = block * Block_Size, length = count * Block_Size;
+				count > (stduint)-1 / Block_Size) return false;
+			uint64 offset = uint64(block) * Block_Size;
+			stduint length = count * Block_Size;
 			// Growing streams use byte units to keep the logical file length exact.
 			if (allow_growth && Block_Size != 1) return false;
 			if (!allow_growth) {
 				if (offset >= file_size) return false;
 				if (length > file_size - offset) length = file_size - offset;
 			} else if (offset > file_size) return false;
-			if (length > (stduint)-1 - offset) return false;
-			stduint written = fs->writfl(file_handle, Slice{offset, length}, (const byte*)source);
+			if (uint64(length) > UINT64_MAX - offset) return false;
+			stduint written = fs->writfl(file_handle, Slice64{offset, length}, (const byte*)source);
 			if (written > length) return false;
 			if (allow_growth && offset + written > file_size) file_size = offset + written;
 			return written == length;
 		}
 
-		stduint getFileSize() const { return file_size; }
+		uint64 getFileSize() const { return file_size; }
 		virtual stduint getUnits() override {
-			return Block_Size ? file_size / Block_Size + (file_size % Block_Size != 0) : 0;
+			const uint64 units = Block_Size ? file_size / Block_Size + (file_size % Block_Size != 0) : 0;
+			return stduint(minof(units, uint64(stduint(-1))));
 		}
 	};
 }

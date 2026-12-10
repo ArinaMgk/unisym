@@ -251,7 +251,8 @@ public:
 	void ParseBlocks_COT(Nnode* beg_nod); void ParseBlocks_COT() { ParseBlocks_COT(chain->Root()); }
 public:
 	// Process current and child : () and []
-	bool ParseParen(Nnode* tnod, bool merge_parensd = true);
+	bool ParseParen(Nnode* tnod, bool merge_parensd = true,
+		bool isolate_subscripts = false);
 	
 	// Process Current Operator
 	bool ParseOperator(Nnode* pare);

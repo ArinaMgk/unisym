@@ -39,7 +39,8 @@ namespace uni {
 		if (auto crttn = (Tnode*)tchain.Root()) do chain->Append(crttn); while ((crttn = crttn->next));
 	}
 
-	bool NestedParseUnit::ParseParen(Nnode* tnod, bool merge_parensd) {
+	bool NestedParseUnit::ParseParen(Nnode* tnod, bool merge_parensd,
+		bool isolate_subscripts) {
 		if (!tnod) return true;
 		NnodeChain* chain = this->chain;
 		bool state = true;
@@ -106,6 +107,14 @@ namespace uni {
 							srs(last_parens->addr, StrHeap("operator[]"));
 							chain->Remove(crt);
 							fn = last_parens;
+							if (isolate_subscripts) {
+								Nnode* index = fn->subf ? fn->subf->next : nullptr;
+								if (index && index->next) {
+									Nnode* expression = chain->Append(nullptr, true, index);
+									*expression->GetTnodeField() = *index->GetTnodeField();
+									chain->Adopt(expression, index, index->Tail());
+								}
+							}
 						}
 						else {// {}
 							fn = chain->Append(nullptr, true, last_parens);
@@ -121,7 +130,12 @@ namespace uni {
 							}
 						}
 						crt = fn;
-						if (!ParseParen(fn->subf, merge_parensd))
+						/* A C subscript is a separate expression; its leading parentheses
+						   must never be combined with the array base as a function call. */
+						Nnode* contents = fn->subf;
+						if (c == ']' && isolate_subscripts)
+							contents = contents ? contents->next : nullptr;
+						if (!ParseParen(contents, merge_parensd, isolate_subscripts))
 						{
 							return false;
 						}
@@ -161,7 +175,7 @@ namespace uni {
 				}
 			}
 			else if (crt->subf) {
-				if (!ParseParen(crt->subf, chain))
+				if (!ParseParen(crt->subf, merge_parensd, isolate_subscripts))
 					return false;
 			}
 			if (!crt) return true;

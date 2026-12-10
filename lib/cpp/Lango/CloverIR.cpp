@@ -2010,6 +2010,128 @@ namespace clover {
 		return nullptr;
 	}
 
+	bool RemoveUnusedGlobalDeclarations(Module& module) {
+		uni::Vector<uni::String> referenced;
+		for (const Function& function : module.functions)
+			for (const BasicBlock& block : function.blocks)
+				for (const Instruction& instruction : block.instructions)
+					if (instruction.opcode == Opcode::GlobalAddr &&
+						instruction.name.getByteCount()) {
+						bool found = false;
+						for (const uni::String& name : referenced)
+							if (!StrCompare(name.reference(),
+								instruction.name.reference())) {
+								found = true;
+								break;
+							}
+						if (!found && !referenced.Append(instruction.name)) return false;
+					}
+		for (const Global& global : module.globals) {
+			if (global.initializer_symbol.getByteCount()) {
+				bool found = false;
+				for (const uni::String& name : referenced)
+					if (!StrCompare(name.reference(),
+						global.initializer_symbol.reference())) {
+						found = true;
+						break;
+					}
+				if (!found && !referenced.Append(global.initializer_symbol))
+					return false;
+			}
+			for (const GlobalInitializerFragment& fragment :
+				global.initializer_fragments) {
+				if (!fragment.initializer_symbol.getByteCount()) continue;
+				bool found = false;
+				for (const uni::String& name : referenced)
+					if (!StrCompare(name.reference(),
+						fragment.initializer_symbol.reference())) {
+						found = true;
+						break;
+					}
+				if (!found && !referenced.Append(fragment.initializer_symbol))
+					return false;
+			}
+		}
+		for (stduint index = module.globals.Count(); index; index--) {
+			stduint current = index - 1;
+			const Global& global = module.globals.begin()[current];
+			if (global.is_declaration) {
+				bool used = false;
+				for (const uni::String& name : referenced)
+					if (!StrCompare(name.reference(), global.name.reference())) {
+						used = true;
+						break;
+					}
+				if (!used) module.globals.Remove(current);
+			}
+		}
+		return true;
+	}
+
+	namespace {
+		bool MarkTypeReference(const Module& module, const TypeReference& type,
+			uni::Vector<unsigned>& used) {
+			if (!type.IsDefined()) return true;
+			stduint index = 0;
+			for (; index < module.type_definitions.Count(); index++)
+				if (!StrCompare(module.type_definitions.begin()[index].name.reference(),
+					type.defined_name.reference())) break;
+			if (index == module.type_definitions.Count()) return false;
+			if (used.begin()[index]) return true;
+			used.begin()[index] = 1;
+			for (const TypeMember& member :
+				module.type_definitions.begin()[index].members)
+				if (!MarkTypeReference(module, member.type, used)) return false;
+			return true;
+		}
+
+		bool MarkFunctionTypes(const Module& module, const Function& function,
+			uni::Vector<unsigned>& used) {
+			if (function.returns_by_value &&
+				!MarkTypeReference(module, function.return_object_type, used))
+				return false;
+			for (const Parameter& parameter : function.parameters)
+				if (parameter.by_value &&
+					!MarkTypeReference(module, parameter.object_type, used))
+					return false;
+			for (const BasicBlock& block : function.blocks)
+				for (const Instruction& instruction : block.instructions) {
+					if (instruction.has_object_type &&
+						!MarkTypeReference(module, instruction.object_type, used))
+						return false;
+					for (const CallArgument& argument : instruction.call_arguments)
+						if (argument.by_value && !MarkTypeReference(module,
+							argument.object_type, used)) return false;
+				}
+			return true;
+		}
+	}
+
+	bool RemoveUnusedTypeDefinitions(Module& module) {
+		uni::Vector<unsigned> used;
+		for (stduint index = 0; index < module.type_definitions.Count(); index++)
+			if (!used.Append(0)) return false;
+		for (const Global& global : module.globals)
+			if (!MarkTypeReference(module, global.type, used)) return false;
+		for (const Function& function : module.functions)
+			if (!MarkTypeReference(module, TypeReference(function.return_type), used) ||
+				!MarkFunctionTypes(module, function, used)) return false;
+		for (const HardwareModule& hardware_module : module.hardware_modules) {
+			for (const HardwarePort& port : hardware_module.ports)
+				if (!MarkTypeReference(module, port.type, used)) return false;
+			for (const HardwareBlock& block : hardware_module.blocks)
+				for (const HardwareOperation& operation : block.operations) {
+					if (operation.has_result && !MarkTypeReference(module,
+						operation.result.type, used)) return false;
+					for (const HardwareValue& operand : operation.operands)
+						if (!MarkTypeReference(module, operand.type, used)) return false;
+				}
+		}
+		for (stduint index = module.type_definitions.Count(); index; index--)
+			if (!used.begin()[index - 1]) module.type_definitions.Remove(index - 1);
+		return true;
+	}
+
 	TypeDefinition* FindTypeDefinition(Module& module, const char* name) {
 		if (!name) return nullptr;
 		for (TypeDefinition& definition : module.type_definitions)

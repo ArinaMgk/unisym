@@ -20,6 +20,7 @@
 */
 
 #include "../../../../../inc/cpp/Lango/Frontend/C/Frontend-c-internal.hpp"
+#include "../../../../../inc/cpp/integer"
 
 namespace uni::lango {
 
@@ -782,6 +783,7 @@ namespace {
 			function.function_type_id = declared_type.layers[0].function_type_id;
 			function.is_variadic = function_type->is_variadic;
 			function.has_prototype = function_type->has_prototype;
+			function.is_inline = inline_specifier;
 			statement->type = ToToken(FrontendCToken::FunctionDeclaration);
 			type_info.Add(statement, function.return_type);
 			type_info.AddStorage(statement, storage_class);
@@ -2807,6 +2809,7 @@ bool frontend_c_detail::Prepare(uni::Nchain& syntax_tree,
 		declaration.is_variadic = signature->is_variadic;
 		declaration.has_prototype = signature->has_prototype;
 		declaration.is_definition = true;
+		declaration.is_inline = inline_specifier;
 		type_info.functions.Append(declaration);
 
 		if (!body || body->type != tok_block) {
@@ -2982,13 +2985,13 @@ namespace {
 				precedence + 1, right)) return false;
 			stdsint result;
 			if (!StrCompare(operation, "+")) {
-				if (__builtin_add_overflow(value, right, &result)) return false;
+				if (uni::IntegerAdd(value, right, &result)) return false;
 			}
 			else if (!StrCompare(operation, "-")) {
-				if (__builtin_sub_overflow(value, right, &result)) return false;
+				if (uni::IntegerSub(value, right, &result)) return false;
 			}
 			else if (!StrCompare(operation, "*")) {
-				if (__builtin_mul_overflow(value, right, &result)) return false;
+				if (uni::IntegerMul(value, right, &result)) return false;
 			}
 			else if (!StrCompare(operation, "/") || !StrCompare(operation, "%")) {
 				if (!right || (value == SignedMinimum() && right == -1)) return false;

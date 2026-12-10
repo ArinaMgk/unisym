@@ -255,7 +255,7 @@ namespace uni {
 	struct UDF_FileHandle {
 		uint32_t entry_lba = 0;
 		uint32_t data_lba = 0;
-		uint32_t length = 0;
+		uint64_t length = 0;
 		byte is_dir = 1;
 		uint16_t partition_ref = 0;
 		uint32_t partition_start = 0;
@@ -267,7 +267,7 @@ namespace uni {
 		byte parent_valid = 0;
 		uint32_t parent_entry_lba = 0;
 		uint32_t parent_data_lba = 0;
-		uint32_t parent_length = 0;
+		uint64_t parent_length = 0;
 		uint16_t parent_partition_ref = 0;
 		uint32_t parent_partition_start = 0;
 		uint16_t parent_alloc_type = 0;
@@ -312,8 +312,8 @@ namespace uni {
 		virtual bool proper(void* handler, stduint cmd, const void* moreinfo = 0) override;
 		virtual bool permit(void* handler, FilesysPermissionResult& result, bool set_or_get = false) override;
 		virtual bool enumer(void* dir_handler, _tocall_ft _fn, FilesysEnumState* state = nullptr) override;
-		virtual stduint readfl(void* fil_handler, Slice file_slice, byte* dst) override;
-		virtual stduint writfl(void* fil_handler, Slice file_slice, const byte* src) override;
+		virtual stduint readfl(void* fil_handler, Slice64 file_slice, byte* dst) override;
+		virtual stduint writfl(void* fil_handler, Slice64 file_slice, const byte* src) override;
 	};
 
 	class FilesysUDF : public FilesysTrait
@@ -344,8 +344,8 @@ namespace uni {
 		virtual bool proper(void* handler, stduint cmd, const void* moreinfo = 0) override;
 		virtual bool permit(void* handler, FilesysPermissionResult& result, bool set_or_get = false) override;
 		virtual bool enumer(void* dir_handler, _tocall_ft _fn, FilesysEnumState* state = nullptr) override;
-		virtual stduint readfl(void* fil_handler, Slice file_slice, byte* dst) override;
-		virtual stduint writfl(void* fil_handler, Slice file_slice, const byte* src) override;
+		virtual stduint readfl(void* fil_handler, Slice64 file_slice, byte* dst) override;
+		virtual stduint writfl(void* fil_handler, Slice64 file_slice, const byte* src) override;
 	};
 }
 #endif

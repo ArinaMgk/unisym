@@ -22,6 +22,8 @@ struct VlaRecord return_vla_record(int count) {
 }
 
 int read_matrix(int rows, int columns, int values[rows][columns]) {
+	if (&values[rows] - values != rows || values - &values[rows] != -rows)
+		return -1;
 	return values[rows - 1][columns - 1] + sizeof(*values);
 }
 
@@ -147,11 +149,15 @@ int main() {
 
 	int (*row)[columns] = matrix;
 	row++;
+	if (row - matrix != 1 || matrix - row != -1 ||
+		sizeof(row - matrix) != sizeof(__PTRDIFF_TYPE__)) return 8;
 	score += row[0][2];
 	score += sizeof(*row);
 
 	int planes = 2;
 	int cube[planes][rows][columns];
+	if (&cube[planes] - cube != planes ||
+		&cube[0][rows] - cube[0] != rows) return 9;
 	cube[1][1][2] = 5;
 	score += cube[1][1][2];
 	score += sizeof(cube[0]);

@@ -241,6 +241,22 @@ namespace clover::frontend_c_internal {
 		return instruction.result;
 	}
 
+	Value FunctionBuilder::PointerStepSize(const LoweredValue& pointer,
+		const uni::Nnode* source) {
+		FrontendCType element = pointer.type.DereferenceType();
+		stduint size = TypeSize(element);
+		if (size && !element.IsVoid() && !element.IsFunction())
+			return EmitConst((stdsint)size, PointerIntegerType(true));
+		if (element.IsArray() && element.HasVariableArrayBound() &&
+			pointer.runtime_shape_id &&
+			pointer.runtime_shape_id <= runtime_array_shapes.Count() &&
+			pointer.runtime_dimension < runtime_array_shapes[
+				pointer.runtime_shape_id - 1].size_count)
+			return RuntimeArraySize(pointer.runtime_shape_id, pointer.runtime_dimension);
+		Error("pointer arithmetic requires a complete object type and available array bounds", source);
+		return Value();
+	}
+
 	Value FunctionBuilder::EmitPointerOffset(const LoweredValue& pointer,
 		LoweredValue index, const uni::Nnode* source) {
 		if (pointer.runtime_shape_id &&
@@ -252,8 +268,8 @@ namespace clover::frontend_c_internal {
 					PointerIntegerType(index.type.is_signed);
 				index = ConvertInteger(index, offset_type, source);
 				if (!index.valid) return Value();
-				Value step = RuntimeArraySize(pointer.runtime_shape_id,
-					pointer.runtime_dimension);
+				Value step = PointerStepSize(pointer, source);
+				if (failed) return Value();
 				Value offset = EmitResult(Opcode::Mul, CloverType(offset_type),
 					index.value, step);
 				return EmitByteOffset(pointer.value, offset);
@@ -363,6 +379,41 @@ namespace clover::frontend_c_internal {
 		lowered.is_register_object = false;
 		// Pointer alignment is not encoded in a loaded pointer value yet.
 		lowered.alignment = lowered.type.IsPointer() ? 1 : 0;
+		return lowered;
+	}
+
+	LoweredValue FunctionBuilder::ConvertPointerValue(LoweredValue lowered,
+		const FrontendCType& destination, uni::Nnode* node) {
+		lowered = ToRValue(lowered, node);
+		if (!lowered.valid || !destination.IsPointer()) return lowered;
+		if (lowered.type.IsPointer()) {
+			if (destination.CanAssignFrom(lowered.type)) {
+				lowered.type = destination;
+				return lowered;
+			}
+			FrontendCType destination_target = destination.DereferenceType();
+			FrontendCType source_target = lowered.type.DereferenceType();
+			bool qualifiers_preserved = !source_target.IsConstObject() ||
+				destination_target.IsConstObject();
+			bool object_pointer_conversion = qualifiers_preserved &&
+				((source_target.IsVoid() && !destination_target.IsVoid() &&
+					!destination_target.IsFunction()) ||
+					(destination_target.IsVoid() && !source_target.IsFunction()));
+			if (object_pointer_conversion) lowered.type = destination;
+			return lowered;
+		}
+		if (lowered.type.IsInteger()) {
+			frontend_c_detail::NumericConstant constant;
+			if (frontend_c_detail::EvaluateNumericConstant(node,
+				*target, *type_info, constant, nullptr, false) &&
+				constant.type.IsInteger() && !constant.bits) {
+				FrontendCType integer_type = PointerIntegerType(false);
+				lowered.value = EmitConversion(Opcode::IntToPtr, Type::Ptr,
+					EmitConst(0, integer_type));
+				lowered.type = destination;
+				lowered.is_lvalue = false;
+			}
+		}
 		return lowered;
 	}
 
@@ -683,7 +734,9 @@ namespace clover::frontend_c_internal {
 					instruction.call_arguments.Append(call_argument);
 					continue;
 				}
-				argument = ToRValue(argument, argument_node);
+				argument = parameter_type.IsPointer() ?
+					ConvertPointerValue(argument, parameter_type, argument_node) :
+					ToRValue(argument, argument_node);
 				if (parameter_type.IsArithmetic())
 					argument = ConvertArithmetic(argument, parameter_type, argument_node);
 				else if (!parameter_type.CanAssignFrom(argument.type))
@@ -782,12 +835,12 @@ namespace clover::frontend_c_internal {
 	}
 
 	LoweredValue FunctionBuilder::LowerSubscriptOperands(LoweredValue left,
-		uni::Nnode* left_node, uni::Nnode* right_node, uni::Nnode* node,
-		LoweredValue pre_lowered_right) {
+		uni::Nnode* left_node, uni::Nnode* right_node, uni::Nnode* node) {
+		if (right_node && right_node->type == tok_func && !right_node->addr &&
+			(!right_node->subf || right_node->subf->next))
+			return Error("invalid array subscript expression", right_node);
 		left = ToRValue(left, left_node);
-		LoweredValue right = pre_lowered_right.valid ?
-			ToRValue(pre_lowered_right, right_node) :
-			ToRValue(LowerExpression(right_node), right_node);
+		LoweredValue right = ToRValue(LowerExpression(right_node), right_node);
 		if (!left.valid || !right.valid) return LoweredValue();
 		if (left.type.IsInteger() && right.type.IsPointer()) {
 			LoweredValue temporary = left;
@@ -810,23 +863,8 @@ namespace clover::frontend_c_internal {
 	LoweredValue FunctionBuilder::LowerSubscript(uni::Nnode* node) {
 		uni::Nnode* left_node = node->subf;
 		uni::Nnode* right_node = left_node ? left_node->next : nullptr;
-		if (!left_node || !right_node)
+		if (!left_node || !right_node || right_node->next)
 			return Error("array subscript requires two operands", node);
-		if (right_node->next) {
-			if (right_node->next->next || !right_node->addr ||
-				(StrCompare(right_node->addr, "OP@PREADD") &&
-					StrCompare(right_node->addr, "OP@PRESUB") &&
-					StrCompare(right_node->addr, "++") &&
-					StrCompare(right_node->addr, "--")))
-				return Error("array subscript requires two operands", node);
-			bool increment = !StrCompare(right_node->addr, "OP@PREADD") ||
-				!StrCompare(right_node->addr, "++");
-			LoweredValue index = LowerIncrement(right_node->next,
-				increment, true);
-			if (!index.valid) return index;
-			return LowerSubscriptOperands(LowerExpression(left_node),
-				left_node, right_node, node, index);
-		}
 		return LowerSubscriptOperands(LowerExpression(left_node),
 			left_node, right_node, node);
 	}
@@ -1124,7 +1162,9 @@ namespace clover::frontend_c_internal {
 
 	LoweredValue FunctionBuilder::ConvertConditionalBranch(LoweredValue branch,
 		const FrontendCType& result_type, uni::Nnode* branch_node) {
-		branch = ToRValue(branch, branch_node);
+		branch = result_type.IsPointer() ?
+			ConvertPointerValue(branch, result_type, branch_node) :
+			ToRValue(branch, branch_node);
 		if (!branch.valid) return branch;
 		if (result_type.IsArithmetic())
 			return ConvertArithmetic(branch, result_type, branch_node);
@@ -1358,7 +1398,9 @@ namespace clover::frontend_c_internal {
 			}
 			if (left.type.IsConstObject())
 				return Error("assignment to const-qualified object", left_node);
-			LoweredValue right = ToRValue(LowerExpression(right_node), right_node);
+			LoweredValue right = left.type.IsPointer() ?
+				ConvertPointerValue(LowerExpression(right_node), left.type, right_node) :
+				ToRValue(LowerExpression(right_node), right_node);
 			if (!right.valid) return right;
 			if (left.type.IsArithmetic())
 				right = ConvertArithmetic(right, left.type, right_node);
@@ -1434,7 +1476,23 @@ namespace clover::frontend_c_internal {
 			!StrCompare(operation, "OP@ARISUB")) {
 			left = ToRValue(left, left_node);
 			right = ToRValue(right, right_node);
+			if (!left.valid || !right.valid) return LoweredValue();
 			bool subtract = !StrCompare(operation, "OP@ARISUB");
+			if (subtract && left.type.IsPointer() && right.type.IsPointer()) {
+				FrontendCType difference_type;
+				if (!PointerDifferenceType(left.type, right.type, difference_type, node))
+					return LoweredValue();
+				Type integer_type = CloverType(difference_type);
+				Value lhs = EmitConversion(Opcode::PtrToInt, integer_type, left.value);
+				Value rhs = EmitConversion(Opcode::PtrToInt, integer_type, right.value);
+				Value difference = EmitResult(Opcode::Sub, integer_type, lhs, rhs);
+				if (TypeSize(left.type.DereferenceType()) != 1) {
+					Value step = PointerStepSize(left, node);
+					if (failed) return LoweredValue();
+					difference = EmitResult(Opcode::SDiv, integer_type, difference, step);
+				}
+				return { difference, true, difference_type, false };
+			}
 			if (left.type.IsPointer() && right.type.IsInteger()) {
 				FrontendCType index_type = PromoteType(right.type);
 				right = ConvertInteger(right, index_type, right_node);

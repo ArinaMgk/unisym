@@ -209,10 +209,23 @@ namespace {
 		return wrapper;
 	}
 
+	bool ParseCallList(uni::Nchain& syntax_tree, uni::Nnode*& head);
+
+	bool ParseCallChildren(uni::Nchain& syntax_tree, uni::Nnode* node) {
+		if (IsPreparedDeclaration(node)) return true;
+		if (node->type == tok_func && node->addr &&
+			!StrCompare(node->addr, "operator[]")) {
+			// Array base and index are operands, never a callee and its arguments.
+			for (uni::Nnode* operand = node->subf; operand; operand = operand->next)
+				if (!ParseCallChildren(syntax_tree, operand)) return false;
+			return true;
+		}
+		return !node->subf || ParseCallList(syntax_tree, node->subf);
+	}
+
 	bool ParseCallList(uni::Nchain& syntax_tree, uni::Nnode*& head) {
 		for (uni::Nnode* node = head; node; node = node->next) {
-			if (!IsPreparedDeclaration(node) && node->subf &&
-				!ParseCallList(syntax_tree, node->subf)) return false;
+			if (!ParseCallChildren(syntax_tree, node)) return false;
 			while (!IsPreparedDeclaration(node) && node->type != tok_symbol && node->next &&
 				node->next->type == tok_func && !node->next->addr) {
 				uni::Nnode* arguments = node->next;

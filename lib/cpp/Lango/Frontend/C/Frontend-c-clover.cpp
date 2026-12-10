@@ -19,6 +19,7 @@
 	limitations under the License.
 */
 
+#include "../../../../../inc/cpp/integer"
 #include "../../../../../inc/cpp/Lango/Frontend/C/Frontend-c-clover-internal.hpp"
 
 namespace clover {
@@ -55,6 +56,156 @@ namespace clover {
 			for (const FrontendCFunction& function : functions)
 				if (!StrCompare(function.name.reference(), name)) return &function;
 			return nullptr;
+		}
+
+		stduint FindFunctionIndex(const Module& module, const char* name) {
+			for (stduint index = 0; index < module.functions.Count(); index++)
+				if (!StrCompare(module.functions.begin()[index].name.reference(), name))
+					return index;
+			return module.functions.Count();
+		}
+
+		stduint FindNameIndex(const uni::Vector<uni::String>& names,
+			const char* name) {
+			for (stduint index = 0; index < names.Count(); index++)
+				if (!StrCompare(names.begin()[index].reference(), name)) return index;
+			return names.Count();
+		}
+
+		bool AddUniqueName(uni::Vector<uni::String>& names,
+			const uni::String& name) {
+			if (FindNameIndex(names, name.reference()) < names.Count()) return true;
+			return names.Append(name);
+		}
+
+		bool MarkInlineFunction(const Module& module,
+			const uni::Vector<uni::String>& inline_names,
+			uni::Vector<stduint>& reachable, const char* name) {
+			if (FindNameIndex(inline_names, name) == inline_names.Count()) return false;
+			stduint index = FindFunctionIndex(module, name);
+			if (index >= module.functions.Count() ||
+				module.functions.begin()[index].is_declaration || reachable[index])
+				return false;
+			reachable[index] = 1;
+			return true;
+		}
+
+		stduint StaticInlineGlobalOwner(const Global& global,
+			const uni::Vector<uni::String>& inline_names) {
+			for (stduint index = 0; index < inline_names.Count(); index++) {
+				uni::String prefix(".L.clover.static.");
+				prefix += inline_names.begin()[index];
+				prefix << '.';
+				if (StrLength(global.name.reference()) >= prefix.getByteCount() &&
+					!StrCompareN(global.name.reference(), prefix.reference(),
+						prefix.getByteCount())) return index;
+			}
+			return inline_names.Count();
+		}
+
+		bool MarkGlobalFunctionReferences(const Global& global,
+			const Module& module, const uni::Vector<uni::String>& inline_names,
+			uni::Vector<stduint>& reachable) {
+			bool changed = false;
+			if (global.initializer_symbol.getByteCount())
+				changed = MarkInlineFunction(module, inline_names, reachable,
+					global.initializer_symbol.reference()) || changed;
+			for (const GlobalInitializerFragment& fragment : global.initializer_fragments)
+				if (fragment.initializer_symbol.getByteCount())
+					changed = MarkInlineFunction(module, inline_names, reachable,
+						fragment.initializer_symbol.reference()) || changed;
+			return changed;
+		}
+
+		void PruneUnusedStaticInlineFunctions(Module& module,
+			const uni::Vector<uni::String>& inline_names) {
+			if (!inline_names.Count()) return;
+			uni::Vector<stduint> reachable;
+			for (stduint index = 0; index < module.functions.Count(); index++)
+				reachable.Append(0);
+			for (stduint index = 0; index < module.functions.Count(); index++) {
+				const Function& function = module.functions.begin()[index];
+				if (!function.is_declaration &&
+					FindNameIndex(inline_names, function.name.reference()) ==
+						inline_names.Count()) reachable[index] = 1;
+			}
+
+			bool changed;
+			do {
+				changed = false;
+				for (stduint index = 0; index < module.functions.Count(); index++) {
+					if (!reachable[index]) continue;
+					for (const BasicBlock& block :
+						module.functions.begin()[index].blocks)
+						for (const Instruction& instruction : block.instructions) {
+							if (instruction.opcode == Opcode::Call &&
+								instruction.callee.getByteCount())
+								changed = MarkInlineFunction(module, inline_names,
+									reachable, instruction.callee.reference()) || changed;
+							else if (instruction.opcode == Opcode::FunctionAddr)
+								changed = MarkInlineFunction(module, inline_names,
+									reachable, instruction.name.reference()) || changed;
+						}
+				}
+				for (const Global& global : module.globals) {
+					stduint owner = StaticInlineGlobalOwner(global, inline_names);
+					if (owner < inline_names.Count()) {
+						stduint owner_function = FindFunctionIndex(module,
+							inline_names.begin()[owner].reference());
+						if (owner_function >= module.functions.Count() ||
+							!reachable[owner_function]) continue;
+					}
+					changed = MarkGlobalFunctionReferences(global, module,
+						inline_names, reachable) || changed;
+				}
+			} while (changed);
+
+			for (stduint index = module.globals.Count(); index; index--) {
+				stduint current = index - 1;
+				stduint owner = StaticInlineGlobalOwner(
+					module.globals.begin()[current], inline_names);
+				if (owner >= inline_names.Count()) continue;
+				stduint owner_function = FindFunctionIndex(module,
+					inline_names.begin()[owner].reference());
+				if (owner_function < reachable.Count() && !reachable[owner_function])
+					module.globals.Remove(current);
+			}
+			for (stduint index = module.functions.Count(); index; index--) {
+				stduint current = index - 1;
+				const Function& function = module.functions.begin()[current];
+				if (!function.is_declaration &&
+					FindNameIndex(inline_names, function.name.reference()) <
+						inline_names.Count() && !reachable[current])
+					module.functions.Remove(current);
+			}
+
+			uni::Vector<uni::String> referenced;
+			for (const Function& function : module.functions) {
+				if (function.is_declaration) continue;
+				for (const BasicBlock& block : function.blocks)
+					for (const Instruction& instruction : block.instructions) {
+						if (instruction.opcode == Opcode::Call &&
+							instruction.callee.getByteCount())
+							AddUniqueName(referenced, instruction.callee);
+						else if (instruction.opcode == Opcode::FunctionAddr)
+							AddUniqueName(referenced, instruction.name);
+					}
+			}
+			for (const Global& global : module.globals) {
+				if (global.initializer_symbol.getByteCount())
+					AddUniqueName(referenced, global.initializer_symbol);
+				for (const GlobalInitializerFragment& fragment :
+					global.initializer_fragments)
+					if (fragment.initializer_symbol.getByteCount())
+						AddUniqueName(referenced, fragment.initializer_symbol);
+			}
+			for (stduint index = module.functions.Count(); index; index--) {
+				stduint current = index - 1;
+				const Function& function = module.functions.begin()[current];
+				if (function.is_declaration &&
+					FindNameIndex(referenced, function.name.reference()) ==
+						referenced.Count()) module.functions.Remove(current);
+			}
 		}
 
 		bool CompatibleFunctionTypes(const FrontendCFunction& previous,
@@ -260,7 +411,7 @@ namespace clover {
 			}
 
 			bool AddOffset(StaticAddressValue& value, stdsint offset) const {
-				return !__builtin_add_overflow(value.addend, offset, &value.addend);
+				return !uni::IntegerAdd(value.addend, offset, &value.addend);
 			}
 
 			bool AddElementOffset(StaticAddressValue& value,
@@ -269,8 +420,7 @@ namespace clover {
 				stdsint element_size;
 				stdsint byte_offset;
 				if (!TypeSize(value.type.DereferenceType(), element_size) ||
-					__builtin_mul_overflow(element_offset, element_size,
-						&byte_offset)) return false;
+					uni::IntegerMul(element_offset, element_size, &byte_offset)) return false;
 				return AddOffset(value, byte_offset);
 			}
 
@@ -467,7 +617,7 @@ namespace clover {
 						if (!left || !right || right->next) return false;
 						if (ResolveAddress(left, value) &&
 							IntegerConstant(right, offset)) {
-							if (subtraction && __builtin_sub_overflow(
+							if (subtraction && uni::IntegerSub(
 								stdsint(0), offset, &offset)) return false;
 							return AddElementOffset(value, offset);
 						}
@@ -842,6 +992,7 @@ namespace clover {
 		visible.function_type_id = declaration->function_type_id;
 		visible.is_variadic = declaration->is_variadic;
 		visible.has_prototype = declaration->has_prototype;
+		visible.is_inline = declaration->is_inline;
 		visible.module_index = module.functions.Count();
 		visible.linkage = Linkage::External;
 		visible.file_scope_visible = false;
@@ -884,6 +1035,7 @@ namespace clover {
 		uni::Vector<FrontendCFunction> visible_functions;
 		uni::Vector<FrontendCGlobal> visible_globals;
 		uni::Vector<FrontendCEnumerator> visible_constants;
+		uni::Vector<uni::String> static_inline_definitions;
 		unsigned next_string_literal = 0;
 		unsigned next_compound_literal = 0;
 		for (uni::Nnode* node = syntax_tree.Root(); node;) {
@@ -971,6 +1123,7 @@ namespace clover {
 						previous->is_variadic = declaration->is_variadic;
 						previous->has_prototype = true;
 					}
+					previous->is_inline = previous->is_inline || declaration->is_inline;
 					previous->file_scope_visible = true;
 					node = node->next;
 					continue;
@@ -999,6 +1152,7 @@ namespace clover {
 				visible.function_type_id = declaration->function_type_id;
 				visible.is_variadic = declaration->is_variadic;
 				visible.has_prototype = declaration->has_prototype;
+				visible.is_inline = declaration->is_inline;
 				visible.module_index = module.functions.Count();
 				visible.linkage = linkage;
 				visible.file_scope_visible = true;
@@ -1101,6 +1255,8 @@ namespace clover {
 			signature.function_type_id = declaration->function_type_id;
 			signature.has_prototype = declaration->has_prototype;
 			signature.has_definition = true;
+			signature.is_inline = declaration->is_inline ||
+				(previous_function && previous_function->is_inline);
 			signature.linkage = linkage;
 			signature.file_scope_visible = true;
 			for (uni::Nnode* parameter_node = node->subf;
@@ -1188,6 +1344,8 @@ namespace clover {
 				signature.module_index = module.functions.Count();
 				visible_functions.Append(signature);
 			}
+			if (signature.is_inline && linkage == Linkage::Internal &&
+				!AddUniqueName(static_inline_definitions, signature.name)) return false;
 			FunctionBuilder builder(module, function, visible_functions, visible_globals,
 				visible_constants,
 				*function_return_type,
@@ -1196,6 +1354,14 @@ namespace clover {
 			if (!builder.Lower(body, node->subf)) return false;
 			module.functions[signature.module_index - 1] = function;
 			node = body->next;
+		}
+		PruneUnusedStaticInlineFunctions(module, static_inline_definitions);
+		if (!RemoveUnusedGlobalDeclarations(module) ||
+			!RemoveUnusedTypeDefinitions(module)) {
+			diagnostics.Report(DiagnosticStage::Lowering,
+				"failed to remove unused Clover declarations or types",
+				syntax_tree.Root());
+			return false;
 		}
 		return true;
 	}

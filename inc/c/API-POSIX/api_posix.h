@@ -14,7 +14,7 @@
 #define gid_t stdsint
 #endif
 #if !defined(_OFF_T_DECLARED) && !defined(__off_t_defined) && !defined(_OFF_T_DEFINED)
-typedef stdsint off_t;
+typedef sint64 off_t;
 #define _OFF_T_DECLARED
 #define __off_t_defined
 #define _OFF_T_DEFINED

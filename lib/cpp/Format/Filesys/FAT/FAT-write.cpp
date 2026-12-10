@@ -25,13 +25,14 @@
 
 namespace uni {
 
-	stduint FilesysFAT::writfl(void* fil_handler, Slice file_slice, const byte* sors) {
+	stduint FilesysFAT::writfl(void* fil_handler, Slice64 file_slice, const byte* sors) {
 		error = FilesysError::Success;
 		FAT_FileHandle* fh = (FAT_FileHandle*)fil_handler;
 		if (!fs_loaded || !fh || !sors || !storage || getFaultState() != FilesysFaultState::Healthy) { if (error == FilesysError::Success) error = FilesysError::IoError; return 0; }
 		if (fh->is_dir) { error = FilesysError::IsDirectory; { if (error == FilesysError::Success) error = FilesysError::IoError; return 0; } }
 		if (!file_slice.length) return stduint(0);
 		
+		if (file_slice.address > UINT32_MAX || file_slice.length > UINT32_MAX - file_slice.address) { error = FilesysError::Overflow; return 0; }
 		uint64_t start_offset = file_slice.address;
 		uint64_t to_write = file_slice.length;
 		uint64_t total_written = 0;

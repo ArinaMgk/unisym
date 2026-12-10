@@ -490,6 +490,7 @@ struct FrontendCFunctionDeclaration {
 	bool is_variadic = false;
 	bool has_prototype = false;
 	bool is_definition = false;
+	bool is_inline = false;
 };
 
 // Associates one declaration node with its C storage-class specifier.

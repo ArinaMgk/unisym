@@ -123,6 +123,7 @@ struct FrontendCFunction {
 	bool is_variadic = false;
 	bool has_prototype = true;
 	bool has_definition = false;
+	bool is_inline = false;
 	stduint module_index = 0; // One-based Clover declaration or definition index.
 	Linkage linkage = Linkage::External;
 	bool file_scope_visible = true;
@@ -284,6 +285,7 @@ private:
 	Value EmitPtrAdd(Value pointer, Value index, const FrontendCType& pointer_type);
 	Value EmitByteOffset(Value pointer, stduint offset);
 	Value EmitByteOffset(Value pointer, Value offset);
+	Value PointerStepSize(const LoweredValue& pointer, const uni::Nnode* source);
 	Value EmitPointerOffset(const LoweredValue& pointer, LoweredValue index,
 		const uni::Nnode* source);
 	Value EmitLoad(Type type, Value address, stduint alignment);
@@ -304,9 +306,14 @@ private:
 	FrontendCType IntType() const;
 	FrontendCType SizeType() const;
 	FrontendCType PointerIntegerType(bool is_signed) const;
+	bool PointerDifferenceType(const FrontendCType& left,
+		const FrontendCType& right, FrontendCType& result,
+		const uni::Nnode* source);
 	Value EmitConversion(Opcode opcode, Type destination, Value operand);
 	LoweredValue ConvertInteger(LoweredValue lowered,
 		const FrontendCType& destination, const uni::Nnode* node);
+	LoweredValue ConvertPointerValue(LoweredValue lowered,
+		const FrontendCType& destination, uni::Nnode* node);
 	LoweredValue ConvertArithmetic(LoweredValue lowered,
 		const FrontendCType& destination, const uni::Nnode* node);
 	FrontendCType PromoteType(FrontendCType type) const;
@@ -399,8 +406,7 @@ private:
 		uni::Nnode* argument_node = nullptr);
 	LoweredValue LowerVaBuiltin(uni::Nnode* node);
 	LoweredValue LowerSubscriptOperands(LoweredValue left,
-		uni::Nnode* left_node, uni::Nnode* right_node, uni::Nnode* node,
-		LoweredValue pre_lowered_right = LoweredValue());
+		uni::Nnode* left_node, uni::Nnode* right_node, uni::Nnode* node);
 	LoweredValue LowerSubscript(uni::Nnode* node);
 	FrontendCType MemberType(const FrontendCType& record_type,
 		const FrontendCType& member_type) const;

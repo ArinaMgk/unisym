@@ -70,7 +70,9 @@ namespace uni::lango {
 
 		void MarkControlStatementBoundaries(uni::Nnode* node, bool mark) {
 			for (; node; node = node->next) {
-				if (mark && (node->type == ToToken(FrontendCToken::If) ||
+				if (mark && ((node->type == ToToken(FrontendCToken::Return) &&
+					node->addr && !StrCompare(node->addr, "return")) ||
+					node->type == ToToken(FrontendCToken::If) ||
 					node->type == ToToken(FrontendCToken::Else) ||
 					node->type == ToToken(FrontendCToken::While) ||
 					node->type == ToToken(FrontendCToken::Do) ||
@@ -80,7 +82,9 @@ namespace uni::lango {
 					node->type == ToToken(FrontendCToken::Default)))
 					node->type = tok_symbol;
 				else if (!mark && node->type == tok_symbol && node->addr) {
-					if (!StrCompare(node->addr, "if"))
+					if (!StrCompare(node->addr, "return"))
+						node->type = ToToken(FrontendCToken::Return);
+					else if (!StrCompare(node->addr, "if"))
 						node->type = ToToken(FrontendCToken::If);
 					else if (!StrCompare(node->addr, "else"))
 						node->type = ToToken(FrontendCToken::Else);
@@ -222,7 +226,7 @@ namespace uni::lango {
 			Nchain& syntax_tree = *parser.GetNetwork();
 			// C must retain single-item parentheses until type names are distinguished
 			// from grouped expressions such as (identifier).
-			if (!parser.ParseParen(syntax_tree.Root(), false)) {
+			if (!parser.ParseParen(syntax_tree.Root(), false, true)) {
 				diagnostics.Report(DiagnosticStage::Parser,
 					"unmatched or invalid delimiter", syntax_tree.Root());
 				return false;

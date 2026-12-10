@@ -520,7 +520,7 @@ namespace uni {
 		{ if (error == FilesysError::Success) error = FilesysError::IoError; return false; }
 	}
 
-	stduint FilesysISO9660::writfl(void* fil_handler, Slice file_slice, const byte* src) {
+	stduint FilesysISO9660::writfl(void* fil_handler, Slice64 file_slice, const byte* src) {
 		error = FilesysError::ReadOnly;
 		(void)fil_handler;
 		(void)file_slice;
@@ -808,7 +808,7 @@ namespace uni {
 
 		switch ((FilesysCmd)cmd) {
 		case FilesysCmd::FS_CMD_GET_SIZE:
-			*(stduint*)moreinfo = fh->data_length;
+			*(uint64*)moreinfo = fh->data_length;
 			return true;
 		case FilesysCmd::FS_CMD_GET_ISDIR:
 			*(bool*)moreinfo = fh->isDir();
@@ -866,7 +866,7 @@ namespace uni {
 		return true;
 	}
 
-	stduint FilesysISO9660::readfl(void* fil_handler, Slice file_slice, byte* dst) {
+	stduint FilesysISO9660::readfl(void* fil_handler, Slice64 file_slice, byte* dst) {
 		error = FilesysError::Success;
 		ISO9660_FileHandle* fh = (ISO9660_FileHandle*)fil_handler;
 		if (!fh || !dst || fh->isDir()) return 0;
@@ -929,9 +929,10 @@ namespace uni {
 			entry_header_size = sizeof(UDF_ExtendedFileEntry);
 		}
 		if (!icb) return false;
+		if (information_length > UINT32_MAX) { fs->error = FilesysError::Unsupported; return false; }
 
 		out_handle->entry_lba = abs_lba;
-		out_handle->length = (uint32_t)information_length;
+		out_handle->length = information_length;
 		out_handle->alloc_type = icb->flags & 0x0007u;
 		out_handle->is_dir = (icb->file_type == 4) ? 1 : 0;
 		out_handle->embedded = 0;
@@ -974,7 +975,7 @@ namespace uni {
 			out_handle->data_lba = abs_lba;
 			out_handle->embedded = 1;
 			out_handle->embedded_offset = (uint16_t)(entry_header_size + length_of_extended_attributes);
-			out_handle->length = (uint32_t)information_length;
+			out_handle->length = information_length;
 			return true;
 		}
 		return false;
@@ -1050,7 +1051,7 @@ namespace uni {
 		{ if (error == FilesysError::Success) error = FilesysError::IoError; return false; }
 	}
 
-	stduint FilesysUDF::writfl(void* fil_handler, Slice file_slice, const byte* src) {
+	stduint FilesysUDF::writfl(void* fil_handler, Slice64 file_slice, const byte* src) {
 		error = FilesysError::ReadOnly;
 		(void)fil_handler;
 		(void)file_slice;
@@ -1314,7 +1315,7 @@ namespace uni {
 
 		switch ((FilesysCmd)cmd) {
 		case FilesysCmd::FS_CMD_GET_SIZE:
-			*(stduint*)moreinfo = fh->length;
+			*(uint64*)moreinfo = fh->length;
 			return true;
 		case FilesysCmd::FS_CMD_GET_ISDIR:
 			*(bool*)moreinfo = fh->is_dir != 0;
@@ -1387,7 +1388,7 @@ namespace uni {
 		return true;
 	}
 
-	stduint FilesysUDF::readfl(void* fil_handler, Slice file_slice, byte* dst) {
+	stduint FilesysUDF::readfl(void* fil_handler, Slice64 file_slice, byte* dst) {
 		error = FilesysError::Success;
 		UDF_FileHandle* fh = (UDF_FileHandle*)fil_handler;
 		if (!fh || !dst || fh->is_dir) return 0;

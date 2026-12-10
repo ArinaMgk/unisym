@@ -566,7 +566,7 @@ namespace uni {
 
 			// Invoke callback for VFS caching if provided
 			if (args->on_segment) {
-				if (!args->on_segment(handle, segment, (stduint)handle->is_dir, (stduint)handle->size, args->user_data)) {
+				if (!args->on_segment(handle, segment, (stduint)handle->is_dir, uint64(handle->size), args->user_data)) {
 					// Callback requested to stop the search (e.g., crossed mount point)
 					return handle;
 				}
@@ -717,7 +717,7 @@ namespace uni {
 
 		switch ((FilesysCmd)cmd) {
 		case FilesysCmd::FS_CMD_GET_SIZE:
-			*(stduint*)moreinfo = fh->size;
+			*(uint64*)moreinfo = fh->size;
 			return true;
 		case FilesysCmd::FS_CMD_GET_ISDIR:
 			*(bool*)moreinfo = fh->is_dir;
@@ -908,7 +908,7 @@ namespace uni {
 		return true;
 	}
 
-	stduint FilesysFAT::readfl(void* fil_handler, Slice file_slice, byte* dest) {
+	stduint FilesysFAT::readfl(void* fil_handler, Slice64 file_slice, byte* dest) {
 		error = FilesysError::Success;
 		FAT_FileHandle* fh = (FAT_FileHandle*)fil_handler;
 		if (!fh || !storage || (!dest && file_slice.length)) { error = FilesysError::InvalidArgument; return 0; }

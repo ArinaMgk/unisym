@@ -237,13 +237,13 @@ namespace uni {
 
 		virtual bool enumer(void* dir_handler, _tocall_ft _fn, FilesysEnumState* state = nullptr) override;
 
-		virtual stduint readfl(void* fil_handler, Slice file_slice, byte*) override;// read file
+		virtual stduint readfl(void* fil_handler, Slice64 file_slice, byte*) override;// read file
 
-		virtual stduint writfl(void* fil_handler, Slice file_slice, const byte*) override;// write file
+		virtual stduint writfl(void* fil_handler, Slice64 file_slice, const byte*) override;// write file
 		//
 		virtual rostr nextlink(rostr fullpath) override { return NULL; }// if a hard/soft link
 
-		virtual bool truncate(void* fil_handler, stduint size) override;
+		virtual bool truncate(void* fil_handler, uint64 size) override;
 
 		virtual bool rename(rostr src_path, rostr dst_path, FilesysRenameParameter& parameter) override;
 		virtual bool unlink(rostr pathname, void* fil_handler) override;

@@ -75,7 +75,7 @@
 	#endif
 
 // limits.h
-
+#ifndef INT_MIN
 	#define INT_MIN     INT32_MIN
 	#define INT_MAX     INT32_MAX
 	#define UINT_MAX    UINT32_MAX
@@ -87,7 +87,7 @@
 	#define LLONG_MIN   INT64_MIN
 	#define LLONG_MAX   INT64_MAX
 	#define ULLONG_MAX  UINT64_MAX
-
+#endif
 	
 // stddef.h
 	#if !defined(_INC_STDSIZE_DEFINED)

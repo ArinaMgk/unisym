@@ -475,7 +475,9 @@ namespace clover::frontend_c_internal {
 		if (return_type.IsArithmetic())
 			lowered = ConvertArithmetic(lowered, return_type, expression);
 		else {
-			lowered = ToRValue(lowered, expression);
+			lowered = return_type.IsPointer() ?
+				ConvertPointerValue(lowered, return_type, expression) :
+				ToRValue(lowered, expression);
 			if (!lowered.valid || !return_type.CanAssignFrom(lowered.type))
 				return Error("incompatible function return type", expression).valid;
 		}

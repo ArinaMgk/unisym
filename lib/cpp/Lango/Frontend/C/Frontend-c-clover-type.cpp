@@ -247,6 +247,37 @@ namespace clover::frontend_c_internal {
 		return type;
 	}
 
+	bool FunctionBuilder::PointerDifferenceType(const FrontendCType& left,
+		const FrontendCType& right, FrontendCType& result,
+		const uni::Nnode* source) {
+		if (!left.IsPointer() || !right.IsPointer()) return false;
+		FrontendCType left_target = left.DereferenceType();
+		FrontendCType right_target = right.DereferenceType();
+		if (left_target.layer_count)
+			left_target.layers[0].qualifiers.is_const = false;
+		else left_target.base_qualifiers.is_const = false;
+		if (right_target.layer_count)
+			right_target.layers[0].qualifiers.is_const = false;
+		else right_target.base_qualifiers.is_const = false;
+		// C99 6.5.6: pointer subtraction requires compatible complete object types.
+		if (!left_target.IsCompatible(right_target))
+			return Error("pointer subtraction requires compatible pointed-to types", source).valid;
+		FrontendCType* elements[] = { &left_target, &right_target };
+		for (FrontendCType* element : elements) {
+			while (element->IsArray()) {
+				FrontendCArrayBoundKind bound = element->layers[0].array_bound_kind;
+				if (bound != FrontendCArrayBoundKind::Constant &&
+					bound != FrontendCArrayBoundKind::Variable)
+					return Error("pointer subtraction requires complete object types", source).valid;
+				*element = element->RemoveOuterLayer();
+			}
+			if (element->IsVoid() || element->IsFunction() || !TypeSize(*element))
+				return Error("pointer subtraction requires complete object types", source).valid;
+		}
+		result = PointerIntegerType(true);
+		return true;
+	}
+
 	Value FunctionBuilder::EmitConversion(Opcode opcode, Type destination, Value operand) {
 		Instruction instruction;
 		instruction.opcode = opcode;
@@ -531,6 +562,11 @@ namespace clover::frontend_c_internal {
 		if (!StrCompare(node->addr, "operator[]")) {
 			uni::Nnode* left = node->subf;
 			uni::Nnode* right = left ? left->next : nullptr;
+			if (right && right->type == tok_func && !right->addr &&
+				(!right->subf || right->subf->next)) {
+				Error("invalid array subscript expression", right);
+				return false;
+			}
 			FrontendCType left_type, right_type;
 			if (!left || !right || right->next ||
 				!ResolveExpressionType(left, left_type) ||
@@ -648,14 +684,23 @@ namespace clover::frontend_c_internal {
 			type = right_type;
 			return true;
 		}
-		if ((!StrCompare(node->addr, "OP@ARIADD") ||
-			!StrCompare(node->addr, "OP@ARISUB")) && left_type.IsPointer()) {
-			type = left_type;
-			return true;
-		}
-		if (!StrCompare(node->addr, "OP@ARIADD") && right_type.IsPointer()) {
-			type = right_type;
-			return true;
+		if (!StrCompare(node->addr, "OP@ARIADD") ||
+			!StrCompare(node->addr, "OP@ARISUB")) {
+			if (left_type.IsArray() || left_type.IsFunction())
+				left_type = left_type.DecayType();
+			if (right_type.IsArray() || right_type.IsFunction())
+				right_type = right_type.DecayType();
+			bool subtract = !StrCompare(node->addr, "OP@ARISUB");
+			if (subtract && left_type.IsPointer() && right_type.IsPointer())
+				return PointerDifferenceType(left_type, right_type, type, node);
+			if (left_type.IsPointer() && right_type.IsInteger()) {
+				type = left_type;
+				return true;
+			}
+			if (!subtract && left_type.IsInteger() && right_type.IsPointer()) {
+				type = right_type;
+				return true;
+			}
 		}
 		if (!left_type.IsArithmetic() || !right_type.IsArithmetic()) return false;
 		type = CommonArithmeticType(left_type, right_type);

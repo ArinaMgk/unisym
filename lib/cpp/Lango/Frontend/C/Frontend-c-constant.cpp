@@ -20,6 +20,7 @@
 */
 
 #include "../../../../../inc/cpp/Lango/Frontend/C/Frontend-c-internal.hpp"
+#include "../../../../../inc/cpp/integer"
 
 namespace uni::lango::frontend_c_detail {
 
@@ -281,7 +282,7 @@ namespace {
 					return true;
 				}
 				int64 result;
-				if (__builtin_sub_overflow(int64(0), SignedConstantValue(value, target), &result))
+				if (uni::IntegerSub(int64(0), SignedConstantValue(value, target), &result))
 					return Error("signed overflow in constant expression", node);
 				return SignedResult(result, value.type, node, value);
 			}
@@ -366,15 +367,15 @@ namespace {
 				int64 result = 0;
 				bool overflow = false;
 				if (IsOperation(node, "OP@ARIADD")) {
-					if (type.is_signed) overflow = __builtin_add_overflow(lhs, rhs, &result);
+					if (type.is_signed) overflow = uni::IntegerAdd(lhs, rhs, &result);
 					else value.bits = a + b;
 				}
 				else if (IsOperation(node, "OP@ARISUB")) {
-					if (type.is_signed) overflow = __builtin_sub_overflow(lhs, rhs, &result);
+					if (type.is_signed) overflow = uni::IntegerSub(lhs, rhs, &result);
 					else value.bits = a - b;
 				}
 				else if (IsOperation(node, "OP@ARIMUL")) {
-					if (type.is_signed) overflow = __builtin_mul_overflow(lhs, rhs, &result);
+					if (type.is_signed) overflow = uni::IntegerMul(lhs, rhs, &result);
 					else value.bits = a * b;
 				}
 				else return false;

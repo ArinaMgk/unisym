@@ -374,6 +374,10 @@ bool Print(const Module& module, uni::OstreamTrait& output);
 
 const TypeDefinition* FindTypeDefinition(const Module& module, const char* name);
 TypeDefinition* FindTypeDefinition(Module& module, const char* name);
+// Remove external global declarations that have no module references.
+bool RemoveUnusedGlobalDeclarations(Module& module);
+// Remove named type definitions not referenced by any module object or type.
+bool RemoveUnusedTypeDefinitions(Module& module);
 // Compute the complete size or natural alignment of one object type in bits.
 bool TypeSizeBits(const Module& module, const TypeReference& type, stduint& bits);
 bool TypeAlignmentBits(const Module& module, const TypeReference& type, stduint& bits);

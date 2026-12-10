@@ -27,7 +27,46 @@ int last(int values[3]) {
 	return values[2];
 }
 
+static int check_subscript_expressions(void) {
+	typedef unsigned char Byte;
+	int values[3] = {4, 5, 6};
+	int matrix[2][3] = {{1, 2, 3}, {4, 5, 6}};
+	int index = 1;
+	int* pointer = &index;
+	if (values[(int)index] != 5 || values[(Byte)(index + 256)] != 5 ||
+		values[(index)] != 5 || values[last(values) - 4] != 6)
+		return 0;
+	if (values[(Byte)*pointer++] != 5 || pointer != &index + 1)
+		return 0;
+	if (values[--index] != 4 || index != 0 ||
+		values[++index] != 5 || index != 1) return 0;
+	if (matrix[(int)index][(Byte)(index + 1)] != 6 ||
+		values[(index = 0, index + 2)] != 6 || index != 0 ||
+		sizeof(values[(Byte)index]) != sizeof(int)) return 0;
+	return 1;
+}
+
+static int check_pointer_difference(void) {
+	struct Element { int first, second, third; } records[3];
+	int values[4];
+	int matrix[3][4];
+	int* pointer = values;
+	const int* end = values + 4;
+	char text[4];
+	if (end - pointer != 4 || pointer - end != -4 || pointer - pointer != 0 ||
+		end - pointer++ != 4 || pointer != values + 1 ||
+		&records[2] - records != 2 || records - &records[2] != -2 ||
+		&matrix[2] - matrix != 2 || &text[3] - text != 3) return 0;
+	if (sizeof(end - pointer) != sizeof(__PTRDIFF_TYPE__) ||
+		sizeof(matrix - matrix) != sizeof(__PTRDIFF_TYPE__) ||
+		sizeof(pointer++ - pointer) != sizeof(__PTRDIFF_TYPE__) ||
+		pointer != values + 1) return 0;
+	return 1;
+}
+
 int main() {
+	if (!check_subscript_expressions()) return 202;
+	if (!check_pointer_difference()) return 203;
 	int local_bound[2*3];
 	if (sizeof(local_bound) != 6 * sizeof(int) ||
 		sizeof(int[2*3]) != 6 * sizeof(int) ||

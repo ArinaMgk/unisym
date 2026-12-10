@@ -107,4 +107,138 @@ namespace uni {
 	};
 }
 
+namespace uni {
+	// lack std::is_integral series
+	namespace detail {
+		template <typename T, typename Unsigned, typename Signed>
+		struct IntegerTraitsBase {
+			typedef Unsigned U;
+			typedef Signed S;
+
+			struct Limits {
+				static const bool is_signed = T(-1) < T(0);
+				static T(max)() {
+					const U all = U(~U(0));
+					return T(is_signed ? U(all >> 1) : all);
+				}
+				static T(min)() {
+					return is_signed ? T(-(max)() - 1) : T(0);
+				}
+			};
+
+			static T FromBits(U bits) {
+				if (!Limits::is_signed || bits <= U((Limits::max)()))
+					return T(bits);
+				return T(S(-1) - S(U(~bits)));
+			}
+		};
+
+		template <typename T> struct IntegerTraits;
+		template <> struct IntegerTraits<uint8> : IntegerTraitsBase<uint8, uint8, sint8> {};
+		template <> struct IntegerTraits<sint8> : IntegerTraitsBase<sint8, uint8, sint8> {};
+		template <> struct IntegerTraits<uint16> : IntegerTraitsBase<uint16, uint16, sint16> {};
+		template <> struct IntegerTraits<sint16> : IntegerTraitsBase<sint16, uint16, sint16> {};
+		template <> struct IntegerTraits<uint32> : IntegerTraitsBase<uint32, uint32, sint32> {};
+		template <> struct IntegerTraits<sint32> : IntegerTraitsBase<sint32, uint32, sint32> {};
+		#ifdef _BIT_SUPPORT_64
+		template <> struct IntegerTraits<uint64> : IntegerTraitsBase<uint64, uint64, sint64> {};
+		template <> struct IntegerTraits<sint64> : IntegerTraitsBase<sint64, uint64, sint64> {};
+		#endif
+	}
+
+	template <typename T>
+	inline bool IntegerAdd(T a, T b, T* result) {
+		#if defined(__GNUC__) || defined(__clang__)
+		return __builtin_add_overflow(a, b, result);
+		#else
+		typedef detail::IntegerTraits<T> Traits;
+		typedef typename Traits::U U;
+		typedef typename Traits::Limits Limits;
+
+		const T high = (Limits::max)();
+		const T low = (Limits::min)();
+
+		bool overflow;
+		if (Limits::is_signed) {
+			overflow =
+				(b > 0 && a > high - b) ||
+				(b < 0 && a < low - b);
+		}
+		else {
+			overflow = a > high - b;
+		}
+
+		// 0u prevents narrow unsigned operands from being promoted to signed int during the operation.
+		const U bits = U((0u + U(a)) + (0u + U(b)));
+		if (result) *result = Traits::FromBits(bits);
+		return overflow;
+		#endif
+	}
+
+	template <typename T>
+	inline bool IntegerSub(T a, T b, T* result) {
+		#if defined(__GNUC__) || defined(__clang__)
+		return __builtin_sub_overflow(a, b, result);
+		#else
+		typedef detail::IntegerTraits<T> Traits;
+		typedef typename Traits::U U;
+		typedef typename Traits::Limits Limits;
+
+		const T high = (Limits::max)();
+		const T low = (Limits::min)();
+
+		bool overflow;
+		if (Limits::is_signed) {
+			overflow =
+				(b > 0 && a < low + b) ||
+				(b < 0 && a > high + b);
+		}
+		else {
+			overflow = a < b;
+		}
+
+		const U bits = U((0u + U(a)) - (0u + U(b)));
+		if(result) *result = Traits::FromBits(bits);
+		return overflow;
+		#endif
+	}
+
+	template <typename T>
+	inline bool IntegerMul(T a, T b, T* result) {
+		#if defined(__GNUC__) || defined(__clang__)
+		return __builtin_mul_overflow(a, b, result);
+		#else
+		typedef detail::IntegerTraits<T> Traits;
+		typedef typename Traits::U U;
+		typedef typename Traits::Limits Limits;
+
+		const T high = (Limits::max)();
+		const T low = (Limits::min)();
+
+		bool overflow = false;
+		if (a != 0 && b != 0) {
+			if (!Limits::is_signed) {
+				overflow = a > high / b;
+			}
+			else if (a > 0) {
+				if (b > 0)
+					overflow = a > high / b;
+				else
+					overflow = b < low / a;
+			}
+			else {
+				if (b > 0)
+					overflow = a < low / b;
+				else
+					overflow = a < high / b;
+			}
+		}
+
+		const U bits = U((0u + U(a)) * (0u + U(b)));
+		if (result) *result = Traits::FromBits(bits);
+		return overflow;
+		#endif
+	}
+}
+
 #endif

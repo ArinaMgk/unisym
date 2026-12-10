@@ -670,8 +670,12 @@ check_fail 'struct X;int main(){return ((struct X){0},0);}' 'compound literal re
 check '../demo/test/clover/c/static.c' 175 '' imfd lp64d
 grep -Fq 'internal global @file_value ' "$uobjpath/check.ir" || exit 1
 grep -Fq 'internal func @add_file_value(' "$uobjpath/check.ir" || exit 1
+grep -Fq 'internal func @address_taken_inline(' "$uobjpath/check.ir" || exit 1
+if grep -Eq 'func @((unused_inline)|(address_only_inline)|(unused_address_holder))\(' \
+	"$uobjpath/check.ir"; then exit 1; fi
 check '../demo/test/clover/c/static-relocation.c' 61
 check_fail 'inline int add_inline(int a,int b){return a+b;}' 'inline function without static is not supported yet'
+check_fail 'int main(void){return 0;} static inline int unused_inline(void){return missing_value;}' 'use of undeclared identifier'
 check_fail 'int first(){{extern int hidden;}return 0;} int second(){return hidden;}' 'use of undeclared identifier'
 check_fail 'int main(){extern int value=1;return value;}' 'block-scope extern declaration cannot have an initializer'
 check_fail 'int first(){{int hidden(int);}return 0;} int second(){return hidden(1);}' 'call to undeclared function'

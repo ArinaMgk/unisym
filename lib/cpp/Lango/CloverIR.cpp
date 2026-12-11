@@ -197,6 +197,66 @@ namespace clover {
 			output.OutChar('"');
 		}
 
+		void PrintByteString(uni::OstreamTrait& output,
+			const uni::Vector<stdsint>& bytes, stduint count) {
+			static const char digits[] = "0123456789ABCDEF";
+			output.OutChar('"');
+			for (stduint index = 0; index < count; index++) {
+				unsigned byte = (unsigned)bytes.begin()[index] & 0xFFu;
+				switch (byte) {
+				case '\0': output.OutFormat("\\0"); break;
+				case '\n': output.OutFormat("\\n"); break;
+				case '\r': output.OutFormat("\\r"); break;
+				case '\t': output.OutFormat("\\t"); break;
+				case '"': output.OutFormat("\\\""); break;
+				case '\\': output.OutFormat("\\\\"); break;
+				default:
+					if (byte >= 32 && byte <= 126) output.OutChar((char)byte);
+					else output.OutFormat("\\x%c%c", digits[byte >> 4],
+						digits[byte & 15]);
+				}
+			}
+			output.OutChar('"');
+		}
+
+		unsigned IRStringHexDigit(char value) {
+			if (value >= '0' && value <= '9') return (unsigned)(value - '0');
+			if (value >= 'a' && value <= 'f') return (unsigned)(value - 'a' + 10);
+			if (value >= 'A' && value <= 'F') return (unsigned)(value - 'A' + 10);
+			return 16;
+		}
+
+		bool DecodeIRByteString(const char* text,
+			uni::Vector<stdsint>& bytes) {
+			while (text && *text) {
+				if (*text != '\\') {
+					if (!bytes.Append((unsigned char)*text++)) return false;
+					continue;
+				}
+				text++;
+				if (!*text) return false;
+				switch (*text) {
+				case '0': if (!bytes.Append(0)) return false; text++; break;
+				case 'n': if (!bytes.Append('\n')) return false; text++; break;
+				case 'r': if (!bytes.Append('\r')) return false; text++; break;
+				case 't': if (!bytes.Append('\t')) return false; text++; break;
+				case '"': if (!bytes.Append('"')) return false; text++; break;
+				case '\\': if (!bytes.Append('\\')) return false; text++; break;
+				case 'x': {
+					if (!text[1] || !text[2]) return false;
+					unsigned high = IRStringHexDigit(text[1]);
+					unsigned low = IRStringHexDigit(text[2]);
+					if (high > 15 || low > 15 || !bytes.Append((high << 4) | low))
+						return false;
+					text += 3;
+					break;
+				}
+				default: return false;
+				}
+			}
+			return true;
+		}
+
 		void PrintSymbolInitializer(uni::OstreamTrait& output,
 			const uni::String& symbol, stdsint addend) {
 			output.OutFormat("@%s", symbol.reference());
@@ -473,6 +533,7 @@ namespace clover {
 			uni::IstreamTrait& input;
 			int current = -2;
 			stduint line = 1;
+			bool quoted = false;
 
 			void Read() {
 				current = input.inn();
@@ -504,16 +565,20 @@ namespace clover {
 			Lexer(uni::IstreamTrait& source) : input(source) {}
 
 			stduint Line() const { return line; }
+			bool IsQuoted() const { return quoted; }
 
 			uni::String Next() {
+				quoted = false;
 				if (current == -2) Read();
 				SkipIgnored();
 				uni::String token;
 				if (current < 0) return token;
 				if (current == '"') {
+					quoted = true;
 					Read();
 					while (current >= 0 && current != '"') {
 						if (current == '\\') {
+							token << '\\';
 							Read();
 							if (current < 0) break;
 						}
@@ -1828,7 +1893,29 @@ namespace clover {
 				if (global.type.has_unsized_array)
 					return Error("global definition requires a sized array type");
 				if (!Expect("=")) return Error("invalid global initializer");
-				if (Is("data")) {
+				if (lexer.IsQuoted()) {
+					if (global.type.scalar != Type::I8 || global.type.bit_width ||
+						global.type.defined_name.getByteCount() ||
+						global.type.array_depth != 1)
+						return Error("string initializer requires an i8 array");
+					uni::Vector<stdsint> bytes;
+					if (!DecodeIRByteString(token.reference(), bytes))
+						return Error("invalid Clover string escape");
+					stduint array_elements;
+					if (!TypeArrayElementCount(global.type, array_elements) ||
+						array_elements > stduint(-1) / (stduint)global.element_count)
+						return Error("invalid string initializer size");
+					stduint object_elements = array_elements *
+						(stduint)global.element_count;
+					if (bytes.Count() > object_elements)
+						return Error("string initializer is too large");
+					while (bytes.Count() < object_elements)
+						if (!bytes.Append(0)) return false;
+					global.initializer_values = bytes;
+					global.initializer_is_string = true;
+					Advance();
+				}
+				else if (Is("data")) {
 					Advance();
 					if (!Expect("{")) return false;
 					while (!Is("}")) {
@@ -2010,61 +2097,50 @@ namespace clover {
 		return nullptr;
 	}
 
-	bool RemoveUnusedGlobalDeclarations(Module& module) {
-		uni::Vector<uni::String> referenced;
+	namespace {
+		stduint FindGlobalIndex(const Module& module, const char* name) {
+			if (!name) return module.globals.Count();
+			for (stduint index = 0; index < module.globals.Count(); index++)
+				if (!StrCompare(module.globals.begin()[index].name.reference(), name))
+					return index;
+			return module.globals.Count();
+		}
+
+		bool MarkGlobal(const Module& module, const char* name,
+			uni::Vector<unsigned>& used) {
+			stduint index = FindGlobalIndex(module, name);
+			if (index == module.globals.Count() || used.begin()[index]) return true;
+			used.begin()[index] = 1;
+			const Global& global = module.globals.begin()[index];
+			if (global.initializer_symbol.getByteCount() &&
+				!MarkGlobal(module, global.initializer_symbol.reference(), used))
+				return false;
+			for (const GlobalInitializerFragment& fragment :
+				global.initializer_fragments)
+				if (fragment.initializer_symbol.getByteCount() &&
+					!MarkGlobal(module, fragment.initializer_symbol.reference(), used))
+					return false;
+			return true;
+		}
+	}
+
+	bool RemoveUnusedGlobals(Module& module) {
+		uni::Vector<unsigned> used;
+		for (stduint index = 0; index < module.globals.Count(); index++)
+			if (!used.Append(0)) return false;
+		for (stduint index = 0; index < module.globals.Count(); index++) {
+			const Global& global = module.globals.begin()[index];
+			if (!global.is_declaration && global.linkage == Linkage::External &&
+				!MarkGlobal(module, global.name.reference(), used)) return false;
+		}
 		for (const Function& function : module.functions)
 			for (const BasicBlock& block : function.blocks)
 				for (const Instruction& instruction : block.instructions)
 					if (instruction.opcode == Opcode::GlobalAddr &&
-						instruction.name.getByteCount()) {
-						bool found = false;
-						for (const uni::String& name : referenced)
-							if (!StrCompare(name.reference(),
-								instruction.name.reference())) {
-								found = true;
-								break;
-							}
-						if (!found && !referenced.Append(instruction.name)) return false;
-					}
-		for (const Global& global : module.globals) {
-			if (global.initializer_symbol.getByteCount()) {
-				bool found = false;
-				for (const uni::String& name : referenced)
-					if (!StrCompare(name.reference(),
-						global.initializer_symbol.reference())) {
-						found = true;
-						break;
-					}
-				if (!found && !referenced.Append(global.initializer_symbol))
-					return false;
-			}
-			for (const GlobalInitializerFragment& fragment :
-				global.initializer_fragments) {
-				if (!fragment.initializer_symbol.getByteCount()) continue;
-				bool found = false;
-				for (const uni::String& name : referenced)
-					if (!StrCompare(name.reference(),
-						fragment.initializer_symbol.reference())) {
-						found = true;
-						break;
-					}
-				if (!found && !referenced.Append(fragment.initializer_symbol))
-					return false;
-			}
-		}
-		for (stduint index = module.globals.Count(); index; index--) {
-			stduint current = index - 1;
-			const Global& global = module.globals.begin()[current];
-			if (global.is_declaration) {
-				bool used = false;
-				for (const uni::String& name : referenced)
-					if (!StrCompare(name.reference(), global.name.reference())) {
-						used = true;
-						break;
-					}
-				if (!used) module.globals.Remove(current);
-			}
-		}
+						!MarkGlobal(module, instruction.name.reference(), used))
+						return false;
+		for (stduint index = module.globals.Count(); index; index--)
+			if (!used.begin()[index - 1]) module.globals.Remove(index - 1);
 		return true;
 	}
 
@@ -2344,6 +2420,13 @@ namespace clover {
 						output.OutFormat(", %[i]", fragment.initializer_high);
 				}
 				output.OutFormat("}\n");
+			}
+			else if (global.initializer_is_string) {
+				stduint length = global.initializer_values.Count();
+				while (length && !global.initializer_values.begin()[length - 1])
+					length--;
+				PrintByteString(output, global.initializer_values, length);
+				output.OutFormat("\n");
 			}
 			else if (global.initializer_values.Count()) {
 				output.OutFormat("{");

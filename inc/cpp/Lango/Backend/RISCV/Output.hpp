@@ -58,6 +58,10 @@ public:
 	// Select the source position for the next emitted machine instruction.
 	virtual bool EmitLocation(uint32 file, uint32 line,
 		uni::OstreamTrait& output) = 0;
+
+	// Emit an exact byte sequence using the selected assembly dialect.
+	virtual bool EmitByteString(const uni::Vector<stdsint>& bytes,
+		uni::OstreamTrait& output) = 0;
 };
 
 }

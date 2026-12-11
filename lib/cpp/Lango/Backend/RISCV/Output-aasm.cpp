@@ -227,6 +227,36 @@ bool RISCVAssemblyOutputAASM::Flush() {
 	return !line.getByteCount() || EmitLine();
 }
 
+bool RISCVAssemblyOutputAASM::EmitByteString(
+	const uni::Vector<stdsint>& bytes, uni::OstreamTrait&) {
+	static const char digits[] = "0123456789ABCDEF";
+	destination.OutFormat("\tDB ");
+	bool quoted = false;
+	for (stduint index = 0; index < bytes.Count(); index++) {
+		unsigned byte = (unsigned)bytes.begin()[index] & 0xFFu;
+		bool printable = byte >= 32 && byte <= 126 && byte != '"' && byte != '`';
+		if (printable) {
+			if (!quoted) {
+				if (index) destination.OutFormat(", ");
+				destination.OutChar('"');
+				quoted = true;
+			}
+			destination.OutChar((char)byte);
+		}
+		else {
+			if (quoted) {
+				destination.OutChar('"');
+				quoted = false;
+			}
+			if (index) destination.OutFormat(", ");
+			destination.OutFormat("%u", byte);
+		}
+	}
+	if (quoted) destination.OutChar('"');
+	destination.OutChar('\n');
+	return true;
+}
+
 bool RISCVAssemblyOutputAASM::EmitLine() {
 	const char* text = line.reference();
 	if (!*text) destination.OutChar('\n');

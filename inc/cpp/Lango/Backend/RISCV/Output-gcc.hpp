@@ -41,6 +41,8 @@ public:
 		uni::OstreamTrait& output) override;
 	virtual bool EmitLocation(uint32 file, uint32 line,
 		uni::OstreamTrait& output) override;
+	virtual bool EmitByteString(const uni::Vector<stdsint>& bytes,
+		uni::OstreamTrait& output) override;
 };
 
 }

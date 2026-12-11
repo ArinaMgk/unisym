@@ -289,6 +289,7 @@ struct Global {
 	SymbolBinding binding = SymbolBinding::Strong;
 	uni::Vector<stdsint> initializer_values; // Explicit elements for aggregate data.
 	uni::Vector<GlobalInitializerFragment> initializer_fragments; // Heterogeneous aggregate data.
+	bool initializer_is_string = false; // Print byte-array data using a quoted IR string.
 };
 
 // Function-level Clover IR container.
@@ -374,8 +375,8 @@ bool Print(const Module& module, uni::OstreamTrait& output);
 
 const TypeDefinition* FindTypeDefinition(const Module& module, const char* name);
 TypeDefinition* FindTypeDefinition(Module& module, const char* name);
-// Remove external global declarations that have no module references.
-bool RemoveUnusedGlobalDeclarations(Module& module);
+// Keep external definitions and globals reachable from retained functions or data.
+bool RemoveUnusedGlobals(Module& module);
 // Remove named type definitions not referenced by any module object or type.
 bool RemoveUnusedTypeDefinitions(Module& module);
 // Compute the complete size or natural alignment of one object type in bits.

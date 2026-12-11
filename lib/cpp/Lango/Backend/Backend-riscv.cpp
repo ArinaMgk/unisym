@@ -2398,6 +2398,10 @@ namespace uni::lango {
 					assembly_stream->OutFormat("\t.zero %[i]\n", object_size - offset);
 			}
 			else if (global.initializer_values.Count()) {
+				if (global.initializer_is_string &&
+					!assembly_output->EmitByteString(global.initializer_values,
+						*assembly_stream)) return false;
+				if (global.initializer_is_string) continue;
 				clover::TypeReference base_type = global.type;
 				base_type.array_depth = 0;
 				stdsint value_size = TypeStorageBytes(module, base_type, target);

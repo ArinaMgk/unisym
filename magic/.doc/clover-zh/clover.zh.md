@@ -384,7 +384,7 @@ internal global @private_counter i32 = 0
 global @points @Point[4] align 4 = 0
 global @handler ptr align 8 = @handle
 global @third ptr align 8 = @values + 8
-internal constant @.L.clover.string.0 i8[4] = {97, 98, 99, 0}
+internal constant @.L.clover.string.0 i8[4] = "abc"
 global @packet i8, 16 align 8 = data {0: i8 1, 8: ptr @values + 4}
 declare global @external_counter i32
 %global_address = globaladdr @counter
@@ -413,6 +413,10 @@ memcopy %destination, %source, 12 align 4, 4
   `@symbol - N` 初始化，由目标文件或链接阶段完成地址重定位。`N` 是十进制字节
   加数，而不是元素下标；非零加数当前只用于全局对象符号，函数符号只接受零加数。
 - `constant`：定义模块内部的只读聚合数据；初始化列表的元素数量必须与声明数量一致。
+- `i8[N]` 的字节数组可用双引号字符串初始化。字符串转义按字节解码；数据不足 `N`
+  字节时末尾补零，超出时拒绝。支持 `\0`、`\n`、`\r`、`\t`、`\"`、`\\` 和
+  `\xHH`。字符串本身不隐式附加零，因此 `i8[4] = "abc"` 与 `i8[4] = "abc\0"`
+  的字节结果相同；数字列表仍可表示任意字节序列。
 - `declare global` / `declare constant`：声明由其他模块提供存储的模块级对象，不分配
   存储且不携带初始化值；`globaladdr` 可以引用这种声明，最终由链接器解析符号。
 - `internal`：可用于 `global`、`constant` 或 `func`，表示符号只在当前 Clover

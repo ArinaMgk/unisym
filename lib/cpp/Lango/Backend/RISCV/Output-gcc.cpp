@@ -83,4 +83,24 @@ bool RISCVAssemblyOutputGCC::EmitLocation(uint32 file, uint32 line,
 	return true;
 }
 
+bool RISCVAssemblyOutputGCC::EmitByteString(
+	const uni::Vector<stdsint>& bytes, uni::OstreamTrait& output) {
+	static const char digits[] = "01234567";
+	output.OutFormat("\t.ascii \"");
+	for (stduint index = 0; index < bytes.Count(); index++) {
+		unsigned byte = (unsigned)bytes.begin()[index] & 0xFFu;
+		if (byte >= 32 && byte <= 126 && byte != '"' && byte != '\\')
+			output.OutChar((char)byte);
+		else if (byte == '"') output.OutFormat("\\\"");
+		else if (byte == '\\') output.OutFormat("\\\\");
+		else if (byte == '\n') output.OutFormat("\\n");
+		else if (byte == '\r') output.OutFormat("\\r");
+		else if (byte == '\t') output.OutFormat("\\t");
+		else output.OutFormat("\\%c%c%c", digits[(byte >> 6) & 7],
+			digits[(byte >> 3) & 7], digits[byte & 7]);
+	}
+	output.OutFormat("\"\n");
+	return true;
+}
+
 }

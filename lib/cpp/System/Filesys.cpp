@@ -5,47 +5,55 @@
 
 namespace uni {
 	bool BlockChangeSet::Read(stduint block, void* destination) {
-		if (sealed || failed || !destination || !block_size || device.Block_Size != block_size || block >= device.getUnits()) { failed = true; return false; }
+		if (failed) return false;
+		if (sealed || !destination || !block_size || device.Block_Size != block_size || block >= device.getUnits()) { error = FilesysError::InvalidArgument; failed = true; return false; }
 		for (stduint i = changes.Count(); i; --i) {
 			if (changes[i - 1]->block != block) continue;
 			MemCopyN(destination, changes[i - 1]->after.get(), block_size);
 			return true;
 		}
 		if (device.Read(block, destination)) return true;
+		error = FilesysError::IoError;
 		failed = true;
 		return false;
 	}
 
 	bool BlockChangeSet::Edit(stduint block, byte*& image) {
 		image = nullptr;
-		if (sealed || failed || !block_size || device.Block_Size != block_size) { failed = true; return false; }
+		if (failed) return false;
+		if (sealed || !block_size || device.Block_Size != block_size) { error = FilesysError::InvalidArgument; failed = true; return false; }
 		for (stduint i = changes.Count(); i; --i) {
 			auto& change = changes[i - 1];
 			if (change->phase != phase) break;
 			if (change->block == block) { image = change->after.get(); return true; }
 		}
 		auto change = make_shared<Change>();
-		if (!change) { failed = true; return false; }
+		if (!change) { error = FilesysError::NoMemory; failed = true; return false; }
 		change->before = make_unique<byte[]>(block_size);
 		change->after = make_unique<byte[]>(block_size);
-		if (!change->before || !change->after || !Read(block, change->before.get())) { failed = true; return false; }
+		if (!change->before || !change->after) { error = FilesysError::NoMemory; failed = true; return false; }
+		if (!Read(block, change->before.get())) return false;
 		MemCopyN(change->after.get(), change->before.get(), block_size);
 		change->block = block;
 		change->phase = phase;
-		if (!changes.Append(change)) { failed = true; return false; }
+		if (!changes.Append(change)) { error = FilesysError::NoMemory; failed = true; return false; }
 		image = change->after.get();
 		return true;
 	}
 
 	bool BlockChangeSet::NextPhase() {
-		if (sealed || failed || phase == ~stduint(0)) { failed = true; return false; }
+		if (failed) return false;
+		if (sealed) { error = FilesysError::InvalidArgument; failed = true; return false; }
+		if (phase == _IMMNOT) { error = FilesysError::Overflow; failed = true; return false; }
 		++phase;
 		return true;
 	}
 
 	bool BlockChangeSet::Write(stduint block, const void* source) {
+		if (failed) return false;
 		byte* image = nullptr;
-		if (!source || !Edit(block, image)) { failed = true; return false; }
+		if (!source) { error = FilesysError::InvalidArgument; failed = true; return false; }
+		if (!Edit(block, image)) return false;
 		MemCopyN(image, source, block_size);
 		return NextPhase();
 	}
@@ -53,10 +61,12 @@ namespace uni {
 	BlockCommitResult BlockChangeSet::Commit() {
 		if (sealed) return result;
 		sealed = true;
-		if (failed || !block_size || device.Block_Size != block_size) return BlockCommitResult::FailedRestored;
+		if (failed) return result;
+		if (!block_size || device.Block_Size != block_size) { error = FilesysError::InvalidArgument; return result; }
 		for (stduint i = 0; i < changes.Count(); ++i) {
 			auto& change = changes[i];
 			if (device.Write(change->block, change->after.get())) continue;
+			error = FilesysError::IoError;
 			bool restored = true;
 			// A failed write may have modified its block, so restore it before all earlier attempts.
 			for (stduint n = i + 1; n; --n) {

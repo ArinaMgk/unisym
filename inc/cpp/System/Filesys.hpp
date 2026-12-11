@@ -71,6 +71,7 @@ namespace uni {
 		bool failed = false;
 		BlockCommitResult result = BlockCommitResult::FailedRestored;
 	public:
+		FilesysError error = FilesysError::Success;
 		explicit BlockChangeSet(BlockTrait& source) : device(source), block_size(source.Block_Size) {}
 		BlockChangeSet(const BlockChangeSet&) = delete;
 		BlockChangeSet& operator=(const BlockChangeSet&) = delete;
@@ -99,7 +100,11 @@ namespace uni {
 		stduint flag;
 		PartitionSlice slice = {};
 		//
-		DiscPartition(StorageTrait& storage, int dev) : base(&storage), device(dev) { Block_Size = storage.Block_Size; }
+		DiscPartition(StorageTrait& storage, int dev) : base(&storage), device(dev) {
+			Block_Size = storage.Block_Size;
+			readable = storage.readable;
+			writable = storage.writable;
+		}
 		virtual bool Read(stduint BlockIden, void* Dest, stduint Times = 1) override;
 		virtual bool Write(stduint BlockIden, const void* Sors, stduint Times = 1) override;
 		virtual stduint getUnits() override {

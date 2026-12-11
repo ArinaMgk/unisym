@@ -11,6 +11,8 @@
 - 支持以 `-Fname[=value]` 向选中的前端传递专用选项；C 前端支持 `-Fdata-model=ilp32/lp64/llp64`，默认使用 `lp64`。
 - `mgc` 支持 `-march`、`-mbits`、`-minst`、`-mabi` 目标选项，并将目标架构、位宽、指令集和 ABI 信息传给 C 前端；C 前端据此提供目标预定义宏，且由 ABI 选择兼容的数据模型。
 - Soft Clover IR 以单条逗号分隔的 `target` 指令记录已知架构、机器位宽、指令集、ABI 和指针宽度；旧 `target ptrbits N` 格式仍可读，RISC-V 后端采用 IR 中的目标配置并检查命令行冲突。
+- C 前端输出 IR 前会移除不可达的内部全局对象和未引用的外部全局声明，并递归清理未使用的命名类型定义；外部全局定义及从保留函数或数据可达的对象会保留。
+- Clover IR 的 `i8` 字节数组支持带转义的字符串初始化，按声明长度补零并拒绝溢出；RISC-V 的 GCC 与 AASM 输出均保留字节串形式。
 - 支持 C/C++ 注释、AST 输出、Clover IR 输出，以及 `-g` 源文件、行号和源码注释。
 - 支持 C99 `#include`、`#define`、`#undef`、`#if/#ifdef/#ifndef/#elif/#else/#endif`；`#include` 支持当前文件相对路径、`-I` 搜索目录、引号及尖括号 header-name，以及宏展开产生的 header-name。宏按 preprocessing token 展开，支持函数式及可变参数宏、`#` 字符串化、`##` 拼接、递归重扫和条件表达式短路求值；`#if/#elif` 支持两种 `defined` 写法及 Magice 扩展 `sizeof(内建标量类型或指针类型)`；预定义 `_DEV_MGC`、`__STDC__`、`__STDC_VERSION__`、`__FILE__`、`__LINE__`，以及由显式目标选项确定的 `__ARCH__`、`__ARCH_ENUM__`、`__ARCH_CODE__`、`__BITS__`。
 - 支持基础整数类型、C99 `_Bool`、signed/unsigned、const、目标相关数据模型、整数转换和 `sizeof`；`_Bool` 对象占一个 C 字节，参与整数运算前提升为 `int`。

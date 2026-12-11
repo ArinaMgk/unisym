@@ -429,6 +429,7 @@ namespace clover::frontend_c_internal {
 		global.is_read_only = true;
 		global.linkage = Linkage::Internal;
 		global.initializer_values = bytes;
+		global.initializer_is_string = true;
 		module->globals.Append(global);
 
 		FrontendCType type;

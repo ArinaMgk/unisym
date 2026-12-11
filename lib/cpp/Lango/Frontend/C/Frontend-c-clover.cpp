@@ -1356,7 +1356,7 @@ namespace clover {
 			node = body->next;
 		}
 		PruneUnusedStaticInlineFunctions(module, static_inline_definitions);
-		if (!RemoveUnusedGlobalDeclarations(module) ||
+		if (!RemoveUnusedGlobals(module) ||
 			!RemoveUnusedTypeDefinitions(module)) {
 			diagnostics.Report(DiagnosticStage::Lowering,
 				"failed to remove unused Clover declarations or types",

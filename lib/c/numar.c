@@ -237,21 +237,21 @@ void NumSub(dima* dest, const dima* sors)
 {
 	CoeSub(&dest->Real, &sors->Real);
 	CoeSub(&dest->Imag, &sors->Imag);
-	if (sors->y.coff)// else omit it
-		if (dest->y.coff)
-		{
-			CoeSub(&dest->y, &sors->y);
-			CoeSub(&dest->z, &sors->z);
-		}
-		else
-		{
-			dest->y.coff = StrHeap(sors->y.coff);
-			dest->y.expo = StrHeap(sors->y.expo);
-			dest->y.divr = StrHeap(sors->y.divr);
-			dest->z.coff = StrHeap(sors->z.coff);
-			dest->z.expo = StrHeap(sors->z.expo);
-			dest->z.divr = StrHeap(sors->z.divr);
-		}
+	if (!sors->y.coff) return;// else omit it
+	if (dest->y.coff)
+	{
+		CoeSub(&dest->y, &sors->y);
+		CoeSub(&dest->z, &sors->z);
+	}
+	else
+	{
+		dest->y.coff = StrHeap(sors->y.coff);
+		dest->y.expo = StrHeap(sors->y.expo);
+		dest->y.divr = StrHeap(sors->y.divr);
+		dest->z.coff = StrHeap(sors->z.coff);
+		dest->z.expo = StrHeap(sors->z.expo);
+		dest->z.divr = StrHeap(sors->z.divr);
+	}
 }
 
 void NumMul(dima* dest, const dima* sors)// aka NumDot

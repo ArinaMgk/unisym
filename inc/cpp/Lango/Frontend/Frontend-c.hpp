@@ -34,7 +34,8 @@ enum class FrontendCStandard {
 
 // Standard-dependent language features queried by semantic analysis.
 enum class FrontendCFeature {
-	AnonymousRecordMember
+	AnonymousRecordMember,
+	AlignmentSpecifier
 };
 
 // One entry in the centralized C standard feature map.

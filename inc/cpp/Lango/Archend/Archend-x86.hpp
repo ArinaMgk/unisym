@@ -41,6 +41,7 @@ public:
 	virtual const ArchendInfo& DumpArchend() const override;
 	virtual uint32_t DefaultCpu() const override;
 	virtual bool ParseCpu(const char* name, uint32_t& cpu) const override;
+	virtual bool FormatInstructionSetName(uint32_t cpu, uint32_t core, uint32_t set, char* output, size_t capacity) const override;
 	virtual bool ValidateBits(int bits, uint32_t cpu) const override;
 	virtual bool SupportsDisassembly() const override;
 	virtual bool ConfigureDisassembly(

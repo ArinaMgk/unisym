@@ -27,7 +27,8 @@ namespace uni::lango {
 
 	bool FrontendCSupports(FrontendCStandard standard, FrontendCFeature feature) {
 		static const FrontendCFeatureRequirement feature_map[] = {
-			{ FrontendCFeature::AnonymousRecordMember, FrontendCStandard::C11 }
+			{ FrontendCFeature::AnonymousRecordMember, FrontendCStandard::C11 },
+			{ FrontendCFeature::AlignmentSpecifier, FrontendCStandard::C11 }
 		};
 		for (const FrontendCFeatureRequirement& requirement : feature_map)
 			if (requirement.feature == feature)

@@ -188,7 +188,7 @@ CheckARM64ELF()
 		'GLOBAL external_call' \
 		'external_call:' \
 		'RET' > "$ProviderSource"
-	AssembleSuccess arm64-elf -march=arm64 -f elf64 \
+	AssembleSuccess arm64-elf -f elf64 \
 		-o "$ObjectFile" "$SourceFile"
 	AssembleSuccess arm64-elf-provider -march=arm64 -f elf64 \
 		-o "$ProviderObject" "$ProviderSource"

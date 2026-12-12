@@ -161,6 +161,7 @@ namespace uni {
 
 namespace uni::lango {
 	class ArchendInterface;
+	enum class ArchitectureKind : uint8_t;
 	struct ArchendLineResult;
 }
 
@@ -293,6 +294,10 @@ struct AssemblySession {
 	uint32_t CurrentInstructionSet;
 	uint32_t CurrentAbi;
 	bool AbiExplicit;
+	// Unknown means source configuration may still select the object architecture.
+	uni::lango::ArchitectureKind OutputArchitecture;
+	uni::HostFile* DebugOutput;
+	bool DebugInitialized;
 	int64_t GlobalOffsetChanged;
 	int64_t PreviousOffsetChanged;
 	int32_t StallCount;
@@ -301,6 +306,8 @@ struct AssemblySession {
 	int32_t AbsoluteOffset;
 	bool TerminateAfterPhase;
 };
+
+bool CommitAssemblyTarget(AssemblySession& session);
 
 enum class AssemblyDataWidth : uint16_t {
 	Bits8 = 8,

@@ -48,6 +48,7 @@
 - enum 兼容整数类型按照完整值域和 C 数据模型，从 signed/unsigned 的 `int`、`long`、`long long` 中选择；诊断重复枚举项、tag 重定义、record tag 冲突和同作用域普通标识符冲突。enum 前向声明是当前 Magice C99 子集提供的扩展，完成定义前只能用于指针等不要求完整对象布局的位置。枚举常量求值当前限制在 64 位有符号数值范围内。
 - record 成员登记与布局计算分离，enum 兼容整数类型及常量数组长度确定后完成待定布局，保留 packed、union、嵌套 record 和显式对齐规则；后续枚举的 `sizeof(record)` 可使用此前已完成的布局。直接在成员声明中定义的 enum 保留语法至常量求值阶段，仅前向声明的类型仍不得作为按值成员。
 - 支持 Magice 特有的 `packed`、`padded`、`alignb(bytes)` 和 `aligne(exponent)` record 布局修饰符；显式对齐当前支持 1、2、4、8、16 字节。这些不是 C99 标准关键字。
+- C11 `_Alignas(type)`、`_Alignas(constant)` 和 Magice 扩展 `alignb(bytes)`、`aligne(exponent)` 可修饰文件作用域、自动及块静态对象；对齐要求传入 Clover 全局对象和局部对象分配信息，并由 RISC-V 后端应用于数据和栈布局。
 - C 左值会跟踪已知字节对齐，并写入 Clover `load/store align N`，供目标后端判断是否可以直接访问。
 
 ## C前端架构规划

@@ -172,27 +172,40 @@ CheckRISCVELFTarget()
 	RV64Object="$WorkDirectory/riscv-elf64.o"
 	RV32Header="$WorkDirectory/riscv-elf32.header"
 	RV64Header="$WorkDirectory/riscv-elf64.header"
+	RV64Attributes="$WorkDirectory/riscv-elf64.attributes"
 	InvalidSource="$WorkDirectory/riscv-elf-invalid.asm"
 	InvalidError="$WorkDirectory/riscv-elf-invalid.stderr"
 	MixedSource="$WorkDirectory/riscv-elf-mixed.asm"
 	MixedError="$WorkDirectory/riscv-elf-mixed.stderr"
+	OverrideSource="$WorkDirectory/riscv-elf-override.asm"
+	OverrideObject="$WorkDirectory/riscv-elf-override.o"
+	OverrideHeader="$WorkDirectory/riscv-elf-override.header"
 
 	printf '%s\n' \
+		'[ARCH riscv]' \
 		'[BITS 32]' \
+		'[INST imafdc_zicsr]' \
+		'[ABI ilp32d]' \
 		'SECTION .text' \
 		'NOP' > "$RV32Source"
 	printf '%s\n' \
+		'[ARCH riscv]' \
 		'[BITS 64]' \
+		'[INST imafd_zicsr]' \
+		'[ABI lp64d]' \
+		'EXTERN puts' \
+		'SECTION .rodata' \
+		'DB "target selected by source", 0' \
 		'SECTION .text' \
 		'NOP' > "$RV64Source"
 
-	"$AasmExecutable" -march=riscv -f elf32 -o "$RV32Object" "$RV32Source" \
+	"$AasmExecutable" -f elf32 -o "$RV32Object" "$RV32Source" \
 		>"$WorkDirectory/riscv-elf32.stdout" \
 		2>"$WorkDirectory/riscv-elf32.stderr" || \
 		Fail "RISC-V ELF32 input did not assemble"
 	[ ! -s "$WorkDirectory/riscv-elf32.stderr" ] || \
 		Fail "RISC-V ELF32 input produced diagnostics"
-	"$AasmExecutable" -march=riscv -f elf64 -o "$RV64Object" "$RV64Source" \
+	"$AasmExecutable" -f elf64 -o "$RV64Object" "$RV64Source" \
 		>"$WorkDirectory/riscv-elf64.stdout" \
 		2>"$WorkDirectory/riscv-elf64.stderr" || \
 		Fail "RISC-V ELF64 input did not assemble"
@@ -205,14 +218,20 @@ CheckRISCVELFTarget()
 		Fail "RISC-V ELF32 class differs"
 	grep -Fq 'Machine:                           RISC-V' "$RV32Header" || \
 		Fail "RISC-V ELF32 machine differs"
-	grep -Fq 'Flags:                             0x0' "$RV32Header" || \
-		Fail "RISC-V ELF32 flags differ"
+	grep -Fq 'Flags:                             0x5, RVC, double-float ABI' \
+		"$RV32Header" || Fail "RISC-V ELF32 flags differ"
 	grep -Fq 'Class:                             ELF64' "$RV64Header" || \
 		Fail "RISC-V ELF64 class differs"
 	grep -Fq 'Machine:                           RISC-V' "$RV64Header" || \
 		Fail "RISC-V ELF64 machine differs"
-	grep -Fq 'Flags:                             0x0' "$RV64Header" || \
-		Fail "RISC-V ELF64 flags differ"
+	grep -Fq 'Flags:                             0x4, double-float ABI' \
+		"$RV64Header" || Fail "RISC-V ELF64 flags differ"
+	LC_ALL=C readelf -SW "$RV64Object" > "$WorkDirectory/riscv-elf64.sections"
+	grep -Fq '.riscv.attributes' "$WorkDirectory/riscv-elf64.sections" || \
+		Fail "RISC-V ELF64 attributes section is missing"
+	LC_ALL=C readelf -A "$RV64Object" > "$RV64Attributes"
+	grep -Fq 'Tag_RISCV_arch: "rv64i2p1_m2p0_a2p1_f2p2_d2p2_zicsr2p0' \
+		"$RV64Attributes" || Fail "source-selected RISC-V attributes differ"
 
 	printf '%s\n' '[BITS 32]' 'NOP' > "$InvalidSource"
 	"$AasmExecutable" -march=riscv -f elf64 \
@@ -223,14 +242,26 @@ CheckRISCVELFTarget()
 	grep -Fq "elf64 output format does not support 32-bit \`riscv' code" \
 		"$InvalidError" || Fail "RISC-V ELF bit-width diagnostic differs"
 
-	printf '%s\n' '[ARCH x86]' '[BITS 64]' 'RET' > "$MixedSource"
+	printf '%s\n' '[ARCH riscv]' '[BITS 64]' 'NOP' \
+		'[ARCH x86]' '[BITS 64]' 'RET' > "$MixedSource"
 	"$AasmExecutable" -march=riscv -f elf64 \
 		-o "$WorkDirectory/riscv-elf-mixed.o" "$MixedSource" \
 		>"$WorkDirectory/riscv-elf-mixed.stdout" 2>"$MixedError"
 	ResultCode="$?"
 	[ "$ResultCode" -ne 0 ] || Fail "ELF accepted an architecture switch"
-	grep -Fq "cannot switch architecture from \`riscv' to \`x86'" \
+	grep -Fq 'cannot switch architecture from committed output' \
 		"$MixedError" || Fail "ELF architecture-switch diagnostic differs"
+
+	printf '%s\n' '[ARCH x86]' '[BITS 64]' 'RET' > "$OverrideSource"
+	"$AasmExecutable" -march=riscv -f elf64 -o "$OverrideObject" \
+		"$OverrideSource" >"$WorkDirectory/riscv-elf-override.stdout" \
+		2>"$WorkDirectory/riscv-elf-override.stderr" || \
+		Fail "source architecture did not override the initial command-line target"
+	[ ! -s "$WorkDirectory/riscv-elf-override.stderr" ] || \
+		Fail "source architecture override produced diagnostics"
+	LC_ALL=C readelf -hW "$OverrideObject" > "$OverrideHeader"
+	grep -Fq 'Machine:                           Advanced Micro Devices X86-64' \
+		"$OverrideHeader" || Fail "source architecture override machine differs"
 	Pass "RISC-V ELF target selection"
 }
 

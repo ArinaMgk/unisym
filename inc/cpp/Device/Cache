@@ -95,6 +95,8 @@ namespace uni {
 		//
 		void enAble(bool ena = true) const;
 
+		static void Initialize();
+
 		// AKA SCB_EnableICache SCB_EnableDCache
 		void enAbleICacheAll(void) const;
 		void enAbleDCacheAll(void) const;
@@ -132,6 +134,7 @@ namespace uni {
 	class Cache_t {
 	public:
 		static void enAble(bool ena = true);
+		static void Initialize() { enAble(true); }
 	};
 
 #endif

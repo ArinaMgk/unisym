@@ -74,7 +74,7 @@ $(asmdata)/pptok.c:
 	cd $(asmtodata) && perl pptok.pl        c  pptok.dat ../data/pptok.c
 $(asmtodata)/perllib/pptok.ph:
 	cd $(asmtodata) && perl pptok.pl        ph pptok.dat ./perllib/pptok.ph
-$(asmdata)/macros.c:
+$(asmdata)/macros.c: $(wildcard $(asmdata)/*.mac $(asmdata)/outfmt/*.mac)
 	cd $(asmtodata) && perl make-macros.pl ../data/standard.mac ../data/version.mac ../data/altreg.mac  ../data/smartalign.mac ../data/outfmt/outaout.mac ../data/outfmt/outas86.mac ../data/outfmt/outbin.mac ../data/outfmt/outcoff.mac ../data/outfmt/outelf.mac ../data/outfmt/outmacho.mac ../data/outfmt/outobj.mac ../data/outfmt/outrdf.mac ../data/outfmt/outrdf2.mac
 $(x86data)/tokhash.c: $(x86tod)/make-tokhash.pl $(x86tod)/make-ins.dat $(x86tod)/make-reg.dat $(x86tod)/tokens.dat | $(x86data)
 	perl $(x86tod)/make-tokhash.pl c $(x86tod)/make-ins.dat $(x86tod)/make-reg.dat $(x86tod)/tokens.dat > $@

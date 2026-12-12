@@ -161,6 +161,7 @@ static uni::RISCVELFTarget riscv_target;
 static struct Section* riscv_attributes = NULL;
 static struct Section* arm_attributes = NULL;
 static void elf_sect_write(struct Section*, const uint8_t*, uint32_t);
+static void elf32_ensure_architecture_sections();
 
 static void elf32_write_arm_attributes()
 {
@@ -197,6 +198,7 @@ static bool elf_uses_rela()
 
 void elf32_set_architecture(uni::lango::ArchitectureKind architecture)
 {
+	uint16_t previous_machine = elf_machine;
 	switch (architecture) {
 	case uni::lango::ArchitectureKind::X86:
 		elf_machine = EM_386;
@@ -216,7 +218,10 @@ void elf32_set_architecture(uni::lango::ArchitectureKind architecture)
 	elf_flags = elf_machine == EM_ARM ? EF_ARM_EABI_VER5 : 0;
 	elf_arm_core = 0;
 	elf_arm_instruction_set = 0;
-	if (elf_machine == EM_RISCV) riscv_target.Reset(32);
+	if (elf_machine != previous_machine && elf_machine == EM_RISCV)
+		riscv_target.Reset(32);
+	// Source directives can select the machine after generic ELF initialization.
+	if (sects) elf32_ensure_architecture_sections();
 }
 
 void elf32_configure_target(const uni::lango::AssemblyTargetProfile& target)
@@ -227,7 +232,9 @@ void elf32_configure_target(const uni::lango::AssemblyTargetProfile& target)
 		elf_arm_instruction_set = target.instruction_set;
 		elf32_write_arm_attributes();
 	}
-	if (elf_machine == EM_RISCV && !riscv_target.Update(target.bits,
+	if (elf_machine == EM_RISCV &&
+		target.architecture == uni::lango::ArchitectureKind::RISCV &&
+		!riscv_target.Update(target.bits,
 		target.cpu, target.abi, target.abi_explicit))
 		aasm_log(_LOG_ERROR,
 			"RISC-V ELF output cannot contain multiple ABI selections");
@@ -644,6 +651,7 @@ _ESYM_C macros_t elf_stdmac[];
 static void elf_init(FILE* fp, ldfunc ldef, evalfunc eval);
 static void elf_init_hack(FILE* fp, ldfunc ldef, evalfunc eval);
 static int elf_set_info(enum geninfo type, char** val);
+static int elf_make_section(char*, int, int, int);
 static void elf_out(int32_t segto, const void* data, out_type type, uint64_t size, int32_t segment, int32_t wrt);
 static void elf_deflabel(char* name, int32_t segment, int64_t offset, int is_global, char* special);
 static int32_t elf_section_names(rostr name, int pass, int* bits);
@@ -651,6 +659,21 @@ static int32_t elf_segbase(int32_t segment);
 static int elf_directive(char* directive, char* value, int pass);
 static void elf_filename(char* inname, char* outname);
 static void elf_cleanup(int debuginfo);
+
+static void elf32_ensure_architecture_sections()
+{
+	if (elf_machine == EM_RISCV && !riscv_attributes) {
+		int index = elf_make_section((char*)".riscv.attributes",
+			SHT_RISCV_ATTRIBUTES, 0, 1);
+		riscv_attributes = sects[index];
+	}
+	else if (elf_machine == EM_ARM && !arm_attributes) {
+		int index = elf_make_section((char*)".ARM.attributes",
+			SHT_ARM_ATTRIBUTES, 0, 1);
+		arm_attributes = sects[index];
+		elf32_write_arm_attributes();
+	}
+}
 
 _ESYM_C
 struct outffmt of_elf32 = {

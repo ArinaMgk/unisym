@@ -206,19 +206,132 @@ namespace {
 		const FrontendCTypeInfo& type_info) {
 		return IsTypeSpecifier(node) || IsStorageClassSpecifier(node) ||
 			IsKeyword(node, "inline") ||
+			(node && node->type == tok_func && node->addr &&
+				(!StrCompare(node->addr, "_Alignas") ||
+				 !StrCompare(node->addr, "alignb") ||
+				 !StrCompare(node->addr, "aligne"))) ||
 			(node && node->type == tok_identy && node->addr &&
 				type_info.FindTypedef(node->addr, node));
 	}
 
+	bool IsAlignmentSpecifier(const uni::Nnode* node) {
+		return node && node->type == tok_func && node->addr &&
+			(!StrCompare(node->addr, "_Alignas") ||
+			 !StrCompare(node->addr, "alignb") ||
+			 !StrCompare(node->addr, "aligne"));
+	}
+
+	bool ParseObjectAlignment(const uni::Nnode* specifier,
+		const FrontendCTargetInfo& target, const FrontendCTypeInfo& type_info,
+		const FrontendCDiagnostics& diagnostics, stduint& alignment) {
+		alignment = 0;
+		const uni::Nnode* argument = specifier ? specifier->subf : nullptr;
+		if (!argument || argument->next) {
+			diagnostics.Report(DiagnosticStage::Parser,
+				"alignment specifier requires one argument",
+				const_cast<uni::Nnode*>(specifier));
+			return false;
+		}
+		if (IsKeyword(specifier, "_Alignas") &&
+			!FrontendCSupports(type_info.standard,
+				FrontendCFeature::AlignmentSpecifier)) {
+			diagnostics.Report(DiagnosticStage::Semantic,
+				"_Alignas requires C11", const_cast<uni::Nnode*>(specifier));
+			return false;
+		}
+
+		stduint alignment_bytes = 0;
+		if (IsKeyword(specifier, "_Alignas")) {
+			FrontendCType aligned_type;
+			if (frontend_c_detail::ParseTypeName(argument, aligned_type,
+				target, type_info)) {
+				stduint bits = type_info.AlignBits(aligned_type, target);
+				if (!bits || bits % target.char_bits) {
+					diagnostics.Report(DiagnosticStage::Semantic,
+						"_Alignas type must have a complete object type",
+						const_cast<uni::Nnode*>(argument));
+					return false;
+				}
+				alignment_bytes = bits / target.char_bits;
+			}
+			else {
+				stdsint value = 0;
+				if (!frontend_c_detail::EvaluateIntegerConstant(
+					const_cast<uni::Nnode*>(argument), target, type_info, value) ||
+					value < 0) {
+					diagnostics.Report(DiagnosticStage::Semantic,
+						"_Alignas requires a nonnegative integer constant or type name",
+						const_cast<uni::Nnode*>(argument));
+					return false;
+				}
+				if (!value) return true;
+				alignment_bytes = (stduint)value;
+			}
+		}
+		else {
+			stdsint value = 0;
+			if (!frontend_c_detail::EvaluateIntegerConstant(
+				const_cast<uni::Nnode*>(argument), target, type_info, value)) {
+				diagnostics.Report(DiagnosticStage::Semantic,
+					"object alignment requires an integer constant expression",
+					const_cast<uni::Nnode*>(argument));
+				return false;
+			}
+			if (IsKeyword(specifier, "alignb")) {
+				if (value <= 0) {
+					diagnostics.Report(DiagnosticStage::Semantic,
+						"alignb requires a positive byte count",
+						const_cast<uni::Nnode*>(argument));
+					return false;
+				}
+				alignment_bytes = (stduint)value;
+			}
+			else {
+				if (value < 0 || value > 4) {
+					diagnostics.Report(DiagnosticStage::Semantic,
+						"aligne exponent must be between 0 and 4",
+						const_cast<uni::Nnode*>(argument));
+					return false;
+				}
+				alignment_bytes = stduint(1) << value;
+			}
+		}
+
+		if ((alignment_bytes & (alignment_bytes - 1)) || alignment_bytes > 16) {
+			diagnostics.Report(DiagnosticStage::Semantic,
+				"object alignment must be a power of two up to 16 bytes",
+				const_cast<uni::Nnode*>(argument));
+			return false;
+		}
+		alignment = alignment_bytes;
+		return true;
+	}
+
 	bool ExtractStorageClass(uni::Nchain& syntax_tree, uni::Nnode*& node,
 		FrontendCStorageClass& storage_class, bool& inline_specifier,
-		const FrontendCDiagnostics& diagnostics) {
+		stduint& object_alignment, bool& has_alignment_specifier,
+		const FrontendCDiagnostics& diagnostics,
+		const FrontendCTargetInfo& target, const FrontendCTypeInfo& type_info) {
 		storage_class = FrontendCStorageClass::None;
 		inline_specifier = false;
+		object_alignment = 0;
+		has_alignment_specifier = false;
 		uni::Nnode* cursor = node;
-		while (cursor && cursor->type == tok_identy && cursor->addr &&
+		while (cursor && ((cursor->type == tok_identy && cursor->addr &&
 			(IsTypeSpecifier(cursor) || IsStorageClassSpecifier(cursor) ||
-				IsKeyword(cursor, "inline"))) {
+				IsKeyword(cursor, "inline"))) || IsAlignmentSpecifier(cursor))) {
+			if (IsAlignmentSpecifier(cursor)) {
+				has_alignment_specifier = true;
+				stduint requested = 0;
+				if (!ParseObjectAlignment(cursor, target, type_info,
+					diagnostics, requested)) return false;
+				if (requested > object_alignment) object_alignment = requested;
+				uni::Nnode* next = cursor->next;
+				if (cursor == node) node = next;
+				syntax_tree.Remove(cursor);
+				cursor = next;
+				continue;
+			}
 			if (IsKeyword(cursor, "inline")) {
 				if (inline_specifier) {
 					diagnostics.Report(DiagnosticStage::Parser,
@@ -530,7 +643,8 @@ namespace {
 	bool RegisterObjectDeclarators(uni::Nchain& syntax_tree, uni::Nnode* node,
 		const FrontendCType& base_type, const uni::Nnode* declaration,
 		const uni::Nnode* scope, const FrontendCTargetInfo& target,
-		FrontendCTypeInfo& type_info, const FrontendCDiagnostics& diagnostics) {
+		FrontendCTypeInfo& type_info, const FrontendCDiagnostics& diagnostics,
+		stduint object_alignment = 0) {
 		while (node) {
 			uni::Nnode* equal = nullptr;
 			uni::Nnode* comma = nullptr;
@@ -555,6 +669,25 @@ namespace {
 					type.IsFunction() ? "function declaration is not valid here" :
 					"object cannot have void type", identifier);
 				return false;
+			}
+			if (object_alignment) {
+				if (type_info.FindStorage(declaration) ==
+					FrontendCStorageClass::Register) {
+					diagnostics.Report(DiagnosticStage::Semantic,
+						"alignment specifier cannot be used with register",
+						identifier);
+					return false;
+				}
+				stduint natural_bits = type_info.AlignBits(type, target);
+				stduint natural_bytes = natural_bits &&
+					!(natural_bits % target.char_bits) ?
+					natural_bits / target.char_bits : 0;
+				if (natural_bytes && object_alignment < natural_bytes) {
+					diagnostics.Report(DiagnosticStage::Semantic,
+						"object alignment is weaker than its natural alignment",
+						identifier);
+					return false;
+				}
 			}
 			FrontendCStorageClass storage = type_info.FindStorage(declaration);
 			if (type.HasVariablyModifiedType()) {
@@ -601,6 +734,7 @@ namespace {
 			object.identifier = identifier;
 			object.initializer = initializer;
 			object.type = type;
+			object.alignment = object_alignment;
 			type_info.object_declarators.Append(object);
 			node = comma ? comma->next : nullptr;
 		}
@@ -693,12 +827,21 @@ namespace {
 		uni::Nnode* declarator = statement ? statement->subf : nullptr;
 		FrontendCStorageClass storage_class;
 		bool inline_specifier;
+		stduint object_alignment;
+		bool has_alignment_specifier;
 		if (!ExtractStorageClass(syntax_tree, declarator, storage_class,
-			inline_specifier,
-			diagnostics)) return false;
+			inline_specifier, object_alignment, has_alignment_specifier,
+			diagnostics, target, type_info)) return false;
 		if (global && storage_class == FrontendCStorageClass::Register) {
 			diagnostics.Report(DiagnosticStage::Semantic,
 				"register storage class is not allowed at file scope", statement);
+			return false;
+		}
+		if (has_alignment_specifier &&
+			storage_class == FrontendCStorageClass::Register) {
+			diagnostics.Report(DiagnosticStage::Semantic,
+				"alignment specifier cannot be used with register",
+				statement);
 			return false;
 		}
 		NormalizeParenthesizedDeclarator(syntax_tree, declarator, type_info);
@@ -713,6 +856,11 @@ namespace {
 		}
 		NormalizeDeclaratorSeparators(syntax_tree, declarator);
 		if (storage_class == FrontendCStorageClass::Typedef) {
+			if (has_alignment_specifier) {
+				diagnostics.Report(DiagnosticStage::Semantic,
+					"alignment specifier cannot be used on a typedef", statement);
+				return false;
+			}
 			if (inline_specifier) {
 				diagnostics.Report(DiagnosticStage::Semantic,
 					"inline specifier requires a function declarator", statement);
@@ -741,6 +889,11 @@ namespace {
 			return false;
 		}
 		if (one_declarator && declared_type.IsFunction()) {
+			if (has_alignment_specifier) {
+				diagnostics.Report(DiagnosticStage::Semantic,
+					"alignment specifier cannot be used on a function", statement);
+				return false;
+			}
 			if (storage_class == FrontendCStorageClass::Register) {
 				diagnostics.Report(DiagnosticStage::Semantic,
 					"function cannot have register storage class", statement);
@@ -803,7 +956,8 @@ namespace {
 		type_info.AddStorage(statement, storage_class);
 		const uni::Nnode* scope = global ? nullptr : statement->getParent();
 		if (!RegisterObjectDeclarators(syntax_tree, statement->subf, type,
-			statement, scope, target, type_info, diagnostics)) return false;
+			statement, scope, target, type_info, diagnostics,
+			object_alignment)) return false;
 		return true;
 	}
 
@@ -842,8 +996,17 @@ namespace {
 			uni::Nnode* parameter_start = node;
 			FrontendCStorageClass parameter_storage;
 			bool parameter_inline;
+			stduint parameter_alignment;
+			bool has_parameter_alignment;
 			if (!ExtractStorageClass(syntax_tree, node, parameter_storage,
-				parameter_inline, diagnostics)) return false;
+				parameter_inline, parameter_alignment, has_parameter_alignment,
+				diagnostics, target, type_info)) return false;
+			if (has_parameter_alignment) {
+				diagnostics.Report(DiagnosticStage::Semantic,
+					"alignment specifier cannot be used on a parameter",
+					parameter_start);
+				return false;
+			}
 			if (parameter_head == parameter_start) parameter_head = node;
 			if (parameter_inline || (parameter_storage != FrontendCStorageClass::None &&
 				parameter_storage != FrontendCStorageClass::Register)) {
@@ -1063,8 +1226,17 @@ namespace {
 		uni::Nnode* keyword = statement ? statement->subf : nullptr;
 		FrontendCStorageClass storage_class;
 		bool inline_specifier;
+		stduint object_alignment;
+		bool has_alignment_specifier;
 		if (!ExtractStorageClass(syntax_tree, keyword, storage_class,
-			inline_specifier, diagnostics)) return false;
+			inline_specifier, object_alignment, has_alignment_specifier,
+			diagnostics, target, type_info)) return false;
+		if (has_alignment_specifier) {
+			diagnostics.Report(DiagnosticStage::Semantic,
+				"alignment specifier cannot be used on an enum declaration",
+				statement);
+			return false;
+		}
 		statement->subf = keyword;
 		if (inline_specifier || (global && storage_class == FrontendCStorageClass::Register)) {
 			diagnostics.Report(DiagnosticStage::Semantic,
@@ -2728,9 +2900,17 @@ bool frontend_c_detail::Prepare(uni::Nchain& syntax_tree,
 		node = normalized_declaration;
 		FrontendCStorageClass storage_class;
 		bool inline_specifier;
+		stduint object_alignment;
+		bool has_alignment_specifier;
 		if (!ExtractStorageClass(syntax_tree, node, storage_class,
-			inline_specifier,
-			diagnostics)) return false;
+			inline_specifier, object_alignment, has_alignment_specifier,
+			diagnostics, target, type_info)) return false;
+		if (has_alignment_specifier) {
+			diagnostics.Report(DiagnosticStage::Semantic,
+				"alignment specifier cannot be used on a function",
+				node);
+			return false;
+		}
 		if (storage_class == FrontendCStorageClass::Register) {
 			diagnostics.Report(DiagnosticStage::Semantic,
 				"function cannot have register storage class", node);
@@ -2925,6 +3105,18 @@ namespace {
 			}
 			else if (!StrCompare(operation, "!")) value = !value;
 			else if (!StrCompare(operation, "~")) value = ~value;
+			return true;
+		}
+		if (node->type == tok_func && node->addr &&
+			!StrCompare(node->addr, "sizeof") && node->subf) {
+			FrontendCType type;
+			stduint bits = 0;
+			if (!frontend_c_detail::ParseTypeName(
+				node->subf, type, target, type_info) || type.IsVoid() ||
+				type.IsFunction() || !(bits = type_info.SizeBits(type, target)) ||
+				bits % target.char_bits) return false;
+			value = bits / target.char_bits;
+			node = node->next;
 			return true;
 		}
 		if (node->type == tok_func && !node->addr && node->subf) {

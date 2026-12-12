@@ -3748,6 +3748,32 @@ again:
 							tline->type = TOK_ID;
 							continue;
 						}
+						if (!StrCompare("__CORE__", m->name) ||
+							!StrCompare("__INST__", m->name)) {
+							char name[128];
+							bool formatted = false;
+							if (assembly_session &&
+								assembly_session->ActiveArchend) {
+								// Architecture backends own the canonical spelling and state encoding.
+								if (!StrCompare("__CORE__", m->name))
+									formatted = assembly_session->ActiveArchend->FormatCoreName(
+										assembly_session->CurrentCore, name, sizeof(name));
+								else
+									formatted = assembly_session->ActiveArchend->FormatInstructionSetName(
+										assembly_session->CurrentCpu,
+										assembly_session->CurrentCore,
+										assembly_session->CurrentInstructionSet,
+										name, sizeof(name));
+							}
+							if (formatted && *name) {
+								memf(tline->addr);
+								tline->addr = StrHeap(name);
+								tline->type = TOK_ID;
+								continue;
+							}
+							tline = delete_Token(tline);
+							continue;
+						}
 						tline = delete_Token(tline);
 						continue;
 					}

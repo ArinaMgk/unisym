@@ -432,6 +432,9 @@ static void InitializeAssemblySession(AssemblySession& session,
 	session.CurrentAbi = session.ActiveArchend->DefaultAbi(
 		session.CurrentBits, session.CurrentCpu);
 	session.AbiExplicit = false;
+	session.OutputArchitecture = uni::lango::ArchitectureKind::Unknown;
+	session.DebugOutput = nullptr;
+	session.DebugInitialized = false;
 	session.PassPhase = 0;
 	session.PassNumber = 0;
 	session.Location.known = false;
@@ -623,12 +626,16 @@ int main(int argc, char** argv) {
 		});
 		uni::HostFile debug_output(outfile,
 			text_output ? uni::FileOpenType::WriteText : uni::FileOpenType::Write);
-		if (!assembly_session.ActiveDebuginfo->Initialize(&debug_output))
-			ReportDebugFailure(*assembly_session.ActiveDebuginfo, "unable to initialize debug information");
+		// Debug register mappings depend on the source-selected architecture.
+		assembly_session.DebugOutput = &debug_output;
 
 		Assembler assembler(assembly_session);
 		assembler.AssembleFile(inname, depend_ptr);
 
+		if (!terminate_after_phase) {
+			if (!CommitAssemblyTarget(assembly_session))
+				terminate_after_phase = true;
+		}
 		if (!terminate_after_phase) {
 			if (!assembly_session.ActiveDebuginfo->Finalize())
 				ReportDebugFailure(*assembly_session.ActiveDebuginfo, "unable to finalize debug information");

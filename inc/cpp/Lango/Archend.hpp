@@ -89,6 +89,21 @@ public:
 		(void)set;
 		return false;
 	}
+	// Format canonical lowercase names; false means unavailable or insufficient capacity.
+	virtual bool FormatCoreName(uint32_t core, char* output, size_t capacity) const
+	{
+		(void)core;
+		if (output && capacity) output[0] = '\0';
+		return false;
+	}
+	virtual bool FormatInstructionSetName(uint32_t cpu, uint32_t core, uint32_t set, char* output, size_t capacity) const
+	{
+		(void)cpu;
+		(void)core;
+		(void)set;
+		if (output && capacity) output[0] = '\0';
+		return false;
+	}
 	virtual uint32_t DefaultInstructionSet(uint32_t core) const
 	{
 		(void)core;

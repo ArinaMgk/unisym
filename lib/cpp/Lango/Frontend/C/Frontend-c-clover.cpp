@@ -740,9 +740,15 @@ namespace clover {
 			global.is_read_only = type.IsConstObject();
 			global.linkage = previous->linkage;
 			stduint alignment_bits = type_info.AlignBits(type, target);
-			previous->alignment = alignment_bits &&
+			stduint natural_alignment = alignment_bits &&
 				!(alignment_bits % target.char_bits) ?
 				alignment_bits / target.char_bits : 0;
+			if (natural_alignment > previous->alignment)
+				previous->alignment = natural_alignment;
+			if (object.alignment > previous->alignment)
+				previous->alignment = object.alignment;
+			if (previous->alignment > global.alignment)
+				global.alignment = previous->alignment;
 			if (tentative) {
 				global.is_declaration = false;
 			}
@@ -859,7 +865,8 @@ namespace clover {
 		const uni::Vector<FrontendCEnumerator>& constants, const char* name,
 		const FrontendCType& source_type, const uni::Nnode* declaration,
 		const FrontendCTargetInfo& target, const FrontendCTypeInfo& type_info,
-		const FrontendCDiagnostics& diagnostics, stduint& global_index) {
+		const FrontendCDiagnostics& diagnostics, stduint& global_index,
+		stduint explicit_alignment) {
 		if (!name) return false;
 		for (const FrontendCFunction& function : functions)
 			if (!StrCompare(function.name.reference(), name)) {
@@ -914,9 +921,15 @@ namespace clover {
 		global.linkage = previous->linkage;
 		global.is_read_only = type.IsConstObject();
 		stduint alignment_bits = type_info.AlignBits(type, target);
-		previous->alignment = alignment_bits &&
+		stduint natural_alignment = alignment_bits &&
 			!(alignment_bits % target.char_bits) ?
 			alignment_bits / target.char_bits : 0;
+		if (natural_alignment > previous->alignment)
+			previous->alignment = natural_alignment;
+		if (explicit_alignment > previous->alignment)
+			previous->alignment = explicit_alignment;
+		if (previous->alignment > global.alignment)
+			global.alignment = previous->alignment;
 		return true;
 	}
 

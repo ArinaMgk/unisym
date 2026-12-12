@@ -185,6 +185,9 @@ public:
 		const uni::lango::AssemblyTargetProfile& target) = 0;
 	virtual void ConfigureTarget(
 		const uni::lango::AssemblyTargetProfile& target) = 0;
+	// Commit target-dependent format state after source configuration is resolved.
+	virtual bool CommitTarget(
+		const uni::lango::AssemblyTargetProfile& target) = 0;
 	virtual void Cleanup(bool debug_info) = 0;
 	virtual int32_t SelectSection(
 		const char* name, int pass, int& bits) = 0;

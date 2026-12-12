@@ -14,6 +14,8 @@ class ArchendARM32 : public ArchendInterface {
 public:
 	virtual bool ParseCore(const char* name, uint32_t& core) const override;
 	virtual bool ParseInstructionSet(const char* name, uint32_t& set) const override;
+	virtual bool FormatCoreName(uint32_t core, char* output, size_t capacity) const override;
+	virtual bool FormatInstructionSetName(uint32_t cpu, uint32_t core, uint32_t set, char* output, size_t capacity) const override;
 	virtual uint32_t DefaultInstructionSet(uint32_t core) const override;
 	virtual bool ValidateCore(uint32_t core, uint32_t set) const override;
 	virtual bool ValidateInstructionSet(uint32_t core, uint32_t set) const override;

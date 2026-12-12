@@ -156,9 +156,11 @@ static uint16_t elf_machine = EM_X86_64;
 static uint32_t elf_flags = 0;
 static uni::RISCVELFTarget riscv_target;
 static struct Section* riscv_attributes = NULL;
+static void elf64_ensure_architecture_sections();
 
 void elf64_set_architecture(uni::lango::ArchitectureKind architecture)
 {
+	uint16_t previous_machine = elf_machine;
 	switch (architecture) {
 	case uni::lango::ArchitectureKind::X86:
 		elf_machine = EM_X86_64;
@@ -176,12 +178,17 @@ void elf64_set_architecture(uni::lango::ArchitectureKind architecture)
 		return;
 	}
 	elf_flags = 0;
-	if (elf_machine == EM_RISCV) riscv_target.Reset(64);
+	if (elf_machine != previous_machine && elf_machine == EM_RISCV)
+		riscv_target.Reset(64);
+	// Source directives can select the machine after generic ELF initialization.
+	if (sects) elf64_ensure_architecture_sections();
 }
 
 void elf64_configure_target(const uni::lango::AssemblyTargetProfile& target)
 {
-	if (elf_machine == EM_RISCV && !riscv_target.Update(target.bits,
+	if (elf_machine == EM_RISCV &&
+		target.architecture == uni::lango::ArchitectureKind::RISCV &&
+		!riscv_target.Update(target.bits,
 		target.cpu, target.abi, target.abi_explicit))
 		aasm_log(_LOG_ERROR,
 			"RISC-V ELF output cannot contain multiple ABI selections");
@@ -609,6 +616,15 @@ static int32_t elf_segbase(int32_t segment);
 static int elf_directive(char* directive, char* value, int pass);
 static void elf_filename(char* inname, char* outname);
 static void elf_cleanup(int debuginfo);
+
+static void elf64_ensure_architecture_sections()
+{
+	if (elf_machine == EM_RISCV && !riscv_attributes) {
+		int index = elf_make_section(".riscv.attributes",
+			SHT_RISCV_ATTRIBUTES, 0, 1);
+		riscv_attributes = sects[index];
+	}
+}
 
 struct outffmt of_elf64 = {
 	"ELF64 object files (e.g. Linux)",

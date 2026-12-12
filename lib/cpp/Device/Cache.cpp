@@ -167,6 +167,11 @@ namespace uni {
 		enAbleDCacheAll();
 		SCB->CACR |= 1 << 2;
 	}
+	void Cache_t::Initialize() {
+		L1C.enAble(true);
+		__DSB();
+		__ISB();
+	}
 
 	void Cache_t::enAbleICacheAll(void) const {
 		__DSB();

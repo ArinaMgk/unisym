@@ -49,6 +49,18 @@ bool ArchendARM64::ParseCpu(const char* name, uint32_t& cpu) const
 	return false;
 }
 
+bool ArchendARM64::FormatInstructionSetName(uint32_t cpu, uint32_t core, uint32_t set, char* output, size_t capacity) const
+{
+	(void)core;
+	(void)set;
+	if (cpu || !output || capacity < sizeof("a64")) {
+		if (output && capacity) output[0] = '\0';
+		return false;
+	}
+	MemCopyN(output, "a64", sizeof("a64"));
+	return true;
+}
+
 bool ArchendARM64::ValidateBits(int bits, uint32_t cpu) const
 {
 	(void)cpu;

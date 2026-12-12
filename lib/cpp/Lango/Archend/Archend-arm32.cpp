@@ -72,6 +72,38 @@ bool ArchendARM32::ParseInstructionSet(const char* name, uint32_t& set) const
 	return false;
 }
 
+bool ArchendARM32::FormatCoreName(uint32_t core, char* output, size_t capacity) const
+{
+	const char* name = nullptr;
+	switch (static_cast<ARM32Core>(core)) {
+	case ARM32Core::Generic: name = "generic"; break;
+	case ARM32Core::CortexM7: name = "cortex-m7"; break;
+	}
+	if (!name || !output || StrLength(name) >= capacity) {
+		if (output && capacity) output[0] = '\0';
+		return false;
+	}
+	MemCopyN(output, name, StrLength(name) + 1);
+	return true;
+}
+
+bool ArchendARM32::FormatInstructionSetName(uint32_t cpu, uint32_t core, uint32_t set, char* output, size_t capacity) const
+{
+	(void)cpu;
+	(void)core;
+	const char* name = nullptr;
+	switch (static_cast<ARM32InstructionSet>(set)) {
+	case ARM32InstructionSet::A32: name = "a32"; break;
+	case ARM32InstructionSet::T32: name = "t32"; break;
+	}
+	if (!name || !output || StrLength(name) >= capacity) {
+		if (output && capacity) output[0] = '\0';
+		return false;
+	}
+	MemCopyN(output, name, StrLength(name) + 1);
+	return true;
+}
+
 uint32_t ArchendARM32::DefaultInstructionSet(uint32_t core) const
 {
 	return core == static_cast<uint32_t>(ARM32Core::CortexM7) ?

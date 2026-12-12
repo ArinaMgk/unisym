@@ -89,7 +89,12 @@ check_fail()
 {
 	arguments="$1"
 	expectation="$2"
-	feedback="$(mgc --emit-ir "$arguments" 2>&1)"
+	frontend_option="$3"
+	if [ -n "$frontend_option" ]; then
+		feedback="$(mgc --emit-ir "$arguments" "$frontend_option" 2>&1)"
+	else
+		feedback="$(mgc --emit-ir "$arguments" 2>&1)"
+	fi
 	result="$?"
 	if [ "$result" != 0 ] && printf '%s' "$feedback" | grep -Fq "$expectation"; then
 		print_passed "rejected $arguments"
@@ -615,8 +620,11 @@ check_fail 'int main(){break;}' 'break statement not within a loop or switch'
 
 # Declarations and typedef names
 check '../demo/test/clover/c/declaration.c' 57
+check '../demo/test/clover/c/alignment.c' 0
+check_fail '_Alignas(16) int value;' '_Alignas requires C11' '--std=c99'
 check_fail 'int main(void){register int value=1;return sizeof((long)&value);}' 'cannot take the address of a register object'
 check_fail 'int main(void){register int values[2]={1,2};return values[0];}' 'register array cannot be converted to a pointer'
+check_fail 'int main(void){_Alignas(2) int value;return 0;}' 'object alignment is weaker than its natural alignment'
 check_relocation_model pic
 check_relocation_model pie
 check_relocation_model static

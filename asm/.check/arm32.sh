@@ -50,7 +50,7 @@ CheckCortexM7Jump()
 	SymbolFile="$WorkDirectory/cortex-m7-jump.symbols"
 	RequireCommand arm-none-eabi-objcopy
 	RequireCommand arm-none-eabi-readelf
-	AssembleSuccess cortex-m7-jump -march=arm32 -f elf32 -o "$ObjectFile" \
+	AssembleSuccess cortex-m7-jump -march=arm32 -mcore=cortex-m7 -minst=t32 -mbits=32 -f elf32 -o "$ObjectFile" \
 		"$RepositoryDirectory/lib/asm/arm32/jump.asm"
 	arm-none-eabi-objcopy --dump-section .text="$TextFile" "$ObjectFile"
 	[ "$(NormalizeHex "$TextFile")" = \
@@ -102,7 +102,7 @@ CheckARM32ELF()
 	RelocationFile="$WorkDirectory/arm32-elf.relocations"
 	SymbolFile="$WorkDirectory/arm32-elf.symbols"
 	AttributeFile="$WorkDirectory/arm32-elf.attributes"
-	AssembleSuccess arm32-elf -march=arm32 -f elf32 \
+	AssembleSuccess arm32-elf -f elf32 \
 		-o "$ObjectFile" "$SourceDirectory/elf-a32.asm"
 	AssembleSuccess arm32-elf-provider -march=arm32 -f elf32 \
 		-o "$ProviderObject" "$SourceDirectory/elf-a32-provider.asm"
@@ -162,7 +162,7 @@ CheckARM32ELF()
 	ThumbCallerObject="$WorkDirectory/arm32-thumb-caller.o"
 	ThumbABOLinked="$WorkDirectory/arm32-thumb-abi-linked.o"
 	ThumbJumpObject="$WorkDirectory/arm32-thumb-jump.o"
-	AssembleSuccess arm32-thumb-jump-elf -march=arm32 -f elf32 \
+	AssembleSuccess arm32-thumb-jump-elf -march=arm32 -mcore=cortex-m7 -minst=t32 -mbits=32 -f elf32 \
 		-o "$ThumbJumpObject" \
 		"$RepositoryDirectory/lib/asm/arm32/jump.asm"
 	printf '%s\n' \

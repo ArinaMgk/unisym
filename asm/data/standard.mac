@@ -22,6 +22,8 @@
 %define __LINE__
 %define __BITS__
 %define __ARCH__
+%define __CORE__
+%define __INST__
 
 %define __SECT__		; it ought to be defined, even if as nothing
 

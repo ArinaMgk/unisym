@@ -520,6 +520,7 @@ struct FrontendCObjectDeclarator {
 	uni::Nnode* identifier = nullptr;
 	uni::Nnode* initializer = nullptr;
 	FrontendCType type;
+	stduint alignment = 0; // Explicit object alignment in bytes; zero uses the type alignment.
 };
 
 // One lexical state entered after declaring an identifier of variably modified type.

@@ -77,7 +77,10 @@ namespace clover::frontend_c_internal {
 
 	bool FunctionBuilder::PredeclareLocal(const char* name, const FrontendCType& type,
 		const uni::Nnode* declaration, const uni::Nnode* scope,
-		FrontendCStorageClass storage_class) {
+		FrontendCStorageClass storage_class, stduint explicit_alignment) {
+		stduint object_alignment = TypeAlignment(type);
+		if (explicit_alignment > object_alignment)
+			object_alignment = explicit_alignment;
 		bool is_extern = storage_class == FrontendCStorageClass::Extern;
 		for (const LocalValue& local : locals)
 			if (local.scope == scope && !StrCompare(local.name.reference(), name)) {
@@ -120,7 +123,7 @@ namespace clover::frontend_c_internal {
 			LocalValue local;
 			local.name = name;
 			local.type = type;
-			local.alignment = TypeAlignment(type);
+			local.alignment = object_alignment;
 			local.declaration = declaration;
 			local.scope = scope;
 			local.is_variable_length = type.IsArray() &&
@@ -136,13 +139,16 @@ namespace clover::frontend_c_internal {
 			if (!visible_globals || !module ||
 				!RegisterBlockExternObject(*module, *visible_globals,
 					*visible_functions, *visible_constants, name, type, declaration,
-					*target, *type_info, *diagnostics, global_index)) {
+					*target, *type_info, *diagnostics, global_index,
+					explicit_alignment)) {
 				failed = true;
 				return false;
 			}
 			instruction.opcode = Opcode::GlobalAddr;
 			instruction.name = module->globals[global_index - 1].name;
 			instruction.type = Type::Ptr;
+			if (explicit_alignment > module->globals[global_index - 1].alignment)
+				module->globals[global_index - 1].alignment = explicit_alignment;
 			instruction.alignment = module->globals[global_index - 1].alignment;
 		}
 		else {
@@ -152,7 +158,7 @@ namespace clover::frontend_c_internal {
 			instruction.type = instruction.object_type.IsScalar() ?
 				instruction.object_type.scalar : Type::I8;
 			instruction.immediate = 1;
-			instruction.alignment = TypeAlignment(type);
+			instruction.alignment = object_alignment;
 		}
 		instruction.has_result = true;
 		instruction.result = NewValue(Type::Ptr);
@@ -165,7 +171,7 @@ namespace clover::frontend_c_internal {
 			AppendUnsigned(global.name, next_static_local++);
 			global.type = CloverObjectTypeFor(type, *target, *type_info);
 			global.element_count = 1;
-			global.alignment = TypeAlignment(type);
+			global.alignment = object_alignment;
 			global.is_read_only = type.IsConstObject();
 			global.linkage = Linkage::Internal;
 			module->globals.Append(global);
@@ -181,7 +187,7 @@ namespace clover::frontend_c_internal {
 		local.name = name;
 		local.address = instruction.result;
 		local.type = type;
-		local.alignment = TypeAlignment(type);
+		local.alignment = object_alignment;
 		local.declaration = declaration;
 		local.scope = scope;
 		local.global_index = global_index;
@@ -259,7 +265,7 @@ namespace clover::frontend_c_internal {
 				return false;
 			}
 			if (!PredeclareLocal(object.identifier->addr, type, declaration, scope,
-				storage)) return false;
+				storage, object.alignment)) return false;
 		}
 		return found;
 	}

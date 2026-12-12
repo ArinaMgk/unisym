@@ -50,6 +50,7 @@ mgc --lango=c --std=c11 -Fdata-model=lp64 -Iinclude --emit-ir source.c
 | 整数类型 | `char`、`short`、`int`、`long`、`long long`，以及 `signed`、`unsigned` |
 | 布尔类型 | C99 `_Bool`；对象占一个 C 字节，赋值归一化为 0 或 1，整数运算前提升为 `int` |
 | 浮点类型 | `float`、`double`、`long double`；支持十进制与十六进制浮点常量及 `F`、`L` 后缀 |
+| 对齐 | C11 `_Alignas(type)`、`_Alignas(constant)`，以及 Magice 扩展 `alignb(bytes)`、`aligne(exponent)` 可用于文件作用域对象和块作用域对象；支持局部、全局及块静态对象，非零对齐支持 1、2、4、8 或 16 字节，`_Alignas(0)` 无效果 |
 | struct/union | 支持有标签和匿名类型定义、typedef、对象声明及嵌套匿名类型；每个匿名定义都是独立类型。C11 模式支持无 declarator 的匿名 struct/union 成员及其成员名称提升，C99 模式明确拒绝 |
 | 不完整数组 | `extern int a[]` 保留数组语义；对象可由初始化器补全长度，包括 `typedef char Ty[]; Ty ty={1,2.3};` |
 | 柔性数组成员 | 支持 struct 最后一个成员 `T name[]`，前面须有其他具名成员；支持成员访问、数组退化和多维元素。`sizeof(struct)` 只计算固定部分，尾部空间由调用方额外提供；不能对成员自身求 `sizeof` 或初始化其元素 |

@@ -43,11 +43,18 @@ aasm [options] input
 
 未指定 `-march` 或 `--arch` 时，默认目标为 `x86`，默认位宽为 16 位。
 
-预处理器内建宏 `__ARCH__` 展开为当前 Archend 名称，可以是 `x86`、`riscv`、 `arm32` 或 `arm64`。 源文件使用 `[ARCH name]` 切换架构后，后续预处理内容中的 `__ARCH__` 随之更新； 命令行 `-march`/`--arch` 也决定初始值。该宏主要供通用宏按架构选择语句，例如 RISC-V 的默认 `align` 使用 `RALIGN`，以便 ELF 输出 `R_RISCV_ALIGN`。
-
 ## 目标架构
 
 命令行使用 `-march=name`、`-march name`、`--arch=name` 或 `--arch name` 选择 源文件的初始架构。`-mcore`、`-minst` 和 `-mbits` 设置初始目标配置，应放在 `-march` 之后；源文件中的 `[ARCH name]`、`[CORE name]`、`[INST name]` 和 `[BITS n]` 仍可切换或覆盖后续区域的配置。`-ha` 会列出架构支持的 CORE、INST 和 BITS。
+
+| 宏 | 含义 | 展开值 |
+| --- | --- | --- |
+| `__ARCH__` | 当前 Archend 名称 | `x86`、`riscv`、`arm32`、`arm64` |
+| `__BITS__` | 当前代码位宽 | 数字 `16`、`32` 或 `64` |
+| `__CORE__` | 当前核心规范名称 | ARM32 为 `generic` 或 `cortex-m7`；其他架构为空 |
+| `__INST__` | 当前指令配置的规范名称 | x86 为 CPU 等级（默认 `generic`）；RISC-V 为扩展串；ARM32 为 `a32` 或 `t32`；ARM64 固定为 `a64` |
+
+这些宏在每次展开时读取当前位置的有效配置；源文件切换 `[ARCH]`、`[BITS]`、`[CORE]` 或 `[INST]` 后，后续内容会得到更新值。名称宏统一使用小写规范拼写，`[INST T32]` 仍展开为 `t32`，`[CORE cortex-m7]` 保留连字符并展开为 `cortex-m7`。未设置或当前架构不支持的 CORE 值展开为空。通用宏可据此选择架构语句，例如 `__ARCH__` 可用于决定是否调用 RISC-V 的 `RALIGN`，以便 ELF 输出 `R_RISCV_ALIGN`。
 
 ### Arch、CPU 与 BITS
 
@@ -155,7 +162,7 @@ NOP
 | `elf64` | 支持 | 支持 64 位基础对象输出 | 不支持 | 支持 |
 | COFF、Mach-O、AOUT、OMF、IEEE、AS86 等现有格式 | 支持 | 不支持 | 不支持 | 不支持 |
 
-ELF 的机器架构由命令行 `-march` 或 `--arch` 固定；ELF 源文件中的 `[ARCH]` 只能再次选择同一架构，不能在 x86 与 RISC-V 之间切换。
+未指定命令行架构时，初始配置为 `[ARCH x86]`、`[BITS 16]`；命令行架构和位宽同样只是初始配置，源文件可在首次输出前用 `[ARCH]`、`[BITS]`、`[CPU]`、`[CORE]`、`[INST]` 和 `[ABI]` 覆盖。单架构格式在首次输出内容或定义输出符号时确定目标架构，之后不允许切换；Binary 可在不同架构区域间切换。输出格式、架构和位宽的兼容性在提交目标时检查。
 
 ### RISCV Codeend
 

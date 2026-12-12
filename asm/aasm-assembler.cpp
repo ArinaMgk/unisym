@@ -28,6 +28,67 @@ static bool SupportsARM32ELFTarget(const uni::CodeendInterface& codeend)
 		!StrCompareInsensitive(name, "elf");
 }
 
+bool CommitAssemblyTarget(AssemblySession& session)
+{
+	auto& codeend = session.Options->Target.Codeend();
+	const auto architecture =
+		session.ActiveArchend->DumpArchend().architecture;
+	if (!session.ActiveArchend->ValidateBits(
+		session.CurrentBits, session.CurrentCpu) ||
+		!session.ActiveArchend->ValidateCore(
+			session.CurrentCore, session.CurrentInstructionSet) ||
+		!session.ActiveArchend->ValidateInstructionSet(
+			session.CurrentCore, session.CurrentInstructionSet) ||
+		!session.ActiveArchend->ValidateAbi(
+			session.CurrentBits, session.CurrentCpu, session.CurrentAbi)) {
+		aasm_log(_LOG_ERROR,
+			"current architecture, bit width, instruction set, or abi is incompatible");
+		return false;
+	}
+	if (!codeend.SupportsArchitecture(architecture) ||
+		!codeend.SupportsBitWidth(architecture, session.CurrentBits)) {
+		aasm_log(_LOG_ERROR,
+			"output format `%s' does not support %d-bit `%s' code",
+			codeend.DumpCodeend().shortname, session.CurrentBits,
+			session.ActiveArchend->DumpArchend().shortname);
+		return false;
+	}
+	const bool multiple_architectures =
+		(codeend.DumpCodeend().flags &
+			uni::CodeendFlag::MultipleArchitectures) !=
+			uni::CodeendFlag::None;
+	// Single-architecture formats lock only when a real output event arrives.
+	if (!multiple_architectures &&
+		session.OutputArchitecture != uni::lango::ArchitectureKind::Unknown &&
+		session.OutputArchitecture != architecture) {
+		aasm_log(_LOG_ERROR,
+			"output format `%s' cannot switch architecture from a committed output target",
+			codeend.DumpCodeend().shortname);
+		return false;
+	}
+	if (!codeend.CommitTarget({
+		architecture,
+		session.CurrentBits,
+		session.CurrentCpu,
+		session.CurrentCore,
+		session.CurrentInstructionSet,
+		session.CurrentAbi,
+		session.AbiExplicit
+	})) return false;
+	if (!multiple_architectures)
+		session.OutputArchitecture = architecture;
+	if (!session.DebugInitialized) {
+		if (!session.DebugOutput ||
+			!session.ActiveDebuginfo->Initialize(session.DebugOutput)) {
+			ReportDebugFailure(*session.ActiveDebuginfo,
+				"unable to initialize debug information");
+			return false;
+		}
+		session.DebugInitialized = true;
+	}
+	return true;
+}
+
 Assembler::Assembler(AssemblySession& session)
 	: Session(session)
 {
@@ -133,7 +194,11 @@ void Assembler::AssembleFile(char* fname, StrList** depend_ptr)
 		Session.CurrentAbi = initial_archend->DefaultAbi(
 			Session.CurrentBits, Session.CurrentCpu);
 		Session.AbiExplicit = false;
-		ConfigureTarget();
+		if (Session.OutputArchitecture ==
+			uni::lango::ArchitectureKind::Unknown ||
+			Session.OutputArchitecture ==
+				Session.ActiveArchend->DumpArchend().architecture)
+			ConfigureTarget();
 		if (pass0 == 2) {
 			if (*listname)
 				Session.Listing->Initialize(listname);
@@ -212,16 +277,16 @@ void Assembler::AssembleFile(char* fname, StrList** depend_ptr)
 							selected->DumpArchend().shortname);
 						break;
 					}
-					if (selected->DumpArchend().architecture !=
-						initial_archend->DumpArchend().architecture &&
+					if (Session.OutputArchitecture !=
+						uni::lango::ArchitectureKind::Unknown &&
+						selected->DumpArchend().architecture !=
+						Session.OutputArchitecture &&
 						(codeend.DumpCodeend().flags &
 							uni::CodeendFlag::MultipleArchitectures) ==
 							uni::CodeendFlag::None) {
 						aasm_log(_LOG_ERROR,
-							"output format `%s' cannot switch architecture from `%s' to `%s'",
-							codeend.DumpCodeend().shortname,
-							initial_archend->DumpArchend().shortname,
-							selected->DumpArchend().shortname);
+							"output format `%s' cannot switch architecture from committed output",
+							codeend.DumpCodeend().shortname);
 						break;
 					}
 					ActivateArchend(*selected, pass1, pass2);
@@ -264,6 +329,7 @@ void Assembler::AssembleFile(char* fname, StrList** depend_ptr)
 						while (*q && *q != ':')
 							q++;
 						if (*q == ':') {
+							if (!CommitAssemblyTarget(Session)) break;
 							*q++ = '\0';
 							codeend.DefineSymbol(value, 0L, 0L, 3, q);
 						}
@@ -325,6 +391,7 @@ void Assembler::AssembleFile(char* fname, StrList** depend_ptr)
 						while (*q && *q != ':')
 							q++;
 						if (*q == ':') {
+							if (!CommitAssemblyTarget(Session)) break;
 							*q++ = '\0';
 							codeend.DefineSymbol(value, 0L, 0L, 3, q);
 						}
@@ -400,12 +467,15 @@ void Assembler::AssembleFile(char* fname, StrList** depend_ptr)
 					}
 
 					if (pass0 < 2) {
-					Labelsys::Common(value, SegAlloc(), size,
+						if (!CommitAssemblyTarget(Session)) break;
+						Labelsys::Common(value, SegAlloc(), size,
 						special, codeend);
 					}
 					else if (pass0 == 2) {
-						if (special)
+						if (special) {
+							if (!CommitAssemblyTarget(Session)) break;
 							codeend.DefineSymbol(value, 0L, 0L, 3, special);
+						}
 					}
 					break;
 				}
@@ -457,6 +527,7 @@ void Assembler::AssembleFile(char* fname, StrList** depend_ptr)
 					while (*p && ascii_isspace(*p))
 						p++;
 					if (pass0 == 2) {
+						if (!CommitAssemblyTarget(Session)) break;
 						Session.ActiveDebuginfo->ProcessDirective({
 							debugid,
 							p,

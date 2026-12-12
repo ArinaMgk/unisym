@@ -398,17 +398,16 @@ public:
 	virtual void Initialize(FILE* output,
 		const uni::lango::AssemblyTargetProfile& target) override
 	{
+		uni::lango::AssemblyTargetProfile initial = target;
+		// Keep ELF provisional until the first source output commits its target.
+		if (Driver == &of_elf32 || Driver == &of_elf || Driver == &of_elf64)
+			initial.architecture = uni::lango::ArchitectureKind::X86;
 		if (Driver == &of_elf32 || Driver == &of_elf)
-			elf32_set_architecture(target.architecture);
+			elf32_set_architecture(initial.architecture);
 		else if (Driver == &of_elf64)
-			elf64_set_architecture(target.architecture);
-		if (Driver == &of_elf32 || Driver == &of_elf)
-			elf32_configure_target(target);
-		else if (Driver == &of_elf64)
-			elf64_configure_target(target);
+			elf64_set_architecture(initial.architecture);
 		Driver->init(output,
 			static_cast<ldfunc>(&Labelsys::Define), eval_evaluate);
-		ConfigureDebugTarget(Driver, target);
 		memf(SymbolName);
 		SymbolName = nullptr;
 	}
@@ -420,6 +419,18 @@ public:
 			elf32_configure_target(target);
 		else if (Driver == &of_elf64)
 			elf64_configure_target(target);
+	}
+
+	virtual bool CommitTarget(
+		const uni::lango::AssemblyTargetProfile& target) override
+	{
+		if (Driver == &of_elf32 || Driver == &of_elf)
+			elf32_set_architecture(target.architecture);
+		else if (Driver == &of_elf64)
+			elf64_set_architecture(target.architecture);
+		ConfigureTarget(target);
+		ConfigureDebugTarget(Driver, target);
+		return true;
 	}
 
 	virtual void Cleanup(bool debug_info) override

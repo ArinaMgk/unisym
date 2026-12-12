@@ -221,7 +221,8 @@ bool RegisterBlockExternObject(Module& module,
 	const uni::Vector<FrontendCEnumerator>& constants, const char* name,
 	const FrontendCType& type, const uni::Nnode* declaration,
 	const FrontendCTargetInfo& target, const FrontendCTypeInfo& type_info,
-	const FrontendCDiagnostics& diagnostics, stduint& global_index);
+	const FrontendCDiagnostics& diagnostics, stduint& global_index,
+	stduint explicit_alignment = 0);
 bool RegisterBlockFunctionDeclaration(Module& module,
 	uni::Vector<FrontendCFunction>& functions,
 	const uni::Vector<FrontendCGlobal>& globals,
@@ -352,7 +353,8 @@ private:
 	// Local declarator collection, activation, initialization, and scope exit.
 	bool PredeclareLocal(const char* name, const FrontendCType& type,
 		const uni::Nnode* declaration, const uni::Nnode* scope,
-		FrontendCStorageClass storage_class = FrontendCStorageClass::None);
+		FrontendCStorageClass storage_class = FrontendCStorageClass::None,
+		stduint explicit_alignment = 0);
 	bool ParseDeclaratorNode(uni::Nnode* node, uni::Nnode*& identifier,
 		FrontendCType& type, const uni::Nnode* end = nullptr);
 	bool ParseDeclarator(uni::Nnode* node, uni::Nnode*& identifier,

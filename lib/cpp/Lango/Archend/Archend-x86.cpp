@@ -67,6 +67,35 @@ bool ArchendX86::ParseCpu(const char* name, uint32_t& cpu) const
 	return X86Decoder().ParseCpu(name, cpu);
 }
 
+bool ArchendX86::FormatInstructionSetName(uint32_t cpu, uint32_t core, uint32_t set, char* output, size_t capacity) const
+{
+	(void)core;
+	(void)set;
+	const char* name = nullptr;
+	// IF_PLEVEL is the unrestricted default, not the IA64 processor level.
+	if (cpu == IF_PLEVEL) name = "generic";
+	else switch (cpu & IF_PLEVEL) {
+	case IF_8086: name = "8086"; break;
+	case IF_186: name = "186"; break;
+	case IF_286: name = "286"; break;
+	case IF_386: name = "386"; break;
+	case IF_486: name = "486"; break;
+	case IF_PENT: name = "586"; break;
+	case IF_P6: name = "686"; break;
+	case IF_KATMAI: name = "p3"; break;
+	case IF_WILLAMETTE: name = "p4"; break;
+	case IF_PRESCOTT: name = "prescott"; break;
+	case IF_X86_64: name = "x64"; break;
+	case IF_IA64: name = "ia64"; break;
+	}
+	if (!name || !output || StrLength(name) >= capacity) {
+		if (output && capacity) output[0] = '\0';
+		return false;
+	}
+	MemCopyN(output, name, StrLength(name) + 1);
+	return true;
+}
+
 bool ArchendX86::ValidateBits(int bits, uint32_t cpu) const
 {
 	return X86Decoder().ValidateBits(bits, cpu);

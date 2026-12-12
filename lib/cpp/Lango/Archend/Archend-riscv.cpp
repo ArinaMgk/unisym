@@ -119,6 +119,13 @@ bool ArchendRISCV::ParseCpu(const char* name, uint32_t& cpu) const
 	return ParseRISCVInstructionSet(name, cpu);
 }
 
+bool ArchendRISCV::FormatInstructionSetName(uint32_t cpu, uint32_t core, uint32_t set, char* output, size_t capacity) const
+{
+	(void)core;
+	(void)set;
+	return FormatRISCVInstructionSet(cpu, output, capacity);
+}
+
 bool ArchendRISCV::ValidateBits(int bits, uint32_t cpu) const
 {
 	if (bits != 32 && bits != 64) return false;

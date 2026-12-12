@@ -919,6 +919,10 @@ uni::lango::ArchendLineResult AssemblyStatementParser::ProcessLine(
 	source = SkipSpace(source);
 
 	if (!*source || *source == ';') {
+		if (label && !CommitAssemblyTarget(Session)) {
+			result.valid = false;
+			return result;
+		}
 		DefineLabel(label);
 		if (label && !explicit_label) {
 			log_pass1 = 1;
@@ -932,6 +936,10 @@ uni::lango::ArchendLineResult AssemblyStatementParser::ProcessLine(
 	char* expression;
 	if (IsEquStatement(source, expression))
 		return ProcessEqu(label, expression, parse_pass);
+	if (!CommitAssemblyTarget(Session)) {
+		result.valid = false;
+		return result;
+	}
 
 	DefineLabel(label);
 	int64_t repeat = 1;

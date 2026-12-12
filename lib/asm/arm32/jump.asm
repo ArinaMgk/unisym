@@ -2,18 +2,16 @@
 ; Cortex-M7 non-local jump support.
 
 [ARCH arm32]
-[CORE cortex-m7]
-[INST T32]
-[BITS 32]
+; define ARCH BITS CORE INST when calling aasm 
+
 [SECTION .text]
 
 GLOBAL MarkPoint:function
 GLOBAL JumpPoint:function
 
-;{TODO} use __ARCH__ and other built-in macros to use below code
-; %if
-
 ; ARM procedure-call standard: Retpoint* is passed in R0.
+%ifidni __INST__,T32
+%ifidni __CORE__,cortex-m7
 MarkPoint:
 	MOV R1, LR
 	STR R1, [R0 + 0]
@@ -52,4 +50,5 @@ JumpPoint:
 	MOV R0, R3
 	BX R12
 
-; %endif
+%endif
+%endif

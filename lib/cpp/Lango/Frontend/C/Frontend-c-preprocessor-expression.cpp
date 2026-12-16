@@ -86,6 +86,7 @@ namespace {
 			bool has_int = false;
 			bool has_float = false;
 			bool has_double = false;
+			bool has_complex = false;
 			bool has_bool = false;
 			bool has_void = false;
 			unsigned long_count = 0;
@@ -154,6 +155,13 @@ namespace {
 					}
 					has_float = true;
 				}
+				else if (IsToken(*token, "_Complex")) {
+					if (has_complex) {
+						Error("duplicate _Complex type specifier", token);
+						return {};
+					}
+					has_complex = true;
+				}
 				else if (IsToken(*token, "double")) {
 					if (has_double) {
 						Error("duplicate type specifier in Magice #if sizeof type", token);
@@ -204,7 +212,8 @@ namespace {
 			else valid_type = !(has_bool || has_void ||
 				(has_short && long_count));
 
-			if (!valid_type || (has_void && !pointer_count)) {
+			if (!valid_type || (has_complex && !(has_float || has_double)) ||
+				(has_void && !pointer_count)) {
 				Error("invalid or incomplete type in Magice #if sizeof extension",
 					sizeof_token);
 				return {};
@@ -219,6 +228,7 @@ namespace {
 			else if (long_count > 1) type_bits = target->long_long_bits;
 			else if (long_count) type_bits = target->long_bits;
 			else type_bits = target->int_bits;
+			if (has_complex && !pointer_count) type_bits *= 2;
 
 			if (!target->char_bits || !type_bits) {
 				Error("target has no size for Magice #if sizeof type", sizeof_token);

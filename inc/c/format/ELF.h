@@ -439,7 +439,7 @@ struct elf_known_section {
 		}; \
 		Elf_Half e_type     ; \
 		Elf_Half e_machine  ; \
-		Elf_Word e_version  ; \
+		Elf_Word e_version
 		//
 	#endif
 	// end #define _ELF_Header_Head

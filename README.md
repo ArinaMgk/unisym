@@ -42,7 +42,8 @@ Maintaining
 		- `Graphic User Interface/Engine`: Memory, Mecocoa, (WinNT ...)
 			- Controllers
 		- `Graphic Specification`: (*TODO*) like OpenGL, DirectX, Vulkan. etc.
-		- `Graphic Process Engine`: DMA2D, [JPEG](./inc/cpp/Device/Graphic/GPE-JPEG.hpp)...
+		- `Graphic Processing Engine` [JPEG](./inc/cpp/Device/Graphic/GPE-JPEG.hpp)... HardwareImageCodec
+		- `Graphic Processing Unit`: [DMA2D](./inc/cpp/Device/GPU)...
 		- `Screen Driver`
 
 Suspended

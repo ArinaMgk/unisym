@@ -48,7 +48,7 @@ struct RISCVABIArgumentPiece {
 
 struct RISCVABIArgumentLocation {
 	bool indirect = false; // Aggregate is represented by its address.
-	unsigned piece_count = 0; // Current ABI values need at most two XLEN pieces.
+	unsigned piece_count = 0; // At most two register or stack pieces per ABI value.
 	RISCVABIArgumentPiece pieces[2]; // Location for each ordered object piece.
 };
 
@@ -57,7 +57,7 @@ bool RISCVAllocateArgument(clover::Type type, const RISCVTargetInfo& target,
 	RISCVABIArgumentState& state, bool force_integer_registers,
 	RISCVABIArgumentLocation& location);
 
-// Classify a by-value aggregate as one/two XLEN pieces or an indirect pointer.
+// Classify a by-value aggregate into floating/integer pieces or an indirect pointer.
 bool RISCVAllocateAggregateArgument(const clover::Module& module,
 	const clover::TypeReference& type, const RISCVTargetInfo& target,
 	RISCVABIArgumentState& state, bool force_integer_registers,

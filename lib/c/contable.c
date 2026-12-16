@@ -1,8 +1,5 @@
 // GBK @HRN.RFR23+.
 // DOS/CONSOLE I/O MATRIX TABLE (considering Excel Software).
-// Open-source ArinaMgk yo FR28
-// GBK @HRN.RFR23+.
-// DOS/CONSOLE I/O MATRIX TABLE (considering Excel Software).
 // Open-source ArinaMgk
 /*
 	Copyright 2023 ArinaMgk
@@ -198,7 +195,7 @@ int CtabLoop(struct Contab* ctab)
 		if (ord == CtabExKey) break;
 		else if (ord == CtabEdKey && (!ctab->CtabItemEnterEdit || (ctab->CtabItemEnterEdit(ctab->curc, ctab->curr))))
 		{
-			char* buf;// δ��
+			char* buf;
 			memalloc(buf, 128);
 			char* p = buf;
 			rewind(stdin);

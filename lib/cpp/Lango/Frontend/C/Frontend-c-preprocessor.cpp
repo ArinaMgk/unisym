@@ -755,8 +755,7 @@ bool Preprocessor::ExpandMacro(uni::Vector<Token>& pending, stduint index,
 			raw_arguments = parsed_arguments;
 		}
 		else {
-			if (parsed_arguments.Count() < fixed_count ||
-				(fixed_count && parsed_arguments.Count() == fixed_count))
+			if (parsed_arguments.Count() < fixed_count)
 				return Report("not enough macro arguments", invocation);
 			for (stduint argument = 0; argument < fixed_count; argument++)
 				raw_arguments.Append(parsed_arguments.begin()[argument]);

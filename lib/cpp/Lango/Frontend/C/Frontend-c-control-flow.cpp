@@ -273,7 +273,10 @@ namespace {
 			}
 
 			if (node->type == ToToken(FrontendCToken::Return) && !node->subf) {
-				if (index < atoms.Count()) index++;
+				if (!node->getParent() || node->getParent()->type != tok_statement ||
+					!node->next || index >= atoms.Count() || atoms[index].node != node->next)
+					return Report("return requires a value", node);
+				index++;
 				return true;
 			}
 

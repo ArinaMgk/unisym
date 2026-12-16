@@ -506,6 +506,14 @@ namespace clover {
 			bool ResolveLValue(uni::Nnode* node, StaticAddressValue& value) {
 				node = StripGroupedExpression(node);
 				if (!node) return false;
+				if (node->type == tok_string) {
+					if (!context.module || !context.next_string_literal ||
+						!CreateStringLiteralObject(*context.module, node, target,
+							*context.next_string_literal, diagnostics,
+							value.symbol, value.type)) return false;
+					value.addend = 0;
+					return true;
+				}
 				if (node->type == tok_identy && node->addr) {
 					if (context.locals)
 						for (stduint index = context.locals->Count(); index; index--) {
@@ -639,7 +647,7 @@ namespace clover {
 			const uni::Vector<FrontendCEnumerator>& constants,
 			const FrontendCTargetInfo& target, const FrontendCTypeInfo& type_info,
 			const FrontendCDiagnostics& diagnostics,
-			unsigned& next_compound_literal) {
+			unsigned& next_compound_literal, unsigned& next_string_literal) {
 			FrontendCType type = object.type;
 			uni::Nnode* identifier = object.identifier;
 			uni::Nnode* initializer_node = object.initializer;
@@ -676,6 +684,7 @@ namespace clover {
 				return false;
 			}
 			FrontendCStorageClass storage = type_info.FindStorage(declaration);
+			bool is_weak = type_info.IsWeak(declaration);
 			Linkage requested_linkage = storage == FrontendCStorageClass::Static ?
 				Linkage::Internal : Linkage::External;
 			bool definition = initializer_node != nullptr;
@@ -702,6 +711,7 @@ namespace clover {
 						"redefinition of global variable", identifier);
 					return false;
 				}
+				if (is_weak) previous->binding = SymbolBinding::Weak;
 				previous->type = merged_type;
 				previous->file_scope_visible = true;
 				type = merged_type;
@@ -718,10 +728,13 @@ namespace clover {
 				}
 				frontend_global.type = type;
 				frontend_global.linkage = requested_linkage;
+				frontend_global.binding = is_weak ?
+					SymbolBinding::Weak : SymbolBinding::Strong;
 				Global global;
 				global.name = identifier->addr;
 				global.is_read_only = type.IsConstObject();
 				global.linkage = requested_linkage;
+				global.binding = frontend_global.binding;
 				global.is_declaration = !definition && !tentative;
 				SetGlobalShape(global, type, target, type_info);
 				module.globals.Append(global);
@@ -739,6 +752,7 @@ namespace clover {
 			SetGlobalShape(global, type, target, type_info);
 			global.is_read_only = type.IsConstObject();
 			global.linkage = previous->linkage;
+			global.binding = previous->binding;
 			stduint alignment_bits = type_info.AlignBits(type, target);
 			stduint natural_alignment = alignment_bits &&
 				!(alignment_bits % target.char_bits) ?
@@ -758,6 +772,7 @@ namespace clover {
 			context.globals = &globals;
 			context.functions = &functions;
 			context.next_compound_literal = &next_compound_literal;
+			context.next_string_literal = &next_string_literal;
 			context.file_scope = true;
 			Global initialized_global = module.globals[global_index];
 			initialized_global.is_declaration = false;
@@ -769,7 +784,7 @@ namespace clover {
 			initialized_global.initializer_fragments.Clear();
 			bool initializer_valid;
 			frontend_c_detail::ConstantFailure failure;
-			if (type.IsArray() || type.IsRecord())
+			if (type.IsArray() || type.IsRecord() || type.IsComplex())
 				initializer_valid = BuildStaticObjectInitializer(initialized_global,
 					type, initializer_node, target, type_info, constants,
 					diagnostics, context);
@@ -786,7 +801,7 @@ namespace clover {
 				}
 			}
 			if (!initializer_valid) {
-				if (!type.IsArray() && !type.IsRecord()) diagnostics.Report(DiagnosticStage::Lowering,
+				if (!type.IsArray() && !type.IsRecord() && !type.IsComplex()) diagnostics.Report(DiagnosticStage::Lowering,
 					failure.message ? failure.message : "global initializer must be a constant expression",
 					failure.node ? failure.node : initializer_node);
 				return false;
@@ -804,6 +819,15 @@ namespace clover {
 			const FrontendCTargetInfo& target,
 			const FrontendCDiagnostics& diagnostics) {
 			for (const FrontendCType& parameter_type : source.parameter_types) {
+				if (parameter_type.IsComplex()) {
+					Parameter parameter;
+					parameter.value.type = Type::Ptr;
+					parameter.value.id = function.parameters.Count();
+					parameter.by_value = true;
+					parameter.object_type = CloverObjectTypeFor(parameter_type, target, type_info);
+					function.parameters.Append(parameter);
+					continue;
+				}
 				if (parameter_type.enum_id && !parameter_type.IsPointer() &&
 					!type_info.SizeBits(parameter_type, target)) {
 					diagnostics.Report(DiagnosticStage::Semantic,
@@ -819,7 +843,7 @@ namespace clover {
 						record->members.Count() && record->members.Count() <= 2;
 					bool has_float = false;
 					if (flatten) for (const FrontendCRecordMember& member : record->members) {
-						if (member.is_bit_field || !member.type.IsArithmetic() || member.type.IsArray() ||
+						if (member.is_bit_field || !member.type.IsArithmetic() || member.type.IsComplex() || member.type.IsArray() ||
 							member.type.scalar_kind == FrontendCScalarKind::LongDouble) {
 							flatten = false;
 							break;
@@ -984,7 +1008,7 @@ namespace clover {
 
 		Function function;
 		function.name = declaration->name;
-		function.returns_by_value = declaration->return_type.IsRecord();
+		function.returns_by_value = declaration->return_type.IsRecord() || declaration->return_type.IsComplex();
 		function.return_type = function.returns_by_value ? Type::Ptr :
 			CloverTypeFor(declaration->return_type, target);
 		if (function.returns_by_value)
@@ -1117,6 +1141,7 @@ namespace clover {
 				}
 				Linkage linkage = type_info.FindStorage(node) ==
 					FrontendCStorageClass::Static ? Linkage::Internal : Linkage::External;
+				bool is_weak = declaration->is_weak;
 				FrontendCFunction* previous = FindFunction(
 					visible_functions, declaration->name.reference());
 				if (previous) {
@@ -1137,6 +1162,11 @@ namespace clover {
 						previous->has_prototype = true;
 					}
 					previous->is_inline = previous->is_inline || declaration->is_inline;
+					if (is_weak) {
+						previous->binding = SymbolBinding::Weak;
+						module.functions[previous->module_index - 1].binding =
+							SymbolBinding::Weak;
+					}
 					previous->file_scope_visible = true;
 					node = node->next;
 					continue;
@@ -1144,7 +1174,7 @@ namespace clover {
 
 				Function function;
 				function.name = declaration->name;
-				function.returns_by_value = declaration->return_type.IsRecord();
+				function.returns_by_value = declaration->return_type.IsRecord() || declaration->return_type.IsComplex();
 				function.return_type = function.returns_by_value ? Type::Ptr :
 					CloverTypeFor(declaration->return_type, target);
 				if (function.returns_by_value)
@@ -1154,6 +1184,8 @@ namespace clover {
 					!declaration->has_prototype;
 				function.is_declaration = true;
 				function.linkage = linkage;
+				function.binding = is_weak ?
+					SymbolBinding::Weak : SymbolBinding::Strong;
 				if (!AppendDeclarationParameters(*declaration, function,
 					type_info, target, diagnostics)) return false;
 				module.functions.Append(function);
@@ -1166,6 +1198,7 @@ namespace clover {
 				visible.is_variadic = declaration->is_variadic;
 				visible.has_prototype = declaration->has_prototype;
 				visible.is_inline = declaration->is_inline;
+				visible.binding = function.binding;
 				visible.module_index = module.functions.Count();
 				visible.linkage = linkage;
 				visible.file_scope_visible = true;
@@ -1181,7 +1214,8 @@ namespace clover {
 					found = true;
 					if (!LowerGlobalDeclarator(object, module, visible_globals,
 						visible_functions, visible_constants, target, type_info,
-						diagnostics, next_compound_literal)) return false;
+						diagnostics, next_compound_literal,
+						next_string_literal)) return false;
 				}
 				if (!found) {
 					diagnostics.Report(DiagnosticStage::Lowering,
@@ -1223,6 +1257,7 @@ namespace clover {
 			Linkage linkage = type_info.FindStorage(node) ==
 				FrontendCStorageClass::Static ? Linkage::Internal : Linkage::External;
 			function.linkage = linkage;
+			bool is_weak = declaration->is_weak;
 			FrontendCFunction* previous_function = FindFunction(
 				visible_functions, node->addr);
 			if (previous_function) {
@@ -1256,7 +1291,12 @@ namespace clover {
 				return false;
 			}
 			function.return_type = CloverTypeFor(*function_return_type, target);
-			function.returns_by_value = function_return_type->IsRecord();
+			if (previous_function &&
+				previous_function->binding == SymbolBinding::Weak)
+				is_weak = true;
+			function.binding = is_weak ? SymbolBinding::Weak :
+				SymbolBinding::Strong;
+			function.returns_by_value = function_return_type->IsRecord() || function_return_type->IsComplex();
 			if (function.returns_by_value) {
 				function.return_type = Type::Ptr;
 				function.return_object_type = CloverObjectTypeFor(
@@ -1270,6 +1310,7 @@ namespace clover {
 			signature.has_definition = true;
 			signature.is_inline = declaration->is_inline ||
 				(previous_function && previous_function->is_inline);
+			signature.binding = function.binding;
 			signature.linkage = linkage;
 			signature.file_scope_visible = true;
 			for (uni::Nnode* parameter_node = node->subf;
@@ -1299,7 +1340,19 @@ namespace clover {
 						"parameter has incomplete enum type", parameter_node);
 					return false;
 				}
-				signature.parameter_types.Append(*parameter_type);
+				FrontendCType signature_type = *parameter_type;
+				signature_type.RemoveTopLevelQualifier();
+				signature.parameter_types.Append(signature_type);
+				if (parameter_type->IsComplex()) {
+					Parameter parameter;
+					parameter.name = parameter_node->addr;
+					parameter.value.type = Type::Ptr;
+					parameter.value.id = function.parameters.Count();
+					parameter.by_value = true;
+					parameter.object_type = CloverObjectTypeFor(*parameter_type, target, type_info);
+					function.parameters.Append(parameter);
+					continue;
+				}
 				if (parameter_type->IsRecord()) {
 					const FrontendCRecord* record =
 						type_info.GetRecord(parameter_type->record_id);
@@ -1309,7 +1362,7 @@ namespace clover {
 						record->members.Count() && record->members.Count() <= 2;
 					bool has_float = false;
 					if (flatten) for (const FrontendCRecordMember& member : record->members) {
-						if (member.is_bit_field || !member.type.IsArithmetic() || member.type.IsArray() ||
+						if (member.is_bit_field || !member.type.IsArithmetic() || member.type.IsComplex() || member.type.IsArray() ||
 							member.type.scalar_kind == FrontendCScalarKind::LongDouble) {
 							flatten = false;
 							break;
@@ -1387,9 +1440,8 @@ namespace clover {
 		const StaticInitializerContext& context,
 		StaticScalarInitializer& initializer, frontend_c_detail::ConstantFailure* failure) {
 		initializer = StaticScalarInitializer();
-		if (destination.IsFloating())
-			return ParseGlobalFloatingConstant(node, target, type_info,
-				destination, initializer.low, initializer.high);
+		if (destination.IsFloating() && ParseGlobalFloatingConstant(node, target, type_info,
+			destination, initializer.low, initializer.high)) return true;
 		frontend_c_detail::NumericConstant numeric;
 		if (frontend_c_detail::EvaluateNumericConstant(node, target, type_info, numeric, failure)) {
 			bool compatible = destination.IsPointer() ?
@@ -1418,6 +1470,15 @@ namespace clover {
 				destination.CanAssignFrom(address.type)) {
 				initializer.symbol = address.symbol;
 				initializer.addend = address.addend;
+				return true;
+			}
+		}
+		if (destination.IsArithmetic()) {
+			ComplexConstant value;
+			if (EvaluateComplexConstant(node, target, type_info, value) &&
+				ConvertComplexConstant(value, destination, target)) {
+				initializer.low = value.real;
+				initializer.high = value.real_high;
 				return true;
 			}
 		}

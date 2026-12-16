@@ -81,7 +81,7 @@ extern "C++" {
 // __ARCH__
 // __BITS__
 	// [Rely-on] stdinc.h
-#ifdef _MSC_VER // for MSVC
+#ifdef _MSC_VER // [1] for MSVC
 #define _DEV_MSVC
 // __FUNCIDEN__ : function identifier
 #define __FUNCIDEN__ __FUNCDNAME__
@@ -95,7 +95,7 @@ extern "C++" {
 	#define _FALLTHROUGH [[fallthrough]]
 #endif
 
-#elif defined(__GNUC__)
+#elif defined(__GNUC__) // [2]
 #define _DEV_GCC
 #define __FUNCIDEN__ __func__ // cannot auto-strcat
 #define _ALIGN(n) __attribute__((aligned(n)))
@@ -115,7 +115,12 @@ extern "C++" {
 #define _DEV_KEIL
 #endif
 
-#elif defined(__UVISION_VERSION)
+#elif defined(_DEV_MGC) // [3]
+#define _ALIGN(n) alignb(n)
+#define _PACKED(x) packed x
+//{} _FALLTHROUGH
+
+#elif defined(__UVISION_VERSION) // [4]
 #define _DEV_KEIL
 //{TODO}:
 #define __FUNCIDEN__ 

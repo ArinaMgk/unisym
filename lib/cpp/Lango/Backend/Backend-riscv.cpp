@@ -152,9 +152,11 @@ namespace uni::lango {
 			const clover::Module& module, const RISCVTargetInfo& target) {
 			RISCVABIArgumentState state;
 			if (function.returns_by_value) {
-				stdsint size = TypeStorageBytes(module, function.return_object_type, target);
-				if (size <= 0) return false;
-				if (size > (stdsint)(target.bits / 4)) {
+				RISCVABIArgumentState return_state;
+				RISCVABIArgumentLocation return_location;
+				if (!RISCVAllocateAggregateArgument(module, function.return_object_type,
+					target, return_state, false, return_location)) return false;
+				if (return_location.indirect) {
 					RISCVABIArgumentLocation location;
 					if (!RISCVAllocateArgument(clover::Type::Ptr, target, state,
 						false, location)) return false;
@@ -726,69 +728,18 @@ namespace uni::lango {
 			bool& indirect) {
 			piece_count = 0;
 			indirect = false;
-			stdsint size = TypeStorageBytes(module, type, target);
-			if (size <= 0) return false;
-			const stduint word_bytes = target.bits / 8;
-			if (size > (stdsint)(word_bytes * 2)) {
-				indirect = true;
-				return true;
-			}
-
-			const unsigned flen = ABIFloatBits(target);
-			const clover::TypeDefinition* definition = type.IsDefined() ?
-				clover::FindTypeDefinition(module, type.defined_name.reference()) : nullptr;
-			if (flen && definition &&
-				definition->kind == clover::TypeDefinitionKind::Structure) {
-				unsigned float_register = 0;
-				unsigned integer_register = 0;
-				bool eligible = true;
-				for (const clover::TypeMember& member : definition->members) {
-					if (!member.name.getByteCount()) continue;
-					if (piece_count == 2 || member.type.IsArray() ||
-						member.type.IsBits() || member.type.IsDefined() ||
-						member.offset_bits % 8) {
-						eligible = false;
-						break;
-					}
-					stdsint member_size = TypeStorageBytes(module, member.type, target);
-					if (member_size <= 0 || member_size > (stdsint)word_bytes ||
-						member.offset_bits / 8 + (stduint)member_size > (stduint)size) {
-						eligible = false;
-						break;
-					}
-					AggregateReturnPiece& piece = pieces[piece_count++];
-					piece.object_offset = member.offset_bits / 8;
-					piece.size_bytes = (stduint)member_size;
-					if (member.type.scalar == clover::Type::F32 ||
-						member.type.scalar == clover::Type::F64) {
-						if (TypeBits(member.type.scalar, target) > flen ||
-							float_register >= 2) {
-							eligible = false;
-							break;
-						}
-						piece.floating = true;
-						piece.register_index = float_register++;
-					}
-					else {
-						if (member.type.scalar == clover::Type::Void ||
-							integer_register >= 2) {
-							eligible = false;
-							break;
-						}
-						piece.register_index = integer_register++;
-					}
-				}
-				if (eligible && piece_count && float_register) return true;
-			}
-
-			piece_count = (unsigned)((size + word_bytes - 1) / word_bytes);
+			RISCVABIArgumentState state;
+			RISCVABIArgumentLocation location;
+			if (!RISCVAllocateAggregateArgument(module, type, target, state, false, location)) return false;
+			indirect = location.indirect;
+			if (indirect) return true;
+			piece_count = location.piece_count;
 			for (unsigned index = 0; index < piece_count; index++) {
-				pieces[index].floating = false;
-				pieces[index].register_index = index;
-				pieces[index].object_offset = index * word_bytes;
-				pieces[index].size_bytes = (stduint)size - pieces[index].object_offset;
-				if (pieces[index].size_bytes > word_bytes)
-					pieces[index].size_bytes = word_bytes;
+				const RISCVABIArgumentPiece& piece = location.pieces[index];
+				pieces[index].floating = piece.kind == RISCVABIArgumentPieceKind::FloatRegister;
+				pieces[index].register_index = piece.register_index;
+				pieces[index].object_offset = piece.object_offset;
+				pieces[index].size_bytes = piece.size_bytes;
 			}
 			return true;
 		}
@@ -825,10 +776,11 @@ namespace uni::lango {
 			layout.slots = uni::Vector<ValueSlot>::From(ValueSlot(), found ? largest + 1 : 0);
 			stdsint offset = layout.word_bytes * 2;
 			if (function.returns_by_value) {
-				stdsint return_size = TypeStorageBytes(module,
-					function.return_object_type, target);
-				if (return_size <= 0) return false;
-				if (return_size > (stdsint)(target.bits / 4)) {
+				RISCVABIArgumentState return_state;
+				RISCVABIArgumentLocation return_location;
+				if (!RISCVAllocateAggregateArgument(module, function.return_object_type,
+					target, return_state, false, return_location)) return false;
+				if (return_location.indirect) {
 					layout.hidden_return_offset = offset = AlignOffset(
 						offset + layout.word_bytes, layout.word_bytes);
 				}
@@ -1676,6 +1628,18 @@ namespace uni::lango {
 				if (!RequireOperands(instruction, 2) ||
 					!LoadValue(layout, instruction.operands.begin()[0], "t0", output) ||
 					!LoadValue(layout, instruction.operands.begin()[1], "t1", output)) return false;
+				// IR comparisons use the operand width, independently of spill-slot upper bits.
+				if (instruction.predicate == clover::ICmpPredicate::SLT ||
+					instruction.predicate == clover::ICmpPredicate::SLE ||
+					instruction.predicate == clover::ICmpPredicate::SGT ||
+					instruction.predicate == clover::ICmpPredicate::SGE) {
+					EmitSignExtend("t0", (unsigned)TypeBits(instruction.type, target), target.bits, output);
+					EmitSignExtend("t1", (unsigned)TypeBits(instruction.type, target), target.bits, output);
+				}
+				else {
+					EmitZeroExtend("t0", (unsigned)TypeBits(instruction.type, target), target.bits, output);
+					EmitZeroExtend("t1", (unsigned)TypeBits(instruction.type, target), target.bits, output);
+				}
 				switch (instruction.predicate) {
 				case clover::ICmpPredicate::EQ:
 					output.OutFormat("\txor t2, t0, t1\n\tseqz t2, t2\n");
@@ -1976,6 +1940,11 @@ namespace uni::lango {
 						if (by_value && !location.indirect) {
 							if (!EmitLoadObjectPiece(layout, argument, piece.object_offset,
 								piece.size_bytes, output)) return false;
+							if (piece.kind == RISCVABIArgumentPieceKind::FloatRegister) {
+								output.OutFormat(piece.size_bytes == 4 ? "\tfmv.w.x %s, t1\n" :
+									"\tfmv.d.x %s, t1\n", destination);
+								continue;
+							}
 						}
 						else if (argument.type == clover::Type::F128) {
 							if (!LoadWideValue(layout, argument, "t1", "t2", output)) return false;
@@ -2212,6 +2181,11 @@ namespace uni::lango {
 					}
 					if (parameter.by_value && !location.indirect) {
 						if (!slot->argument_object_offset) return false;
+						if (piece.kind == RISCVABIArgumentPieceKind::FloatRegister) {
+							output.OutFormat(piece.size_bytes == 4 ? "\tfmv.x.w t0, %s\n" :
+								"\tfmv.x.d t0, %s\n", source);
+							source = "t0";
+						}
 						EmitStoreObjectPieceToFrame(source,
 							slot->argument_object_offset - (stdsint)piece.object_offset,
 							piece.size_bytes, output);

@@ -41,7 +41,7 @@ public:
 	const char* source;
 	MagicSourceInput(const char* text) : source(text) {}
 	virtual int inn() {
-		return *source ? *source++ : -1;
+		return *source ? (unsigned char)*source++ : -1;
 	}
 };
 

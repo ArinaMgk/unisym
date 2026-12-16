@@ -34,3 +34,16 @@ coe* CoeSinh(coe* dest)
 	CoeDel(c_negexp);
 	return dest;
 }
+
+#if !defined(_MCCA)
+coe* CoeAsinh(coe* dest)
+{
+	if (dest->divr[1] == '0') return dest;
+	double d = CoeToDouble(dest);
+	coe* res = CoeFromDouble(asinh(d));
+	CoeRst(dest, StrHeap(res->coff), StrHeap(res->expo), StrHeap(res->divr));
+	CoeDel(res);
+	return dest;
+}
+#endif
+

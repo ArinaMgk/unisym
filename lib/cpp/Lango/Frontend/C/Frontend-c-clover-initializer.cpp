@@ -49,18 +49,6 @@ namespace clover::frontend_c_internal {
 			return type.IsArray() || type.IsRecord();
 		}
 
-		bool ContainsBitFields(const FrontendCType& type,
-			const FrontendCTypeInfo& type_info) {
-			if (type.IsArray()) return ContainsBitFields(type.RemoveOuterLayer(), type_info);
-			if (!type.IsRecord()) return false;
-			const FrontendCRecord* record = type_info.GetRecord(type.record_id);
-			if (!record) return false;
-			if (record->HasBitFields()) return true;
-			for (const FrontendCRecordMember& member : record->members)
-				if (ContainsBitFields(member.type, type_info)) return true;
-			return false;
-		}
-
 		bool IsDesignatedInitializer(const uni::Nnode* node) {
 			return node && node->type ==
 				ToToken(FrontendCToken::DesignatedInitializer);
@@ -94,7 +82,25 @@ namespace clover::frontend_c_internal {
 		struct InitializerTarget {
 			FrontendCType type;
 			stduint offset = 0;
+			unsigned bit_offset = 0; // Bit position within the first storage byte.
 		};
+
+		bool IsInitializableMember(const FrontendCRecordMember& member) {
+			return !member.is_flexible_array &&
+				(!member.is_bit_field || member.name.getByteCount());
+		}
+
+		InitializerTarget MemberInitializerTarget(const FrontendCRecordMember& member,
+			const FrontendCTargetInfo& target) {
+			InitializerTarget result;
+			result.type = member.type;
+			result.offset = member.offset_bits / target.char_bits;
+			if (member.is_bit_field) {
+				result.type.bit_field_width = (unsigned)member.bit_width;
+				result.bit_offset = (unsigned)(member.offset_bits % target.char_bits);
+			}
+			return result;
+		}
 
 		struct InitializerCursorLevel {
 			FrontendCType aggregate;
@@ -109,6 +115,18 @@ namespace clover::frontend_c_internal {
 			const FrontendCTypeInfo& type_info;
 			const FrontendCDiagnostics& diagnostics;
 			uni::Vector<InitializerCursorLevel> levels;
+
+			void SkipUnnamedBitFields(InitializerCursorLevel& level) const {
+				if (!level.aggregate.IsRecord()) return;
+				const FrontendCRecord* record =
+					type_info.GetRecord(level.aggregate.record_id);
+				while (record && level.child < record->members.Count()) {
+					const FrontendCRecordMember& member =
+						record->members.begin()[level.child];
+					if (IsInitializableMember(member)) break;
+					level.child++;
+				}
+			}
 
 			bool Error(const char* message, const uni::Nnode* node) const {
 				diagnostics.Report(DiagnosticStage::Semantic, message, node);
@@ -145,10 +163,11 @@ namespace clover::frontend_c_internal {
 					level.child >= record->members.Count()) return false;
 				const FrontendCRecordMember& member =
 					record->members.begin()[level.child];
-				if (member.offset_bits % target.char_bits) return false;
-				result.type = member.type;
-				result.offset = level.offset +
-					member.offset_bits / target.char_bits;
+				if (member.offset_bits % target.char_bits && !member.is_bit_field)
+					return false;
+				if (!IsInitializableMember(member)) return false;
+				result = MemberInitializerTarget(member, target);
+				result.offset += level.offset;
 				return true;
 			}
 
@@ -207,6 +226,7 @@ namespace clover::frontend_c_internal {
 				if (!ChildCount(root_type)) return false;
 				InitializerCursorLevel level;
 				level.aggregate = root_type;
+				SkipUnnamedBitFields(level);
 				return levels.Append(level);
 			}
 
@@ -229,6 +249,7 @@ namespace clover::frontend_c_internal {
 				InitializerCursorLevel level;
 				level.aggregate = current.type;
 				level.offset = current.offset;
+				SkipUnnamedBitFields(level);
 				return levels.Append(level);
 			}
 
@@ -240,6 +261,7 @@ namespace clover::frontend_c_internal {
 						type_info.GetRecord(level.aggregate.record_id) : nullptr;
 					if (!record || !record->is_union) {
 						level.child++;
+						SkipUnnamedBitFields(level);
 						if (level.child < ChildCount(level.aggregate)) return true;
 					}
 					levels.Remove(index);
@@ -283,6 +305,8 @@ namespace clover::frontend_c_internal {
 			const uni::Vector<FrontendCEnumerator>& constants;
 			const FrontendCDiagnostics& diagnostics;
 			const StaticInitializerContext& context;
+			uni::Vector<unsigned char> bit_field_bytes;
+			uni::Vector<unsigned char> bit_field_masks;
 
 			bool Error(const char* message, const uni::Nnode* node,
 				DiagnosticStage stage = DiagnosticStage::Semantic) const {
@@ -297,6 +321,13 @@ namespace clover::frontend_c_internal {
 			}
 
 			bool AppendFragment(const GlobalInitializerFragment& fragment) {
+				// An ordinary initializer supersedes pending bit-fields in its storage.
+				stduint end = fragment.offset + FragmentSize(fragment);
+				for (stduint byte = fragment.offset;
+					byte < end && byte < bit_field_bytes.Count(); byte++) {
+					bit_field_bytes[byte] = 0;
+					bit_field_masks[byte] = 0;
+				}
 				for (stduint index = 0;
 					index < global.initializer_fragments.Count(); index++) {
 					GlobalInitializerFragment& previous =
@@ -347,16 +378,65 @@ namespace clover::frontend_c_internal {
 			}
 
 			bool InitializeScalar(const FrontendCType& type,
-				uni::Nnode* initializer, stduint offset) {
+				uni::Nnode* initializer, stduint offset, unsigned bit_offset = 0) {
 				if (initializer && initializer->type == tok_block) {
 					uni::Vector<uni::Nnode*> items;
 					AppendDirectInitializerItems(initializer, items);
 					if (!items.Count()) return true;
 					if (items.Count() != 1)
 						return Error("excess elements in scalar initializer", items[1]);
-					return InitializeScalar(type, items[0], offset);
+					return InitializeScalar(type, items[0], offset, bit_offset);
 				}
-				return AppendScalar(type, initializer, offset);
+				if (type.IsComplex()) {
+					ComplexConstant value;
+					if (!EvaluateComplexConstant(initializer, target, type_info, value) ||
+						!ConvertComplexConstant(value, type, target))
+						return Error("complex static initializer must be a supported constant expression", initializer);
+					FrontendCType component = type.RealType();
+					stduint size = TypeSize(component);
+					for (unsigned index = 0; index < 2; index++) {
+						GlobalInitializerFragment fragment;
+						fragment.offset = offset + index * size;
+						fragment.type = CloverTypeFor(component, target);
+						fragment.initializer = index ? value.imaginary : value.real;
+						fragment.initializer_high = index ? value.imaginary_high : value.real_high;
+						if (!AppendFragment(fragment)) return false;
+					}
+					return true;
+				}
+				if (!type.bit_field_width) return AppendScalar(type, initializer, offset);
+				if (target.char_bits != 8 || type.bit_field_width > 64)
+					return Error("bit-field initialization requires 8-bit target bytes and at most 64 bits",
+						initializer);
+				stduint first_bit = offset * target.char_bits + bit_offset;
+				stduint byte_count = (first_bit + type.bit_field_width +
+					target.char_bits - 1) / target.char_bits;
+				while (bit_field_bytes.Count() < byte_count)
+					if (!bit_field_bytes.Append(0) || !bit_field_masks.Append(0)) return false;
+				uint64 value_bits = 0;
+				if (initializer) {
+					StaticScalarInitializer value;
+					uni::lango::frontend_c_detail::ConstantFailure failure;
+					if (!ParseStaticScalarInitializer(initializer, type, target,
+						type_info, constants, diagnostics, context, value, &failure))
+						return Error(failure.message ? failure.message :
+							"bit-field initializer must be a constant expression",
+							failure.node ? const_cast<uni::Nnode*>(failure.node) : initializer,
+							DiagnosticStage::Lowering);
+					if (value.symbol.getByteCount() || value.high)
+						return Error("bit-field initializer must be an integer constant", initializer);
+					value_bits = (uint64)value.low;
+				}
+				for (unsigned bit = 0; bit < type.bit_field_width; bit++) {
+					stduint absolute = first_bit + bit;
+					stduint byte = absolute / target.char_bits;
+					unsigned shift = (unsigned)(absolute % target.char_bits);
+					unsigned char mask = (unsigned char)(1u << shift);
+					bit_field_masks[byte] |= mask;
+					bit_field_bytes[byte] &= (unsigned char)~mask;
+					if ((value_bits >> bit) & 1) bit_field_bytes[byte] |= mask;
+				}
+				return true;
 			}
 
 			bool InitializeStringArray(const FrontendCType& type,
@@ -390,7 +470,7 @@ namespace clover::frontend_c_internal {
 						if (!value || !cursor.Current(selected))
 							return Error("invalid designated initializer", item);
 						if (!InitializeObject(selected.type, value,
-							offset + selected.offset)) return false;
+							offset + selected.offset, selected.bit_offset)) return false;
 						has_current = cursor.Advance();
 						continue;
 					}
@@ -408,7 +488,7 @@ namespace clover::frontend_c_internal {
 							return Error("invalid aggregate initializer target", item);
 					}
 					if (!InitializeObject(selected.type, item,
-						offset + selected.offset)) return false;
+						offset + selected.offset, selected.bit_offset)) return false;
 					has_current = cursor.Advance();
 				}
 				(void)source;
@@ -430,22 +510,22 @@ namespace clover::frontend_c_internal {
 				const FrontendCRecord* record = type_info.GetRecord(type.record_id);
 				if (!record || !record->complete || !record->members.Count())
 					return Error("invalid record initializer type", source);
-				stduint member_count = record->is_union ? 1 : record->members.Count();
-				for (stduint index = 0; index < member_count; index++) {
+				for (stduint index = 0; index < record->members.Count(); index++) {
 					const FrontendCRecordMember& member = record->members.begin()[index];
-					if (member.is_flexible_array) continue;
-					if (member.offset_bits % target.char_bits)
+					if (!IsInitializableMember(member)) continue;
+					if (member.offset_bits % target.char_bits && !member.is_bit_field)
 						return Error("record member is not byte-addressable", source);
-					if (!InitializeObjectFromItems(member.type, items, cursor,
-						offset + member.offset_bits / target.char_bits,
-						source)) return false;
+					InitializerTarget selected = MemberInitializerTarget(member, target);
+					if (!InitializeObjectFromItems(selected.type, items, cursor,
+						offset + selected.offset, source, selected.bit_offset)) return false;
+					if (record->is_union) break;
 				}
 				return true;
 			}
 
 			bool InitializeObjectFromItems(const FrontendCType& type,
 				uni::Vector<uni::Nnode*>& items, stduint& cursor,
-				stduint offset, const uni::Nnode* source) {
+				stduint offset, const uni::Nnode* source, unsigned bit_offset = 0) {
 				if (cursor >= items.Count()) return true;
 				uni::Nnode* item = items[cursor];
 				if (type.IsArray() && FindStringArrayInitializer(item)) {
@@ -454,7 +534,7 @@ namespace clover::frontend_c_internal {
 				}
 				if (!IsAggregateType(type)) {
 					cursor++;
-					return InitializeScalar(type, item, offset);
+					return InitializeScalar(type, item, offset, bit_offset);
 				}
 				if (item->type == tok_block) {
 					cursor++;
@@ -465,13 +545,19 @@ namespace clover::frontend_c_internal {
 			}
 
 			bool InitializeObject(const FrontendCType& type,
-				uni::Nnode* initializer, stduint offset) {
+				uni::Nnode* initializer, stduint offset, unsigned bit_offset = 0) {
 				if (type.IsArray() && FindStringArrayInitializer(initializer))
 					return InitializeStringArray(type, initializer, offset);
 				if (!IsAggregateType(type))
-					return InitializeScalar(type, initializer, offset);
+					return InitializeScalar(type, initializer, offset, bit_offset);
 				if (!initializer || initializer->type != tok_block)
 					return Error("static aggregate initializer requires braces", initializer);
+				// A later aggregate initializer replaces earlier designated bit-field values.
+				stduint end = offset + TypeSize(type);
+				for (stduint byte = offset; byte < end && byte < bit_field_bytes.Count(); byte++) {
+					bit_field_bytes[byte] = 0;
+					bit_field_masks[byte] = 0;
+				}
 				uni::Vector<uni::Nnode*> items;
 				AppendDirectInitializerItems(initializer, items);
 				if (HasDesignatedInitializer(items))
@@ -501,9 +587,18 @@ namespace clover::frontend_c_internal {
 				context(initializer_context) {}
 
 			bool Build(const FrontendCType& type, uni::Nnode* initializer) {
-				if (ContainsBitFields(type, type_info))
-					return Error("bit-field initializers are not supported yet", initializer);
+				bit_field_bytes.Clear();
+				bit_field_masks.Clear();
 				if (!InitializeObject(type, initializer, 0)) return false;
+				for (stduint index = 0; index < bit_field_bytes.Count(); index++)
+					if (bit_field_masks[index]) {
+						GlobalInitializerFragment fragment;
+						fragment.offset = index;
+						fragment.type = Type::I8;
+						fragment.initializer = bit_field_bytes[index];
+						// Keep overlap validation explicit, including ordinary scalar fragments.
+						if (!global.initializer_fragments.Append(fragment)) return false;
+					}
 				for (stduint left = 0;
 					left < global.initializer_fragments.Count(); left++)
 					for (stduint right = left + 1;
@@ -659,15 +754,17 @@ namespace clover::frontend_c_internal {
 
 	bool FunctionBuilder::InitializeScalar(Value address,
 		const FrontendCType& type, stduint alignment,
-		uni::Nnode* initializer) {
+		uni::Nnode* initializer, unsigned bit_offset) {
+		if (type.bit_field_width && target->char_bits != 8)
+			return Error("bit-field initialization requires 8-bit target bytes", initializer).valid;
 		if (initializer && initializer->type == tok_block) {
 			uni::Vector<uni::Nnode*> items;
 			AppendDirectInitializerItems(initializer, items);
 			if (!items.Count())
-				return ZeroInitializeObject(address, type, alignment, initializer);
+				return ZeroInitializeObject(address, type, alignment, initializer, bit_offset);
 			if (items.Count() != 1)
 				return Error("excess elements in scalar initializer", items[1]).valid;
-			return InitializeScalar(address, type, alignment, items[0]);
+			return InitializeScalar(address, type, alignment, items[0], bit_offset);
 		}
 		LoweredValue lowered = ToRValue(
 			LowerExpression(initializer), initializer);
@@ -681,7 +778,14 @@ namespace clover::frontend_c_internal {
 				return Error("incompatible initializer type", initializer).valid;
 		}
 		if (!lowered.valid) return false;
-		EmitStore(lowered.value, address, alignment);
+		if (type.IsComplex()) StoreComplex(address, alignment, lowered);
+		else if (type.bit_field_width) {
+			LoweredValue object = { address, true, type, true, alignment };
+			object.is_bit_field = true;
+			object.bit_offset = bit_offset;
+			WriteLValue(object, lowered.value);
+		}
+		else EmitStore(lowered.value, address, alignment);
 		return true;
 	}
 
@@ -698,11 +802,51 @@ namespace clover::frontend_c_internal {
 			source.alignment, type, initializer);
 	}
 
+	bool FunctionBuilder::ZeroInitializeBitFieldStorage(Value address,
+		const FrontendCRecord& record, const uni::Nnode* source) {
+		if (!record.HasBitFields()) return true;
+		if (target->char_bits != 8)
+			return Error("bit-field initialization requires 8-bit target bytes", source).valid;
+		// Initialize shared bytes before any read/modify/write of automatic bit-fields.
+		stduint initialized_end = 0;
+		Value zero;
+		bool has_zero = false;
+		for (const FrontendCRecordMember& member : record.members) {
+			if (!member.is_bit_field || !IsInitializableMember(member)) continue;
+			stduint first = member.offset_bits / target->char_bits;
+			stduint end = (member.offset_bits + member.bit_width +
+				target->char_bits - 1) / target->char_bits;
+			if (first < initialized_end) first = initialized_end;
+			if (first >= end) continue;
+			if (!has_zero) {
+				zero = EmitTypedConst(Type::I8, 0);
+				has_zero = true;
+			}
+			for (stduint byte = first; byte < end; byte++)
+				EmitStore(zero, EmitByteOffset(address, byte), 1);
+			initialized_end = end;
+		}
+		return true;
+	}
+
 	bool FunctionBuilder::ZeroInitializeObject(Value address,
 		const FrontendCType& type, stduint alignment,
-		const uni::Nnode* source) {
-		if (ContainsBitFields(type, *type_info))
-			return Error("bit-field initializers are not supported yet", source).valid;
+		const uni::Nnode* source, unsigned bit_offset) {
+		if (type.IsComplex()) {
+			LoweredValue zero = { EmitFloatConst(0, type.RealType()), true, type, false };
+			zero.imaginary = zero.value;
+			StoreComplex(address, alignment, zero);
+			return true;
+		}
+		if (type.bit_field_width) {
+			if (target->char_bits != 8)
+				return Error("bit-field initialization requires 8-bit target bytes", source).valid;
+			LoweredValue object = { address, true, type, true, alignment };
+			object.is_bit_field = true;
+			object.bit_offset = bit_offset;
+			WriteLValue(object, EmitConst(0, type));
+			return true;
+		}
 		if (type.IsArray()) {
 			FrontendCType element_type = ArrayElementType(type);
 			stduint element_size = TypeSize(element_type);
@@ -719,15 +863,20 @@ namespace clover::frontend_c_internal {
 			const FrontendCRecord* record = type_info->GetRecord(type.record_id);
 			if (!record || !record->complete || !record->members.Count())
 				return Error("invalid record initializer type", source).valid;
-			stduint member_count = record->is_union ? 1 : record->members.Count();
-			for (stduint index = 0; index < member_count; index++) {
+			if (!ZeroInitializeBitFieldStorage(address, *record, source)) return false;
+			for (stduint index = 0; index < record->members.Count(); index++) {
 				const FrontendCRecordMember& member = record->members.begin()[index];
-				if (member.is_flexible_array) continue;
-				if (member.offset_bits % target->char_bits)
+				if (!IsInitializableMember(member)) continue;
+				if (member.is_bit_field) {
+					if (record->is_union) break;
+					continue;
+				}
+				if (member.offset_bits % target->char_bits && !member.is_bit_field)
 					return Error("record member is not byte-addressable", source).valid;
 				stduint offset = member.offset_bits / target->char_bits;
 				if (!ZeroInitializeObject(EmitByteOffset(address, offset), member.type,
 					OffsetAlignment(alignment, offset), source)) return false;
+				if (record->is_union) break;
 			}
 			return true;
 		}
@@ -759,7 +908,7 @@ namespace clover::frontend_c_internal {
 				stduint selected_alignment =
 					OffsetAlignment(alignment, selected.offset);
 				if (!InitializeObject(EmitByteOffset(address, selected.offset),
-					selected.type, selected_alignment, value)) return false;
+					selected.type, selected_alignment, value, selected.bit_offset)) return false;
 				has_current = cursor.Advance();
 				continue;
 			}
@@ -791,7 +940,7 @@ namespace clover::frontend_c_internal {
 			}
 			stduint selected_alignment = OffsetAlignment(alignment, selected.offset);
 			if (!InitializeObject(EmitByteOffset(address, selected.offset),
-				selected.type, selected_alignment, item)) return false;
+				selected.type, selected_alignment, item, selected.bit_offset)) return false;
 			has_current = cursor.Advance();
 		}
 		return true;
@@ -817,16 +966,17 @@ namespace clover::frontend_c_internal {
 		const FrontendCRecord* record = type_info->GetRecord(type.record_id);
 		if (!record || !record->complete || !record->members.Count())
 			return Error("invalid record initializer type", source).valid;
-		stduint member_count = record->is_union ? 1 : record->members.Count();
-		for (stduint index = 0; index < member_count; index++) {
+		if (!ZeroInitializeBitFieldStorage(address, *record, source)) return false;
+		for (stduint index = 0; index < record->members.Count(); index++) {
 			const FrontendCRecordMember& member = record->members.begin()[index];
-			if (member.is_flexible_array) continue;
-			if (member.offset_bits % target->char_bits)
+			if (!IsInitializableMember(member)) continue;
+			if (member.offset_bits % target->char_bits && !member.is_bit_field)
 				return Error("record member is not byte-addressable", source).valid;
-			stduint offset = member.offset_bits / target->char_bits;
-			if (!InitializeObjectFromItems(EmitByteOffset(address, offset),
-				member.type, OffsetAlignment(alignment, offset),
-				items, cursor, source)) return false;
+			InitializerTarget selected = MemberInitializerTarget(member, *target);
+			if (!InitializeObjectFromItems(EmitByteOffset(address, selected.offset),
+				selected.type, OffsetAlignment(alignment, selected.offset),
+				items, cursor, source, selected.bit_offset)) return false;
+			if (record->is_union) break;
 		}
 		return true;
 	}
@@ -834,9 +984,9 @@ namespace clover::frontend_c_internal {
 	bool FunctionBuilder::InitializeObjectFromItems(Value address,
 		const FrontendCType& type, stduint alignment,
 		uni::Vector<uni::Nnode*>& items, stduint& cursor,
-		const uni::Nnode* source) {
+		const uni::Nnode* source, unsigned bit_offset) {
 		if (cursor >= items.Count())
-			return ZeroInitializeObject(address, type, alignment, source);
+			return ZeroInitializeObject(address, type, alignment, source, bit_offset);
 		uni::Nnode* item = items[cursor];
 		if (type.IsArray() && FindStringArrayInitializer(item)) {
 			cursor++;
@@ -844,7 +994,7 @@ namespace clover::frontend_c_internal {
 		}
 		if (!IsAggregateType(type)) {
 			cursor++;
-			return InitializeScalar(address, type, alignment, item);
+			return InitializeScalar(address, type, alignment, item, bit_offset);
 		}
 		if (item->type == tok_block) {
 			cursor++;
@@ -864,10 +1014,7 @@ namespace clover::frontend_c_internal {
 
 	bool FunctionBuilder::InitializeObject(Value address,
 		const FrontendCType& type, stduint alignment,
-		uni::Nnode* initializer) {
-		if (initializer && initializer->type == tok_block &&
-			ContainsBitFields(type, *type_info))
-			return Error("bit-field initializers are not supported yet", initializer).valid;
+		uni::Nnode* initializer, unsigned bit_offset) {
 		if (type.IsArray() && FindStringArrayInitializer(initializer)) {
 			uni::Vector<stdsint> values;
 			if (!BuildStringArrayValues(type, initializer, values))
@@ -882,7 +1029,7 @@ namespace clover::frontend_c_internal {
 			return true;
 		}
 		if (!IsAggregateType(type))
-			return InitializeScalar(address, type, alignment, initializer);
+			return InitializeScalar(address, type, alignment, initializer, bit_offset);
 		if (!initializer || initializer->type != tok_block) {
 			if (type.IsRecord()) {
 				FrontendCType source_type;

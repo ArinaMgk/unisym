@@ -53,7 +53,31 @@ static int pointer_is_null(const char* value) {
 	return value == 0;
 }
 
+static int conditional_null_pointer(void) {
+	int value = 7;
+	int* pointer = &value;
+	int condition = 1;
+	int touched = 0;
+	enum { zero = 0 };
+	int* selected = condition ? pointer : 0;
+	if (selected != pointer || (condition ? 0 : pointer) != 0) return 0;
+	if ((!condition ? pointer : 2 - 2) != 0 ||
+		(!condition ? zero : pointer) != pointer) return 0;
+	if ((condition ? (condition ? pointer : 0) : zero) != pointer)
+		return 0;
+	const int* qualified = condition ? pointer : 0U;
+	if (qualified != pointer || (condition ? (int*)0 : pointer) != 0)
+		return 0;
+	if (sizeof(condition ? pointer : 0) != sizeof(pointer) ||
+		sizeof(condition ? 0 : pointer) != sizeof(pointer)) return 0;
+	selected = condition ? pointer : (touched++, pointer);
+	if (selected != pointer || touched != 0) return 0;
+	selected = !condition ? (touched++, pointer) : 0;
+	return selected == 0 && touched == 0;
+}
+
 int main() {
+	if (!conditional_null_pointer()) return 206;
 	if (return_prefix(1, 5) != 5 || return_prefix(2, 5) != -5 ||
 		return_prefix(3, 5) != -6 || return_prefix(4, 0) != 1 ||
 		return_prefix(0, 7) != 7) return 201;

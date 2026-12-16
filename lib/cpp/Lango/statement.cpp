@@ -24,8 +24,12 @@
 
 using namespace uni;
 
-static bool is_declaration_assignment_tail(Nnode* left) {
-	if (left->type == tok_identy) return true;// C++ {}-assignment except "void (*f)(...) { NULL };"
+static bool IsDeclarationInitializerTail(const Nnode* left) {
+	if (!left || !left->addr) return false;
+	if (left->type == tok_identy) {
+		// C99 6.8: these keywords introduce statement bodies, not initializers.
+		return StrCompare(left->addr, "else") && StrCompare(left->addr, "do");
+	}
 	if (left->type == tok_symbol &&
 		(StrCharLast(left->addr) == '=' || StrCharLast(left->addr) == ']'))
 	{
@@ -37,11 +41,13 @@ static bool is_declaration_assignment_tail(Nnode* left) {
 static void ParseStatements_CPL(Nchain& nchain, Nnode* beg_nod) {
 	// Process ;
 	int cases;
+	bool has_statement_terminator = false;
 	Nnode* left0_nod = beg_nod;
 	for (Nnode* crt = beg_nod; crt; crt = crt->next) {
 		if (crt->type == tok_symbol && crt->addr) for0(i, StrLength(crt->addr)) {
 			char ch = crt->addr[i];
 			if (ch != ';') continue;
+			has_statement_terminator = true;
 			cases = nchain.DivideSymbols(crt, 1, i);
 			Nnode* fn = nchain.Append(nullptr, true, left0_nod);
 			NnodeBlock(fn, left0_nod, crt->getLeft())->type = tok_statement;// chain->Adopt
@@ -54,22 +60,13 @@ static void ParseStatements_CPL(Nchain& nchain, Nnode* beg_nod) {
 			break;
 		}
 		// consider declaration assignment
-		else if (crt->type == tok_block && !is_declaration_assignment_tail(crt->left)) {
-			// A standalone block ends the preceding statement range at every nesting
-			// level. Initializer blocks remain attached to their assignment.
-			// 
-			//if (!is_declaration_assignment_tail(crt->left)) {
-			//	Nnode* fn = nchain.Append(nullptr, true, left0_nod);
-			//	NnodeBlock(fn, left0_nod, crt->getLeft())->type = tok_statement;// chain->Adopt
-			//	fn->GetTnodeField()->col = left0_nod->GetTnodeField()->col;
-			//	fn->GetTnodeField()->row = left0_nod->GetTnodeField()->row;
-			//	left0_nod = crt->next;
-			//}
+		else if (crt->type == tok_block && !IsDeclarationInitializerTail(crt->getLeft())) {
+			// Statement blocks end the range; declaration initializers stay attached.
 			left0_nod = crt->next;
 		}
 	}
-	// [may Just a Value]
-	if (left0_nod && left0_nod != beg_nod && left0_nod->next) {
+	// Only a statement list can have a trailing expression; initializer lists cannot.
+	if (has_statement_terminator && left0_nod && left0_nod != beg_nod && left0_nod->next) {
 		Nnode* fn = nchain.Append(nullptr, true, left0_nod);
 		NnodeBlock(fn, left0_nod, left0_nod->Tail())->type = tok_statement;// chain->Adopt
 		fn->GetTnodeField()->col = left0_nod->GetTnodeField()->col;

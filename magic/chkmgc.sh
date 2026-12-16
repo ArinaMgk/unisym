@@ -621,6 +621,10 @@ check_fail 'int main(){break;}' 'break statement not within a loop or switch'
 # Declarations and typedef names
 check '../demo/test/clover/c/declaration.c' 57
 check '../demo/test/clover/c/alignment.c' 0
+mgc --emit-ir --lango=c --std=c11 -march=riscv -mbits=64 -minst=imfd \
+	-mabi=lp64d '../lib/c/datime/POSIXGetSeconds.c' \
+	-o "$uobjpath/POSIXGetSeconds.ir" || exit 1
+print_passed 'header tag visibility across included files'
 check_fail '_Alignas(16) int value;' '_Alignas requires C11' '--std=c99'
 check_fail 'int main(void){register int value=1;return sizeof((long)&value);}' 'cannot take the address of a register object'
 check_fail 'int main(void){register int values[2]={1,2};return values[0];}' 'register array cannot be converted to a pointer'
@@ -653,6 +657,19 @@ check_fail 'int main(){goto missing;return 0;}' 'use of undefined label'
 # Data model and floating-point ABI
 check $'#if sizeof(long) == 4 && sizeof(void *) == 8\nint main(void){return sizeof(long)+sizeof(void*);}\n#else\nint main(void){return 1;}\n#endif' 12 '-Fdata-model=llp64'
 check '../demo/test/clover/c/floating.c' 77 '' imfd lp64d
+check '../demo/test/clover/c/complex.c' 0 '' imfd lp64d
+complex_fixture="$(cd ../demo/test/clover/c && pwd)/complex.c"
+printf '#define CLOVER_COMPLEX_ABI_MGC\n#define main complex_local_check\n#include "%s"\n' \
+	"$complex_fixture" > "$uobjpath/complex-abi.c"
+mgc --emit-ir -march=riscv -mbits=64 -minst=imfd -mabi=lp64d \
+	"$uobjpath/complex-abi.c" -o "$uobjpath/complex-abi.ir" || exit 1
+assemble_clover_object "$uobjpath/complex-abi.ir" gcc "$uobjpath/complex-abi" -minst=imfd -mabi=lp64d
+riscv64-linux-gnu-gcc -std=c11 -O2 -DCLOVER_COMPLEX_ABI_GCC -c "$complex_fixture" \
+	-o "$uobjpath/complex-peer.o" || exit 1
+riscv64-linux-gnu-gcc -static "$uobjpath/complex-abi.o" "$uobjpath/complex-peer.o" \
+	-o "$uobjpath/complex-abi" || exit 1
+qemu-riscv64 -L "$riscv_sysroot" "$uobjpath/complex-abi" || exit 1
+print_passed 'complex parameters and returns: GCC interoperability'
 check '../demo/test/clover/c/abi.c' 238 '' imfd lp64d
 grep -Fq 'byval @' "$uobjpath/check.ir" || exit 1
 check '../demo/test/clover/c/variadic.c' 0
@@ -681,7 +698,7 @@ grep -Fq 'internal func @add_file_value(' "$uobjpath/check.ir" || exit 1
 grep -Fq 'internal func @address_taken_inline(' "$uobjpath/check.ir" || exit 1
 if grep -Eq 'func @((unused_inline)|(address_only_inline)|(unused_address_holder))\(' \
 	"$uobjpath/check.ir"; then exit 1; fi
-check '../demo/test/clover/c/static-relocation.c' 61
+check '../demo/test/clover/c/static-relocation.c' 142
 check_fail 'inline int add_inline(int a,int b){return a+b;}' 'inline function without static is not supported yet'
 check_fail 'int main(void){return 0;} static inline int unused_inline(void){return missing_value;}' 'use of undeclared identifier'
 check_fail 'int first(){{extern int hidden;}return 0;} int second(){return hidden;}' 'use of undeclared identifier'

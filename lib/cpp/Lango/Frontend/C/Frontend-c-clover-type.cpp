@@ -68,6 +68,11 @@ namespace clover::frontend_c_internal {
 			return false;
 		}
 
+		const char* ComplexTypeName(FrontendCScalarKind kind) {
+			return kind == FrontendCScalarKind::Float ? ".complex.f32" :
+				kind == FrontendCScalarKind::Double ? ".complex.f64" : ".complex.f128";
+		}
+
 		bool RecordDependenciesReady(const FrontendCRecord& record,
 			const uni::Vector<stduint>& ordered) {
 			for (const FrontendCRecordMember& member : record.members) {
@@ -124,6 +129,7 @@ namespace clover::frontend_c_internal {
 			if (!record || !record->complete) return TypeReference();
 			result.defined_name = CloverRecordName(element.record_id, type_info);
 		}
+		else if (element.IsComplex()) result.defined_name = ComplexTypeName(element.scalar_kind);
 		else result.scalar = CloverTypeFor(element, target);
 		return result;
 	}
@@ -131,6 +137,24 @@ namespace clover::frontend_c_internal {
 	bool AppendCloverTypeDefinitions(Module& module,
 		const FrontendCTargetInfo& target, const FrontendCTypeInfo& type_info) {
 		module.type_definitions.Clear();
+		const FrontendCScalarKind precisions[] = { FrontendCScalarKind::Float,
+			FrontendCScalarKind::Double, FrontendCScalarKind::LongDouble };
+		for (FrontendCScalarKind precision : precisions) {
+			FrontendCType component;
+			component.scalar_kind = precision;
+			TypeDefinition definition;
+			definition.name = ComplexTypeName(precision);
+			definition.size_bits = type_info.SizeBits(component, target) * 2;
+			definition.alignment_bits = type_info.AlignBits(component, target);
+			for (unsigned index = 0; index < 2; index++) {
+				TypeMember member;
+				member.name = index ? "imag" : "real";
+				member.type = CloverTypeFor(component, target);
+				member.offset_bits = index * definition.size_bits / 2;
+				if (!definition.members.Append(member)) return false;
+			}
+			if (!module.type_definitions.Append(definition)) return false;
+		}
 		uni::Vector<stduint> ordered_records;
 		stduint remaining = 0;
 		for (const FrontendCRecord& record : type_info.records)
@@ -207,6 +231,15 @@ namespace clover::frontend_c_internal {
 		return uni::lango::frontend_c_detail::IntegerTypeBits(type, *target);
 	}
 
+	FrontendCType FunctionBuilder::FunctionNameType() const {
+		FrontendCType type;
+		type.integer_rank = FrontendCIntegerRank::Char;
+		type.is_signed = target->char_is_signed;
+		type.base_qualifiers.is_const = true;
+		type.AppendArrayDimension(StrLength(function->name.reference()) + 1);
+		return type;
+	}
+
 	Type FunctionBuilder::CloverType(const FrontendCType& type) const {
 		return CloverTypeFor(type, *target);
 	}
@@ -253,12 +286,8 @@ namespace clover::frontend_c_internal {
 		if (!left.IsPointer() || !right.IsPointer()) return false;
 		FrontendCType left_target = left.DereferenceType();
 		FrontendCType right_target = right.DereferenceType();
-		if (left_target.layer_count)
-			left_target.layers[0].qualifiers.is_const = false;
-		else left_target.base_qualifiers.is_const = false;
-		if (right_target.layer_count)
-			right_target.layers[0].qualifiers.is_const = false;
-		else right_target.base_qualifiers.is_const = false;
+		left_target.RemoveTopLevelQualifier();
+		right_target.RemoveTopLevelQualifier();
 		// C99 6.5.6: pointer subtraction requires compatible complete object types.
 		if (!left_target.IsCompatible(right_target))
 			return Error("pointer subtraction requires compatible pointed-to types", source).valid;
@@ -343,6 +372,8 @@ namespace clover::frontend_c_internal {
 			lowered.is_lvalue = false;
 			return lowered;
 		}
+		if (lowered.type.IsComplex() || destination.IsComplex())
+			return ConvertComplex(lowered, destination, node);
 		if (lowered.type.IsInteger() && destination.IsInteger())
 			return ConvertInteger(lowered, destination, node);
 		if (lowered.type.IsFloating() && destination.IsFloating()) {
@@ -378,25 +409,7 @@ namespace clover::frontend_c_internal {
 
 	FrontendCType FunctionBuilder::CommonArithmeticType(FrontendCType left,
 		FrontendCType right) const {
-		if (left.scalar_kind == FrontendCScalarKind::LongDouble ||
-			right.scalar_kind == FrontendCScalarKind::LongDouble) {
-			FrontendCType result;
-			result.scalar_kind = FrontendCScalarKind::LongDouble;
-			return result;
-		}
-		if (left.scalar_kind == FrontendCScalarKind::Double ||
-			right.scalar_kind == FrontendCScalarKind::Double) {
-			FrontendCType result;
-			result.scalar_kind = FrontendCScalarKind::Double;
-			return result;
-		}
-		if (left.scalar_kind == FrontendCScalarKind::Float ||
-			right.scalar_kind == FrontendCScalarKind::Float) {
-			FrontendCType result;
-			result.scalar_kind = FrontendCScalarKind::Float;
-			return result;
-		}
-		return CommonIntegerType(left, right);
+		return frontend_c_detail::CommonArithmeticType(left, right, *target);
 	}
 
 	bool FunctionBuilder::NormalizeIntegerConstant(stdsint& value,
@@ -417,15 +430,45 @@ namespace clover::frontend_c_internal {
 		return true;
 	}
 
+	bool FunctionBuilder::IsNullPointerConstant(const uni::Nnode* node) const {
+		frontend_c_detail::NumericConstant constant;
+		// C99 6.3.2.3: an integer constant expression with value zero is a null pointer constant.
+		return frontend_c_detail::EvaluateNumericConstant(node,
+			*target, *type_info, constant, nullptr, false) &&
+			constant.type.IsInteger() && !constant.bits;
+	}
+
 	bool FunctionBuilder::CommonConditionalType(const FrontendCType& true_type,
-		const FrontendCType& false_type, FrontendCType& result) const {
-		if (true_type.IsArithmetic() && false_type.IsArithmetic()) {
-			result = CommonArithmeticType(true_type, false_type);
+		const FrontendCType& false_type, const uni::Nnode* true_node,
+		const uni::Nnode* false_node, FrontendCType& result) const {
+		FrontendCType true_value = true_type.DecayType();
+		FrontendCType false_value = false_type.DecayType();
+		// C99 6.3.2.1: conditional operands undergo array/function and lvalue conversions.
+		true_value.RemoveTopLevelQualifier();
+		false_value.RemoveTopLevelQualifier();
+		if (true_value.IsVoid() && false_value.IsVoid()) {
+			result = FrontendCType();
+			result.is_void = true;
 			return true;
 		}
-		if (true_type.IsPointer() && false_type.IsPointer()) {
-			if (true_type.CanAssignFrom(false_type)) result = true_type;
-			else if (false_type.CanAssignFrom(true_type)) result = false_type;
+		if (true_value.IsArithmetic() && false_value.IsArithmetic()) {
+			result = CommonArithmeticType(true_value, false_value);
+			return true;
+		}
+		// C99 6.5.15: a pointer and a null pointer constant yield the pointer type.
+		if (true_value.IsPointer() && false_value.IsInteger() &&
+			IsNullPointerConstant(false_node)) {
+			result = true_value;
+			return true;
+		}
+		if (false_value.IsPointer() && true_value.IsInteger() &&
+			IsNullPointerConstant(true_node)) {
+			result = false_value;
+			return true;
+		}
+		if (true_value.IsPointer() && false_value.IsPointer()) {
+			if (true_value.CanAssignFrom(false_value)) result = true_value;
+			else if (false_value.CanAssignFrom(true_value)) result = false_value;
 			else return false;
 			return true;
 		}
@@ -453,12 +496,19 @@ namespace clover::frontend_c_internal {
 		if (!type_info->ResolveRecordMember(record_type,
 			designator->addr, resolved)) return false;
 		const FrontendCRecordMember* member = resolved.member;
-		if (member->is_bit_field) {
-			Error("bit-field expressions are not supported yet", designator);
-			return false;
-		}
 		type = MemberType(record_type, resolved.type);
+		if (member->is_bit_field) type.bit_field_width = (unsigned)member->bit_width;
 		return true;
+	}
+
+	bool FunctionBuilder::IsBitFieldDesignator(uni::Nnode* node) {
+		if (!node || node->type != tok_func) return false;
+		if (!node->addr)
+			return node->subf && !node->subf->next && IsBitFieldDesignator(node->subf);
+		if (StrCompare(node->addr, "OP@SUFMEMB") &&
+			StrCompare(node->addr, "OP@SUFMEMP")) return false;
+		FrontendCType type;
+		return ResolveExpressionType(node, type) && type.bit_field_width != 0;
 	}
 
 	bool FunctionBuilder::IsRegisterObject(uni::Nnode* node) {
@@ -489,11 +539,23 @@ namespace clover::frontend_c_internal {
 
 	bool FunctionBuilder::ResolveExpressionType(uni::Nnode* node, FrontendCType& type) {
 		if (!node) return false;
+		if (node->type == tok_func && IsComplexBuiltin(node->addr))
+			return ResolveComplexBuiltinType(node, type);
 		if (node->type == ToToken(FrontendCToken::CompoundLiteral))
 			return CompleteCompoundLiteralType(node, type);
 		if (node->type == ToToken(FrontendCToken::CallExpression)) {
 			uni::Nnode* callee = node->subf;
 			FrontendCType callee_type;
+			if (callee && callee->type == tok_func && callee->addr &&
+				!StrCompare(callee->addr, "OP@CAST")) {
+				const FrontendCType* cast_type = type_info->Find(callee);
+				if (cast_type && cast_type->IsVoid() && callee->subf &&
+					!callee->subf->next && ResolveExpressionType(callee->subf, callee_type) &&
+					FunctionType(callee_type, type)) {
+					type = *cast_type;
+					return true;
+				}
+			}
 			return callee && ResolveExpressionType(callee, callee_type) &&
 				FunctionType(callee_type, type) != nullptr;
 		}
@@ -524,6 +586,8 @@ namespace clover::frontend_c_internal {
 		}
 		if (node->type == tok_identy) {
 			LocalValue* local = FindLocal(node->addr);
+			if (!local && !StrCompare(node->addr, "__FUNCIDEN__"))
+				local = FindLocal("__func__");
 			if (local) type = local->type;
 			else if (const FrontendCEnumerator* constant = FindConstant(node->addr))
 				type = constant->type;
@@ -556,6 +620,10 @@ namespace clover::frontend_c_internal {
 		}
 		if (!StrCompare(node->addr, "sizeof") ||
 			!StrCompare(node->addr, "OP@SIZEOF")) {
+			if (IsBitFieldDesignator(node->subf)) {
+				Error("sizeof cannot be applied to a bit-field", node->subf);
+				return false;
+			}
 			type = SizeType();
 			return true;
 		}
@@ -616,6 +684,10 @@ namespace clover::frontend_c_internal {
 			return ResolveRecordMemberType(record_type, right, type);
 		}
 		if (!StrCompare(node->addr, "OP@PREADDR")) {
+			if (IsBitFieldDesignator(left)) {
+				Error("cannot take the address of a bit-field", left);
+				return false;
+			}
 			// Constraints still apply to unevaluated operands such as sizeof(&object).
 			if (IsRegisterObject(left)) {
 				Error("cannot take the address of a register object", left);
@@ -637,6 +709,13 @@ namespace clover::frontend_c_internal {
 			!StrCompare(node->addr, "OP@JBEEQU") ||
 			!StrCompare(node->addr, "OP@JGREAT") ||
 			!StrCompare(node->addr, "OP@JGREQU")) {
+			FrontendCType right_type;
+			if (right && ResolveExpressionType(right, right_type) &&
+				(left_type.IsComplex() || right_type.IsComplex()) &&
+				StrCompare(node->addr, "OP@JEQUAL") && StrCompare(node->addr, "OP@JNOTEQ")) {
+				Error("relational comparison is not defined for complex operands", node);
+				return false;
+			}
 			type = IntType();
 			return true;
 		}
@@ -651,9 +730,16 @@ namespace clover::frontend_c_internal {
 			return right && false_node && !false_node->next &&
 				ResolveExpressionType(right, true_type) &&
 				ResolveExpressionType(false_node, false_type) &&
-				CommonConditionalType(true_type, false_type, type);
+				CommonConditionalType(true_type, false_type, right, false_node, type);
 		}
 		if (!right) {
+			if (left_type.IsComplex() &&
+				(!StrCompare(node->addr, "OP@BITNOT") || !StrCompare(node->addr, "OP@SUFADD") ||
+				 !StrCompare(node->addr, "OP@SUFSUB") || !StrCompare(node->addr, "OP@PREADD") ||
+				 !StrCompare(node->addr, "OP@PRESUB"))) {
+				Error("operator is not defined for complex operands", node);
+				return false;
+			}
 			if (!StrCompare(node->addr, "OP@SUFADD") ||
 				!StrCompare(node->addr, "OP@SUFSUB") ||
 				!StrCompare(node->addr, "OP@PREADD") ||
@@ -664,6 +750,16 @@ namespace clover::frontend_c_internal {
 		}
 		FrontendCType right_type;
 		if (!ResolveExpressionType(right, right_type)) return false;
+		if ((left_type.IsComplex() || right_type.IsComplex()) &&
+			(!StrCompare(node->addr, "OP@ARIREM") || !StrCompare(node->addr, "OP@BITAND") ||
+			 !StrCompare(node->addr, "OP@BITXOR") || !StrCompare(node->addr, "OP@BITWOR") ||
+			 !StrCompare(node->addr, "OP@BITSHL") || !StrCompare(node->addr, "OP@BITSHR") ||
+			 !StrCompare(node->addr, "OP@AGNREM") || !StrCompare(node->addr, "OP@AGNAND") ||
+			 !StrCompare(node->addr, "OP@AGNXOR") || !StrCompare(node->addr, "OP@ASGNOR") ||
+			 !StrCompare(node->addr, "OP@AGNSHL") || !StrCompare(node->addr, "OP@AGNSHR"))) {
+			Error("integer-only operator used with complex operands", node);
+			return false;
+		}
 		if (!StrCompare(node->addr, "OP@ASSIGN") ||
 			!StrCompare(node->addr, "OP@AGNSUM") ||
 			!StrCompare(node->addr, "OP@AGNDIF") ||
@@ -713,6 +809,8 @@ namespace clover::frontend_c_internal {
 	}
 
 	LoweredValue FunctionBuilder::LowerSizeof(uni::Nnode* operand) {
+		if (IsBitFieldDesignator(operand))
+			return Error("sizeof cannot be applied to a bit-field", operand);
 		// C99 6.5.3.2 constraints also apply inside unevaluated sizeof expressions.
 		if (!CheckRegisterAddresses(operand)) return LoweredValue();
 		FrontendCType operand_type;

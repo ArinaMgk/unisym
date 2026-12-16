@@ -175,6 +175,40 @@ namespace uni {
 		return c;
 	}
 
+	static stduint vc2UnicodeWidth(uint32 unicode_char) {
+		byte utf8[4];
+		stduint length;
+		if (unicode_char <= 0x7F) {
+			utf8[0] = (byte)unicode_char;
+			length = 1;
+		}
+		else if (unicode_char <= 0x7FF) {
+			utf8[0] = (byte)(0xC0 | (unicode_char >> 6));
+			utf8[1] = (byte)(0x80 | (unicode_char & 0x3F));
+			length = 2;
+		}
+		else if (unicode_char >= 0xD800 && unicode_char <= 0xDFFF) {
+			return 1;
+		}
+		else if (unicode_char <= 0xFFFF) {
+			utf8[0] = (byte)(0xE0 | (unicode_char >> 12));
+			utf8[1] = (byte)(0x80 | ((unicode_char >> 6) & 0x3F));
+			utf8[2] = (byte)(0x80 | (unicode_char & 0x3F));
+			length = 3;
+		}
+		else if (unicode_char <= 0x10FFFF) {
+			utf8[0] = (byte)(0xF0 | (unicode_char >> 18));
+			utf8[1] = (byte)(0x80 | ((unicode_char >> 12) & 0x3F));
+			utf8[2] = (byte)(0x80 | ((unicode_char >> 6) & 0x3F));
+			utf8[3] = (byte)(0x80 | (unicode_char & 0x3F));
+			length = 4;
+		}
+		else return 1;
+
+		const stduint width = ScanUTF8Width(utf8);
+		return width == 2 ? 2 : 1;
+	}
+
 	// -------------------------------------------------------------------------
 	// BitmapFontEngine Implementation
 	// -------------------------------------------------------------------------
@@ -768,6 +802,7 @@ namespace uni {
 	// -------------------------------------------------------------------------
 	void _VideoConsole2Out(VideoConsole2* crt_self, const char* str, stduint len) {
 		if (!crt_self || !crt_self->font_engine) return;
+		constexpr stduint tab_width = 8;
 
 		stduint font_w = crt_self->font_engine->GetCellSize().x;
 		stduint font_h = crt_self->font_engine->GetCellSize().y;
@@ -867,6 +902,11 @@ namespace uni {
 			else if (c == '\r') {
 				crt_self->cursor.x = 0;
 			}
+			else if (c == '\t') {
+				const stduint offset = (stduint)crt_self->cursor.x % tab_width;
+				const stduint spaces = tab_width - offset;
+				for0(space, spaces) crt_self->curinc();
+			}
 			else if (c == '\a') {
 				crt_self->Bell();
 			}
@@ -941,7 +981,7 @@ namespace uni {
 					}
 				}
 
-				if (u_c >= 0x100) {
+				if (vc2UnicodeWidth(u_c) == 2) {
 					// [Double-wide CJK character]
 					if (crt_self->update_method >= 1)
 						crt_self->MarkDirtyCell(cx, cy, 2);

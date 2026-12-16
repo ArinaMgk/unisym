@@ -14,6 +14,12 @@ extern int initialized_value;
 int initialized_value = 4;
 int completed_array[];
 int completed_array[2];
+_WEAK int weak_function(void);
+_WEAK int weak_data = 17;
+
+int weak_function(void) {
+	return 13;
+}
 
 static int add_file_value(int value) {
 	return value + file_value;
@@ -46,6 +52,13 @@ static inline int address_taken_inline(int value) {
 static int factorial(int value) {
 	if (value <= 1) return 1;
 	return value * factorial(value - 1);
+}
+
+static int function_name_score(void) {
+	const char* alias = __FUNCIDEN__;
+	return sizeof(__func__) != sizeof("function_name_score") ||
+		alias[0] != 'f' || __func__[8] != '_' ||
+		__func__[sizeof(__func__) - 1] != 0;
 }
 
 int next_value() {
@@ -98,6 +111,8 @@ int block_static_alias() {
 int late_external = 6;
 
 int main() {
+	if (function_name_score()) return 220;
+	if (weak_function() != 13 || weak_data != 17) return 221;
 	if (add_inline(2, 3) + sub_inline(5, 2) != 8) return 200;
 	int (*inline_callback)(int) = address_taken_inline;
 	if (inline_callback(3) != 5) return 201;

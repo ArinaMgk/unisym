@@ -26,6 +26,8 @@
 #include "../unisym"
 #include "../reference"
 #include "../interrupt"
+#include "../atomic"
+#include "../System/Render.hpp"
 #include "../../c/graphic.h"
 #include "../../c/driver/_predefine/predef.dma2d.hpp"
 
@@ -111,8 +113,21 @@ namespace uni {
 		bool setCLUT(const uint32* table, stduint size, IOMethod method = IOMethod::Loop, bool ena = true);
 	};
 
-	class DMA2D_t : public RuptTrait {
+	class DMA2D_t : public RuptTrait, public GraphicProcessInterface
+	{
 		friend class DMA2D_LAYER_t;
+	private:
+		// Serializes Transfer calls; interrupt-mode hardware may remain active after the call returns.
+		Atomic<bool> transfer_busy{false};
+		// Tracks the GraphicProcessInterface ticket lifecycle; it is not yet the legacy API lock.
+		enum class ProcessPhase : uint32 {
+			Empty,
+			Running,
+			Completed,
+		};
+		Atomic<uint32> process_phase{(uint32)ProcessPhase::Empty};// Atomically reserves the single Graphic job slot; Completed remains occupied until Release.
+		Atomic<uint64> process_generation{0};// Incremented for each reserved Graphic job; Query rejects tickets whose generation no longer matches.
+		GraphicProcessCompletion process_completion{};
 	protected:
 		byte state;
 		uint32 error_code;
@@ -130,6 +145,15 @@ namespace uni {
 		mutable Handler_t CLUTLoadingCpltCallback = 0;// AKA CLUTLoadingCpltCallback
 
 		DMA2D_t();
+
+		// GraphicProcessInterface: synchronous Fill/Blit; completed tickets remain valid until Release.
+		GraphicProcessCapabilities GetCapabilities() const override;
+		GraphicProcessStatus Check(const GraphicProcessRequest& request) const override;
+		GraphicProcessStatus Submit(const GraphicProcessRequest& request, GraphicProcessTicket& ticket) override;
+		GraphicProcessStatus Query(const GraphicProcessTicket& ticket, GraphicProcessCompletion& completion) override;
+		GraphicProcessStatus Wait(const GraphicProcessTicket& ticket, uint32 timeout_ms, GraphicProcessCompletion& completion) override;
+		GraphicProcessStatus Cancel(const GraphicProcessTicket& ticket) override;
+		GraphicProcessStatus Release(GraphicProcessTicket& ticket) override;
 
 		Reference operator[](DMA2DReg idx) const { return _DMA2D_ADDR + _IMMx4(idx); }
 		DMA2D_LAYER_t& operator[](byte layer) const;

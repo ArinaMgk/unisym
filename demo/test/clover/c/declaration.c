@@ -14,9 +14,13 @@ int* identity(int*);
 int row_sum(int (*row)[3]);
 int increment(int);
 int apply(int function(int), int);
+int apply_pointer(int value, int (*function)(int));
+int apply_pair(int (*first)(int), int value, int (*second)(int));
+void accept_real_callback(unsigned long size, double(*callback)(double));
 int (*select_unary(void))(int);
 int (*select_row(void))[3];
 int register_parameter(int, int*, int*);
+int qualified_parameter(int*, const int*);
 
 Unary default_unary = increment;
 
@@ -48,6 +52,14 @@ int increment(int value) {
 
 int apply(int function(int), int value) {
 	return (*function)(value);
+}
+
+int apply_pointer(int value, int (*function)(int)) {
+	return function(value);
+}
+
+int apply_pair(int (*first)(int), int value, int (*second)(int)) {
+	return second(first(value));
 }
 
 int (*select_unary(void))(int) {
@@ -91,7 +103,47 @@ static int register_score(void) {
 	return value == 5 ? 0 : 4;
 }
 
+int qualified_parameter(int* const pointer, const int* const source) {
+	*pointer += *source;
+	return *pointer;
+}
+
+static int pointer_qualifier_score(void) {
+	char text[] = "abc";
+	const char* const original = text;
+	char* const mutable = text;
+	const char* first = text, *const second = text + 1;
+	char* const const repeated = text;
+	char* const* inner_const = &mutable;
+	char* moving = text;
+	char** const outer_const = &moving;
+	int values[3] = {2, 4, 6};
+	int (*const row)[3] = &values;
+	int* const pointers[2] = {values, values + 1};
+	int (*const callback)(int) = increment;
+	typedef int* IntPointer;
+	typedef int* const ConstIntPointer;
+	typedef int* const* PointerToConstPointer;
+	ConstIntPointer fixed = values;
+	PointerToConstPointer nested = &fixed;
+	const IntPointer alias = values + 1;
+	*mutable = 'x';
+	first++;
+	if (original[0] != 'x' || *first != 'b' || *second != 'b' ||
+		*repeated != 'x' || **inner_const != 'x' || **outer_const != 'x')
+		return 1;
+	if ((*row)[2] != 6 || *pointers[1] != 4 || callback(3) != 4 ||
+		*fixed != 2 || **nested != 2 || *alias != 4) return 2;
+	if (sizeof(char* const*) != sizeof(inner_const) ||
+		sizeof(int** const) != sizeof(nested) ||
+		*(char* const)mutable != 'x') return 3;
+	return qualified_parameter(values, values + 1) == 6 ? 0 : 4;
+}
+
 int main(void) {
+	if (pointer_qualifier_score()) return 220 + pointer_qualifier_score();
+	if (apply_pointer(3, increment) != 4 ||
+		apply_pair(increment, 3, increment) != 5) return 206;
 	if (register_score()) return 210 + register_score();
 	if (external_array_score() != 23) return 200;
 	Row row = { 1, 2, 3 };

@@ -34,3 +34,23 @@ coe* CoeCosh(coe* dest)
 	CoeDel(c_negexp);
 	return dest;
 }
+
+#if !defined(_MCCA)
+coe* CoeAcosh(coe* dest)
+{
+	if (dest->divr[1] == '0') return dest;
+	double d = CoeToDouble(dest);
+	// A domain error occurs if x < 1.
+	// [1, +)->[0, +oo]
+	if (d < 1.0)
+	{
+		erro("Acosh dom err");
+		CoeRst(dest, StrHeap(coenan.coff), StrHeap(coenan.expo), StrHeap(coenan.divr));
+		return dest;
+	}
+	coe* res = CoeFromDouble(acosh(d));
+	CoeRst(dest, StrHeap(res->coff), StrHeap(res->expo), StrHeap(res->divr));
+	CoeDel(res);
+	return dest;
+}
+#endif

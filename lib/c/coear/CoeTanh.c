@@ -32,3 +32,22 @@ coe* CoeTanh(coe* dest)
 	CoeDel(diver);
 	return dest;
 }
+
+#if !defined(_MCCA)
+
+coe* CoeAtanh(coe* dest)
+{
+	if (dest->divr[1] == '0') return dest;
+	double d = CoeToDouble(dest);
+	if (fabs(d) > 1.0 || acosh(d) == 0.0)
+	{
+		erro("ATANH DEF ERR");
+		CoeRst(dest, StrHeap(coenan.coff), StrHeap(coenan.expo), StrHeap(coenan.divr));
+		return dest;
+	}
+	coe* res = CoeFromDouble(atanh(d));
+	CoeRst(dest, StrHeap(res->coff), StrHeap(res->expo), StrHeap(res->divr));
+	CoeDel(res);
+	return dest;
+}
+#endif

@@ -24,6 +24,64 @@
 
 namespace uni::lango {
 
+bool FrontendCSourceMap::Precedes(stduint left_source, stduint left_row,
+	stduint left_column, stduint right_source, stduint right_row,
+	stduint right_column) const {
+	auto position_precedes = [](stduint first_row, stduint first_column,
+		stduint second_row, stduint second_column) {
+		return first_row < second_row ||
+			(first_row == second_row && first_column <= second_column);
+	};
+	if (left_source == right_source)
+		return position_precedes(left_row, left_column, right_row, right_column);
+	if (!left_source || !right_source || left_source > sources.Count() ||
+		right_source > sources.Count()) return false;
+
+	uni::Vector<stduint> left_path;
+	uni::Vector<stduint> right_path;
+	for (stduint source = left_source; source && source <= sources.Count();) {
+		left_path.Append(source);
+		stduint parent = sources.begin()[source - 1].parent;
+		if (parent == source) return false;
+		source = parent;
+	}
+	for (stduint source = right_source; source && source <= sources.Count();) {
+		right_path.Append(source);
+		stduint parent = sources.begin()[source - 1].parent;
+		if (parent == source) return false;
+		source = parent;
+	}
+
+	stduint common = 0;
+	while (common < left_path.Count() && common < right_path.Count() &&
+		left_path.begin()[left_path.Count() - common - 1] ==
+		right_path.begin()[right_path.Count() - common - 1]) common++;
+	if (!common) return false;
+	if (common == left_path.Count() && common == right_path.Count())
+		return position_precedes(left_row, left_column, right_row, right_column);
+
+	if (common == left_path.Count()) {
+		stduint child = right_path.begin()[right_path.Count() - common - 1];
+		const Source& include = sources.begin()[child - 1];
+		return position_precedes(left_row, left_column,
+			include.include_row, include.include_column);
+	}
+	if (common == right_path.Count()) {
+		stduint child = left_path.begin()[left_path.Count() - common - 1];
+		const Source& include = sources.begin()[child - 1];
+		return position_precedes(include.include_row, include.include_column,
+			right_row, right_column);
+	}
+
+	stduint left_child = left_path.begin()[left_path.Count() - common - 1];
+	stduint right_child = right_path.begin()[right_path.Count() - common - 1];
+	const Source& left_include = sources.begin()[left_child - 1];
+	const Source& right_include = sources.begin()[right_child - 1];
+	return position_precedes(left_include.include_row,
+		left_include.include_column, right_include.include_row,
+		right_include.include_column);
+}
+
 namespace {
 
 	bool IsSourceWordCharacter(char character) {
@@ -103,7 +161,8 @@ namespace {
 
 	bool IsStorageClassSpecifier(const uni::Nnode* node) {
 		return IsKeyword(node, "static") || IsKeyword(node, "extern") ||
-			IsKeyword(node, "typedef") || IsKeyword(node, "register");
+			IsKeyword(node, "typedef") || IsKeyword(node, "register") ||
+			IsKeyword(node, "_WEAK");
 	}
 
 	bool IsAssignmentStart(const uni::Nnode* node) {
@@ -129,12 +188,17 @@ namespace {
 		return false;
 	}
 
-	bool NodePrecedes(const uni::Nnode* declaration, const uni::Nnode* use) {
+	bool NodePrecedes(const uni::Nnode* declaration, const uni::Nnode* use,
+		const FrontendCSourceMap* source_map) {
 		if (!declaration || !use) return true;
 		const uni::TnodeField* left =
 			const_cast<uni::Nnode*>(declaration)->GetTnodeField();
 		const uni::TnodeField* right =
 			const_cast<uni::Nnode*>(use)->GetTnodeField();
+		if (source_map)
+			return source_map->Precedes(left->source_file, left->row, left->col,
+				right->source_file, right->row, right->col);
+		if (left->source_file != right->source_file) return false;
 		return left->row < right->row ||
 			(left->row == right->row && left->col <= right->col);
 	}
@@ -147,6 +211,7 @@ namespace {
 			IsKeyword(node, "char") || IsKeyword(node, "short") ||
 			IsKeyword(node, "int") || IsKeyword(node, "long") ||
 			IsKeyword(node, "float") || IsKeyword(node, "double") ||
+			IsKeyword(node, "_Complex") ||
 			IsKeyword(node, "void") || IsKeyword(node, "struct") ||
 			IsKeyword(node, "union") || IsKeyword(node, "enum");
 	}
@@ -158,6 +223,7 @@ namespace {
 			!StrCompare(name, "char") || !StrCompare(name, "short") ||
 			!StrCompare(name, "int") || !StrCompare(name, "long") ||
 			!StrCompare(name, "float") || !StrCompare(name, "double") ||
+			!StrCompare(name, "_Complex") ||
 			!StrCompare(name, "void");
 	}
 
@@ -309,11 +375,13 @@ namespace {
 
 	bool ExtractStorageClass(uni::Nchain& syntax_tree, uni::Nnode*& node,
 		FrontendCStorageClass& storage_class, bool& inline_specifier,
+		bool& weak_specifier,
 		stduint& object_alignment, bool& has_alignment_specifier,
 		const FrontendCDiagnostics& diagnostics,
 		const FrontendCTargetInfo& target, const FrontendCTypeInfo& type_info) {
 		storage_class = FrontendCStorageClass::None;
 		inline_specifier = false;
+		weak_specifier = false;
 		object_alignment = 0;
 		has_alignment_specifier = false;
 		uni::Nnode* cursor = node;
@@ -339,6 +407,19 @@ namespace {
 					return false;
 				}
 				inline_specifier = true;
+				uni::Nnode* next = cursor->next;
+				if (cursor == node) node = next;
+				syntax_tree.Remove(cursor);
+				cursor = next;
+				continue;
+			}
+			if (IsKeyword(cursor, "_WEAK")) {
+				if (weak_specifier) {
+					diagnostics.Report(DiagnosticStage::Parser,
+						"duplicate _WEAK declaration specifier", cursor);
+					return false;
+				}
+				weak_specifier = true;
 				uni::Nnode* next = cursor->next;
 				if (cursor == node) node = next;
 				syntax_tree.Remove(cursor);
@@ -387,7 +468,7 @@ namespace {
 		const FrontendCTargetInfo& target, FrontendCTypeInfo& type_info) {
 		unsigned signed_count = 0, unsigned_count = 0, bool_count = 0, char_count = 0;
 		unsigned short_count = 0, int_count = 0, long_count = 0, void_count = 0;
-		unsigned float_count = 0, double_count = 0;
+		unsigned float_count = 0, double_count = 0, complex_count = 0;
 		unsigned const_count = 0;
 		uni::Nnode* first = node;
 		uni::Nnode* after_type = node;
@@ -480,7 +561,16 @@ namespace {
 					nullptr, tag, EnclosingBlock(after_type), is_union,
 					FrontendCRecordLayout::Default, 0, diagnostics, target,
 					type_info, type_id)) return false;
+				// Deferred array bounds and nested type scopes still refer to this body.
+				uni::Nnode* owner = after_type;
+				while (owner->type != tok_statement && owner->getParent())
+					owner = owner->getParent();
+				uni::Nnode* marker = syntax_tree.Append(nullptr, true, owner);
+				*marker->GetTnodeField() = *after_type->GetTnodeField();
 				after_type = tag->next;
+				syntax_tree.Adopt(marker, tag, tag, false);
+				marker->type = ToToken(FrontendCToken::RecordDefinition);
+				type_info.GetRecord(type_id)->declaration = marker;
 				while (node != after_type) node = syntax_tree.Remove(node);
 				type = FrontendCType();
 				type.record_id = type_id;
@@ -551,6 +641,7 @@ namespace {
 			else if (IsKeyword(after_type, "long")) long_count++;
 			else if (IsKeyword(after_type, "float")) float_count++;
 			else if (IsKeyword(after_type, "double")) double_count++;
+			else if (IsKeyword(after_type, "_Complex")) complex_count++;
 			else if (IsKeyword(after_type, "void")) void_count++;
 			after_type = after_type->next;
 		}
@@ -570,6 +661,7 @@ namespace {
 			(signed_count && unsigned_count) || char_count > 1 ||
 			bool_count > 1 || short_count > 1 || int_count > 1 || long_count > 2 ||
 			float_count > 1 || double_count > 1 || (float_count && double_count) ||
+			complex_count > 1 || (complex_count && !(float_count || double_count)) ||
 			(float_count && (signed_count || unsigned_count || bool_count ||
 				char_count || short_count || int_count || long_count || void_count)) ||
 			(double_count && (signed_count || unsigned_count || bool_count ||
@@ -587,6 +679,7 @@ namespace {
 		while (node != after_type) node = syntax_tree.Remove(node);
 		type = FrontendCType();
 		type.is_void = void_count != 0;
+		type.is_complex = complex_count != 0;
 		type.base_qualifiers.is_const = const_count != 0;
 		if (float_count || double_count) {
 			type.scalar_kind = float_count ? FrontendCScalarKind::Float :
@@ -827,11 +920,23 @@ namespace {
 		uni::Nnode* declarator = statement ? statement->subf : nullptr;
 		FrontendCStorageClass storage_class;
 		bool inline_specifier;
+		bool weak_specifier;
 		stduint object_alignment;
 		bool has_alignment_specifier;
 		if (!ExtractStorageClass(syntax_tree, declarator, storage_class,
-			inline_specifier, object_alignment, has_alignment_specifier,
+			inline_specifier, weak_specifier, object_alignment,
+			has_alignment_specifier,
 			diagnostics, target, type_info)) return false;
+		if (weak_specifier && !global) {
+			diagnostics.Report(DiagnosticStage::Semantic,
+				"_WEAK is only supported on file-scope declarations", statement);
+			return false;
+		}
+		if (weak_specifier && storage_class == FrontendCStorageClass::Static) {
+			diagnostics.Report(DiagnosticStage::Semantic,
+				"_WEAK cannot be combined with static", statement);
+			return false;
+		}
 		if (global && storage_class == FrontendCStorageClass::Register) {
 			diagnostics.Report(DiagnosticStage::Semantic,
 				"register storage class is not allowed at file scope", statement);
@@ -856,6 +961,11 @@ namespace {
 		}
 		NormalizeDeclaratorSeparators(syntax_tree, declarator);
 		if (storage_class == FrontendCStorageClass::Typedef) {
+			if (weak_specifier) {
+				diagnostics.Report(DiagnosticStage::Semantic,
+					"_WEAK is not supported on typedef declarations", statement);
+				return false;
+			}
 			if (has_alignment_specifier) {
 				diagnostics.Report(DiagnosticStage::Semantic,
 					"alignment specifier cannot be used on a typedef", statement);
@@ -872,7 +982,7 @@ namespace {
 				diagnostics, target, type_info)) return false;
 			statement->type = ToToken(FrontendCToken::TypedefDeclaration);
 			type_info.Add(statement, type);
-			type_info.AddStorage(statement, storage_class);
+			type_info.AddStorage(statement, storage_class, weak_specifier);
 			return true;
 		}
 		uni::Nnode* delimiter = declarator;
@@ -937,9 +1047,10 @@ namespace {
 			function.is_variadic = function_type->is_variadic;
 			function.has_prototype = function_type->has_prototype;
 			function.is_inline = inline_specifier;
+			function.is_weak = weak_specifier;
 			statement->type = ToToken(FrontendCToken::FunctionDeclaration);
 			type_info.Add(statement, function.return_type);
-			type_info.AddStorage(statement, storage_class);
+			type_info.AddStorage(statement, storage_class, weak_specifier);
 			type_info.functions.Append(function);
 			if (!AddOrdinaryName(type_info, declared_identifier->addr,
 				statement, function.scope, diagnostics)) return false;
@@ -953,7 +1064,7 @@ namespace {
 		statement->type = ToToken(global ? FrontendCToken::GlobalDeclaration :
 			FrontendCToken::Declaration);
 		type_info.Add(statement, type);
-		type_info.AddStorage(statement, storage_class);
+		type_info.AddStorage(statement, storage_class, weak_specifier);
 		const uni::Nnode* scope = global ? nullptr : statement->getParent();
 		if (!RegisterObjectDeclarators(syntax_tree, statement->subf, type,
 			statement, scope, target, type_info, diagnostics,
@@ -996,11 +1107,18 @@ namespace {
 			uni::Nnode* parameter_start = node;
 			FrontendCStorageClass parameter_storage;
 			bool parameter_inline;
+			bool parameter_weak;
 			stduint parameter_alignment;
 			bool has_parameter_alignment;
 			if (!ExtractStorageClass(syntax_tree, node, parameter_storage,
-				parameter_inline, parameter_alignment, has_parameter_alignment,
+				parameter_inline, parameter_weak, parameter_alignment,
+				has_parameter_alignment,
 				diagnostics, target, type_info)) return false;
+			if (parameter_weak) {
+				diagnostics.Report(DiagnosticStage::Semantic,
+					"_WEAK is not supported on parameters", node);
+				return false;
+			}
 			if (has_parameter_alignment) {
 				diagnostics.Report(DiagnosticStage::Semantic,
 					"alignment specifier cannot be used on a parameter",
@@ -1021,22 +1139,25 @@ namespace {
 					"expected integer parameter type", node);
 				return false;
 			}
-			stduint pointer_count = 0;
-			while (node && node->type == tok_symbol && node->addr) {
-				stduint stars = 0;
-				while (node->addr[stars] == '*') stars++;
-				if (!stars || node->addr[stars]) break;
-				pointer_count += stars;
-				node = syntax_tree.Remove(node);
-			}
+			uni::Vector<FrontendCTypeLayer> pointers;
+			const uni::Nnode* after_pointers = node;
+			if (!frontend_c_detail::ParsePointerPrefix(
+				after_pointers, nullptr, pointers)) return false;
+			while (node != after_pointers) node = syntax_tree.Remove(node);
+			for (const FrontendCTypeLayer& pointer : pointers)
+				if (!type.PrependLayer(pointer)) return false;
 			uni::Nnode* parameter = node;
 			uni::Nnode* identifier = nullptr;
 			bool unnamed = !parameter ||
 				(parameter->type == tok_symbol && parameter->addr &&
 					!StrCompare(parameter->addr, ","));
+			uni::Nnode* parameter_end = parameter;
+			while (parameter_end && !IsSymbol(parameter_end, ",") &&
+				!IsSymbol(parameter_end, "...") && !IsSymbol(parameter_end, ",..."))
+				parameter_end = parameter_end->next;
 			if (!unnamed && !frontend_c_detail::PrepareDeclarator(
 				syntax_tree, parameter, type, identifier, diagnostics,
-				target, type_info, false, parameter->next, !require_names)) {
+				target, type_info, false, parameter_end, !require_names)) {
 				diagnostics.Report(DiagnosticStage::Parser,
 					"expected parameter name", parameter ? parameter : function);
 				return false;
@@ -1047,8 +1168,16 @@ namespace {
 					parameter ? parameter : function);
 				return false;
 			}
-			while (pointer_count--)
-				if (!type.AppendPointer()) return false;
+			if (!unnamed && parameter->next != parameter_end) {
+				// Keep the complete declarator together so its suffix cannot become another parameter.
+				uni::Nnode* normalized_parameter = syntax_tree.Append(
+					nullptr, true, parameter);
+				*normalized_parameter->GetTnodeField() = *parameter->GetTnodeField();
+				if (parameter_head == parameter) parameter_head = normalized_parameter;
+				syntax_tree.Adopt(normalized_parameter, parameter,
+					parameter_end ? parameter_end->getLeft() : parameter->Tail());
+				parameter = normalized_parameter;
+			}
 			if (type.IsArray() || type.HasVariablyModifiedType()) {
 				FrontendCArrayParameter array_parameter;
 				array_parameter.parameter = parameter;
@@ -1078,7 +1207,10 @@ namespace {
 					"parameter cannot have void type", parameter ? parameter : function);
 				return false;
 			}
-			function_type.parameter_types.Append(type);
+			// C99 6.7.5.3: parameter object qualifiers do not affect function type compatibility.
+			FrontendCType signature_type = type;
+			signature_type.RemoveTopLevelQualifier();
+			function_type.parameter_types.Append(signature_type);
 			function_type.has_prototype = true;
 			if (!unnamed) {
 				if (parameter != identifier)
@@ -1226,11 +1358,18 @@ namespace {
 		uni::Nnode* keyword = statement ? statement->subf : nullptr;
 		FrontendCStorageClass storage_class;
 		bool inline_specifier;
+		bool weak_specifier;
 		stduint object_alignment;
 		bool has_alignment_specifier;
 		if (!ExtractStorageClass(syntax_tree, keyword, storage_class,
-			inline_specifier, object_alignment, has_alignment_specifier,
+			inline_specifier, weak_specifier, object_alignment,
+			has_alignment_specifier,
 			diagnostics, target, type_info)) return false;
+		if (weak_specifier) {
+			diagnostics.Report(DiagnosticStage::Semantic,
+				"_WEAK is not supported on enum declarations", statement);
+			return false;
+		}
 		if (has_alignment_specifier) {
 			diagnostics.Report(DiagnosticStage::Semantic,
 				"alignment specifier cannot be used on an enum declaration",
@@ -2199,14 +2338,20 @@ namespace {
 					child->type == ToToken(FrontendCToken::Do) ||
 					child->type == ToToken(FrontendCToken::For) ||
 					child->type == ToToken(FrontendCToken::Switch)) continue;
-				if ((child->type == tok_identy || child->type == tok_func) &&
+				if ((child->type == tok_identy || child->type == tok_func ||
+					child->type == ToToken(FrontendCToken::Return)) &&
 					IsKeyword(child, "return"))
-					child->type = ToToken(FrontendCToken::Return);
+					child->type = ToToken(!child->subf && !child->next ?
+						FrontendCToken::ReturnVoid : FrontendCToken::Return);
 				// C99 6.8.6.4: tokens after return up to ';' belong to its expression.
 				break;
 			}
 			uni::Nnode* first = node->subf;
-			if (first && first->type == ToToken(FrontendCToken::Return) && first->subf) {
+			if (first && first->type == ToToken(FrontendCToken::ReturnVoid)) {
+				node->type = ToToken(FrontendCToken::ReturnVoid);
+				syntax_tree.Remove(first);
+			}
+			else if (first && first->type == ToToken(FrontendCToken::Return) && first->subf) {
 				node->type = ToToken(FrontendCToken::Return);
 				// The statement owns the return keyword; keep return(...) as an
 				// anonymous grouped expression for the common return lowering path.
@@ -2367,7 +2512,8 @@ bool frontend_c_detail::ParseTypeName(const uni::Nnode* node,
 			if (!type.enum_id) return false;
 			const FrontendCEnum* enumeration = type_info.GetEnum(type.enum_id);
 			type.is_incomplete = !enumeration || !enumeration->body ||
-				!NodePrecedes(enumeration->declaration, tag);
+				!NodePrecedes(enumeration->declaration, tag,
+					type_info.source_map);
 			if (enumeration && enumeration->complete) {
 				type.integer_rank = enumeration->integer_rank;
 				type.is_signed = enumeration->is_signed;
@@ -2393,7 +2539,7 @@ bool frontend_c_detail::ParseTypeName(const uni::Nnode* node,
 	else {
 		unsigned signed_count = 0, unsigned_count = 0, bool_count = 0, char_count = 0;
 		unsigned short_count = 0, int_count = 0, long_count = 0, void_count = 0;
-		unsigned float_count = 0, double_count = 0;
+		unsigned float_count = 0, double_count = 0, complex_count = 0;
 		bool found_specifier = false;
 		const_count = 0;
 		current = node;
@@ -2409,6 +2555,7 @@ bool frontend_c_detail::ParseTypeName(const uni::Nnode* node,
 			else if (IsKeyword(current, "long")) long_count++;
 			else if (IsKeyword(current, "float")) float_count++;
 			else if (IsKeyword(current, "double")) double_count++;
+			else if (IsKeyword(current, "_Complex")) complex_count++;
 			else if (IsKeyword(current, "void")) void_count++;
 			else break;
 			if (!IsKeyword(current, "const")) found_specifier = true;
@@ -2418,6 +2565,7 @@ bool frontend_c_detail::ParseTypeName(const uni::Nnode* node,
 			(signed_count && unsigned_count) || char_count > 1 ||
 			bool_count > 1 || short_count > 1 || int_count > 1 || long_count > 2 ||
 			float_count > 1 || double_count > 1 || (float_count && double_count) ||
+			complex_count > 1 || (complex_count && !(float_count || double_count)) ||
 			(float_count && (signed_count || unsigned_count || bool_count ||
 				char_count || short_count || int_count || long_count || void_count)) ||
 			(double_count && (signed_count || unsigned_count || bool_count ||
@@ -2430,6 +2578,7 @@ bool frontend_c_detail::ParseTypeName(const uni::Nnode* node,
 				short_count || int_count || long_count))) return false;
 		type = FrontendCType();
 		type.is_void = void_count != 0;
+		type.is_complex = complex_count != 0;
 		type.base_qualifiers.is_const = const_count != 0;
 		if (float_count || double_count) {
 			type.scalar_kind = float_count ? FrontendCScalarKind::Float :
@@ -2444,27 +2593,16 @@ bool frontend_c_detail::ParseTypeName(const uni::Nnode* node,
 		}
 		else if (char_count) type.integer_rank = FrontendCIntegerRank::Char;
 		else if (short_count) type.integer_rank = FrontendCIntegerRank::Short;
-		else if (long_count == 1) type.integer_rank = FrontendCIntegerRank::Long;
-		else if (long_count == 2) type.integer_rank = FrontendCIntegerRank::LongLong;
+		else if (!(float_count || double_count) && long_count == 1)
+			type.integer_rank = FrontendCIntegerRank::Long;
+		else if (!(float_count || double_count) && long_count == 2)
+			type.integer_rank = FrontendCIntegerRank::LongLong;
 	}
 
-	while (current != end && current && current->type == tok_symbol &&
-		current->addr) {
-		stduint stars = 0;
-		while (current->addr[stars] == '*') stars++;
-		if (!stars || current->addr[stars]) break;
-		while (stars--) {
-			if (type.layer_count >= FrontendCType::MaxTypeLayers) return false;
-			type = type.AddressType();
-		}
-		current = current->next;
-		if (current != end && IsKeyword(current, "const")) {
-			if (!type.IsPointer()) return false;
-			type.layers[0].qualifiers.is_const = true;
-			current = current->next;
-			if (current != end && IsKeyword(current, "const")) return false;
-		}
-	}
+	uni::Vector<FrontendCTypeLayer> pointers;
+	if (!ParsePointerPrefix(current, end, pointers)) return false;
+	for (const FrontendCTypeLayer& pointer : pointers)
+		if (!type.PrependLayer(pointer)) return false;
 	return current == end;
 }
 
@@ -2541,10 +2679,11 @@ const FrontendCFunctionType* FrontendCTypeInfo::GetFunctionType(
 }
 
 void FrontendCTypeInfo::AddStorage(const uni::Nnode* node,
-	FrontendCStorageClass storage_class) {
+	FrontendCStorageClass storage_class, bool is_weak) {
 	FrontendCStorageNode storage_node;
 	storage_node.node = node;
 	storage_node.storage_class = storage_class;
+	storage_node.is_weak = is_weak;
 	storage_nodes.Append(storage_node);
 }
 
@@ -2552,6 +2691,12 @@ FrontendCStorageClass FrontendCTypeInfo::FindStorage(const uni::Nnode* node) con
 	for (const FrontendCStorageNode& storage_node : storage_nodes)
 		if (storage_node.node == node) return storage_node.storage_class;
 	return FrontendCStorageClass::None;
+}
+
+bool FrontendCTypeInfo::IsWeak(const uni::Nnode* node) const {
+	for (const FrontendCStorageNode& storage_node : storage_nodes)
+		if (storage_node.node == node) return storage_node.is_weak;
+	return false;
 }
 
 const FrontendCFunctionDeclaration* FrontendCTypeInfo::FindFunction(
@@ -2707,7 +2852,7 @@ FrontendCTagReference FrontendCTypeInfo::FindTag(
 				const FrontendCRecord* record = GetRecord(result.type_id);
 				declaration = record ? record->tag_declaration : nullptr;
 			}
-			if (NodePrecedes(declaration, use)) return result;
+			if (NodePrecedes(declaration, use, source_map)) return result;
 		}
 		if (!scope) break;
 		scope = EnclosingBlock(ParentNode(scope));
@@ -2742,16 +2887,17 @@ const FrontendCEnumerator* FrontendCTypeInfo::FindEnumerator(
 			const FrontendCEnumerator& enumerator =
 				enumeration.enumerators.begin()[item_index - 1];
 			if (!StrCompare(enumerator.name.reference(), name) &&
-				NodePrecedes(enumerator.declaration, use)) {
+				NodePrecedes(enumerator.declaration, use, source_map)) {
 				// A runtime object or parameter can hide an outer enumeration item. It must not become a constant merely because the spelling matches.
 				for (const FrontendCOrdinaryName& ordinary : ordinary_names)
 					if (ordinary.declaration != enumerator.declaration &&
 						!StrCompare(ordinary.name.reference(), name) &&
 						ScopeContains(enumeration.scope, ordinary.scope) &&
 						ScopeContains(ordinary.scope, use_scope) &&
-						NodePrecedes(ordinary.declaration, use) &&
+						NodePrecedes(ordinary.declaration, use, source_map) &&
 						(ordinary.scope != enumeration.scope ||
-						 !NodePrecedes(ordinary.declaration, enumerator.declaration)))
+						 !NodePrecedes(ordinary.declaration,
+							enumerator.declaration, source_map)))
 						return nullptr;
 				return &enumerator;
 			}
@@ -2798,6 +2944,7 @@ stduint FrontendCTypeInfo::SizeBits(const FrontendCType& type,
 			}
 		}
 	}
+	if (type.is_complex) bits *= 2;
 	for (stduint index = type.layer_count; index; index--) {
 		const FrontendCTypeLayer& layer = type.layers[index - 1];
 		if (layer.kind == FrontendCTypeLayerKind::Pointer) {
@@ -2900,11 +3047,18 @@ bool frontend_c_detail::Prepare(uni::Nchain& syntax_tree,
 		node = normalized_declaration;
 		FrontendCStorageClass storage_class;
 		bool inline_specifier;
+		bool weak_specifier;
 		stduint object_alignment;
 		bool has_alignment_specifier;
 		if (!ExtractStorageClass(syntax_tree, node, storage_class,
-			inline_specifier, object_alignment, has_alignment_specifier,
+			inline_specifier, weak_specifier, object_alignment,
+			has_alignment_specifier,
 			diagnostics, target, type_info)) return false;
+		if (weak_specifier && storage_class == FrontendCStorageClass::Static) {
+			diagnostics.Report(DiagnosticStage::Semantic,
+				"_WEAK cannot be combined with static", node);
+			return false;
+		}
 		if (has_alignment_specifier) {
 			diagnostics.Report(DiagnosticStage::Semantic,
 				"alignment specifier cannot be used on a function",
@@ -2977,7 +3131,7 @@ bool frontend_c_detail::Prepare(uni::Nchain& syntax_tree,
 			node = function;
 		}
 		type_info.Add(function, return_type);
-		type_info.AddStorage(function, storage_class);
+		type_info.AddStorage(function, storage_class, weak_specifier);
 		if (!AddOrdinaryName(type_info, function->addr,
 			function, nullptr, diagnostics)) return false;
 		FrontendCFunctionDeclaration declaration;
@@ -2990,6 +3144,7 @@ bool frontend_c_detail::Prepare(uni::Nchain& syntax_tree,
 		declaration.has_prototype = signature->has_prototype;
 		declaration.is_definition = true;
 		declaration.is_inline = inline_specifier;
+		declaration.is_weak = weak_specifier;
 		type_info.functions.Append(declaration);
 
 		if (!body || body->type != tok_block) {
@@ -3266,6 +3421,18 @@ namespace {
 			if (layer.kind != FrontendCTypeLayerKind::Array ||
 				layer.array_bound_kind != FrontendCArrayBoundKind::Variable ||
 				!layer.array_bound_expression) continue;
+			// An unevaluated inner enum can still hide an already evaluated outer item.
+			const uni::Nnode* scope = EnclosingBlock(layer.array_bound_expression);
+			bool pending_enum = false;
+			for (const FrontendCEnum& enumeration : type_info.enums)
+				if (enumeration.body && !enumeration.complete &&
+					ScopeContains(enumeration.scope, scope) &&
+					NodePrecedes(enumeration.declaration,
+						layer.array_bound_expression, type_info.source_map)) {
+					pending_enum = true;
+					break;
+				}
+			if (pending_enum) continue;
 			stdsint count;
 			if (!frontend_c_detail::EvaluateIntegerConstant(
 				const_cast<uni::Nnode*>(layer.array_bound_expression),

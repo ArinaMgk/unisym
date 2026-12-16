@@ -22,7 +22,8 @@
 #include "./magice.hpp"
 
 #include "../inc/cpp/Lango/Frontend/Frontend-c.hpp"
-#include "../inc/cpp/Lango/Frontend/Frontend-systemverilog.hpp"
+#include "../inc/cpp/Lango/Frontend/Frontend-cpp.hpp"
+#include "../inc/cpp/Lango/Frontend/Frontend-verilog.hpp"
 
 namespace {
 
@@ -30,6 +31,8 @@ namespace {
 		{ MagicFrontend::C, "c", nullptr, nullptr, ".c", nullptr,
 			uni::lango::FrontendCLatestStandardName, "C99/C11 subset",
 			clover::IRClass::Soft, true },
+		{ MagicFrontend::Cpp, "cpp", nullptr, nullptr, ".cpp", nullptr,
+			nullptr, "C++", clover::IRClass::Soft, false },// .cpp .cc .C
 		{ MagicFrontend::Verilog, "verilog", "systemverilog", "sv", ".v", ".sv",
 			"systemverilog-subset", "(System)Verilog subset",
 			clover::IRClass::Hard, false },
@@ -112,6 +115,8 @@ uni::lango::FrontendInterface* FrontendCreate(MagicFrontend frontend) {
 	switch (frontend) {
 	case MagicFrontend::C:
 		return new uni::lango::FrontendC();
+	case MagicFrontend::Cpp:
+		return new uni::lango::FrontendCpp();
 	case MagicFrontend::Verilog:
 		return new uni::lango::FrontendSystemVerilog();
 	}
@@ -125,6 +130,10 @@ bool FrontendPrintAST(MagicFrontend frontend, uni::IstreamTrait& input,
 	case MagicFrontend::C: {
 		uni::lango::FrontendC frontend_c;
 		return frontend_c.PrintAST(input, output, options);
+	}
+	case MagicFrontend::Cpp: {
+		uni::lango::FrontendCpp frontend_cpp;
+		return frontend_cpp.PrintAST(input, output, options);
 	}
 	case MagicFrontend::Verilog: {
 		uni::lango::FrontendSystemVerilog frontend_systemverilog;

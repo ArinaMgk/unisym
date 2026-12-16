@@ -20,6 +20,13 @@ struct Pointer {
 	int* value;
 };
 
+struct TextPointers {
+	char* first;
+	char* second;
+	char* offset;
+	char (*whole)[4];
+};
+
 int values[4] = {1, 2, 3, 4};
 struct Item item = {1, 5, {7, 9}};
 
@@ -39,6 +46,13 @@ int (*function_table[1])(int) = {add1};
 struct Pointer anonymous = {
 	.value = (int[]){7, 9, 11} + 1
 };
+struct TextPointers text_pointers = {
+	.first = "alpha",
+	.second = &"bravo"[1],
+	.offset = "charlie" + 2,
+	.whole = &"xyz"
+};
+char* text_table[] = {"delta", "echo"};
 
 int static_value() {
 	static struct Holder local = {
@@ -47,11 +61,20 @@ int static_value() {
 		.member = &item.value,
 		.nested = &item.values[1]
 	};
-	return *local.first + *local.third + *local.member + *local.nested;
+	static char* local_text = "foxtrot" + 3;
+	return *local.first + *local.third + *local.member + *local.nested +
+		local_text[0];
+}
+
+int string_static_value(void) {
+	static char* local_text = "golf";
+	return text_pointers.first[0] + text_pointers.second[0] +
+		text_pointers.offset[0] + (*text_pointers.whole)[1] +
+		text_table[0][0] + text_table[1][0] + local_text[0];
 }
 
 int main() {
 	return *root + *holder.first + *holder.third + *holder.member +
 		*holder.nested + *table[0] + *table[1] + *anonymous.value +
-		function_table[0](4) + static_value();
+		function_table[0](4) + static_value() + string_static_value();
 }

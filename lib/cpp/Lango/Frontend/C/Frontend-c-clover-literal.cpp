@@ -139,6 +139,11 @@ namespace clover::frontend_c_internal {
 				parts.is_decimal = false;
 				cursor += 2;
 			}
+			else if (cursor[0] == '0' && (cursor[1] == 'b' || cursor[1] == 'B')) {
+				base = 2;
+				parts.is_decimal = false;
+				cursor += 2;
+			}
 			else if (cursor[0] == '0') {
 				base = 8;
 				parts.is_decimal = false;
@@ -413,15 +418,33 @@ namespace clover::frontend_c_internal {
 		return true;
 	}
 
-	LoweredValue FunctionBuilder::LowerStringLiteral(uni::Nnode* node) {
+	bool CreateStringLiteralObject(Module& module, const uni::Nnode* node,
+		const FrontendCTargetInfo& target, unsigned& next_string_literal,
+		const FrontendCDiagnostics& diagnostics, uni::String& symbol,
+		FrontendCType& type) {
 		uni::Vector<stdsint> bytes;
-		if (!DecodeCString(node->addr, bytes))
-			return Error("invalid string literal escape", node);
-		bytes.Append(0);
+		if (!node || node->type != tok_string ||
+			!DecodeCString(node->addr, bytes)) {
+			diagnostics.Report(DiagnosticStage::Lowering,
+				"invalid string literal escape", node);
+			return false;
+		}
+		if (!bytes.Append(0)) {
+			diagnostics.Report(DiagnosticStage::Lowering,
+				"failed to create string literal object", node);
+			return false;
+		}
 
 		Global global;
 		global.name = ".L.clover.string.";
-		AppendUnsigned(global.name, (*next_string_literal)++);
+		char digits[16];
+		stduint count = 0;
+		unsigned index = next_string_literal;
+		do {
+			digits[count++] = (char)('0' + index % 10);
+			index /= 10;
+		} while (index);
+		while (count) global.name << digits[--count];
 		global.type = Type::I8;
 		global.type.array_depth = 1;
 		global.type.array_counts[0] = bytes.Count();
@@ -430,13 +453,56 @@ namespace clover::frontend_c_internal {
 		global.linkage = Linkage::Internal;
 		global.initializer_values = bytes;
 		global.initializer_is_string = true;
-		module->globals.Append(global);
-
-		FrontendCType type;
+		if (!module.globals.Append(global)) {
+			diagnostics.Report(DiagnosticStage::Lowering,
+				"failed to create string literal object", node);
+			return false;
+		}
+		next_string_literal++;
+		symbol = global.name;
+		type = FrontendCType();
 		type.integer_rank = FrontendCIntegerRank::Char;
-		type.is_signed = target->char_is_signed;
-		type.AppendArrayDimension(bytes.Count());
-		return { EmitGlobalAddress(global.name), true, type, true, 1 };
+		type.is_signed = target.char_is_signed;
+		return type.AppendArrayDimension(bytes.Count());
+	}
+
+	LoweredValue FunctionBuilder::LowerStringLiteral(uni::Nnode* node) {
+		uni::String symbol;
+		FrontendCType type;
+		if (!CreateStringLiteralObject(*module, node, *target,
+			*next_string_literal, *diagnostics, symbol, type)) {
+			failed = true;
+			return LoweredValue();
+		}
+		return { EmitGlobalAddress(symbol), true, type, true, 1 };
+	}
+
+	LoweredValue FunctionBuilder::LowerFunctionName() {
+		if (!function_name_object_created) {
+			Global global;
+			global.name = ".L.clover.string.";
+			AppendUnsigned(global.name, *next_string_literal);
+			global.type = Type::I8;
+			global.type.array_depth = 1;
+			stduint name_length = StrLength(function->name.reference());
+			global.type.array_counts[0] = name_length + 1;
+			global.element_count = 1;
+			global.is_read_only = true;
+			global.linkage = Linkage::Internal;
+			global.initializer_is_string = true;
+			for (stduint index = 0; index < name_length; index++)
+				if (!global.initializer_values.Append(
+					(unsigned char)function->name.reference()[index]))
+					return Error("failed to create function name object", nullptr);
+			if (!global.initializer_values.Append(0) ||
+				!module->globals.Append(global))
+				return Error("failed to create function name object", nullptr);
+			function_name_symbol = global.name;
+			function_name_object_created = true;
+			++*next_string_literal;
+		}
+		return { EmitGlobalAddress(function_name_symbol), true,
+			FunctionNameType(), true, 1 };
 	}
 
 }

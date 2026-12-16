@@ -143,14 +143,10 @@ namespace {
 	bool ParseDeclaratorSequence(uni::Nnode* node, const uni::Nnode* end,
 		FrontendCType& type, uni::Nnode*& identifier,
 		const FrontendCTargetInfo& target, DeclaratorContext& context) {
-		stduint pointer_count = 0;
-		while (node != end && node && node->type == tok_symbol && node->addr) {
-			stduint stars = 0;
-			while (node->addr[stars] == '*') stars++;
-			if (!stars || node->addr[stars]) break;
-			pointer_count += stars;
-			node = node->next;
-		}
+		uni::Vector<FrontendCTypeLayer> pointers;
+		const uni::Nnode* current = node;
+		if (!ParsePointerPrefix(current, end, pointers)) return false;
+		node = const_cast<uni::Nnode*>(current);
 		if (!node || node == end) return false;
 		uni::Nnode* assignment_suffix = node->next;
 		if (assignment_suffix != end &&
@@ -162,8 +158,8 @@ namespace {
 				target, context) || !AppendFunctionLayer(
 					assignment_suffix->subf, assignment_suffix->subf->subf,
 					type, context) || assignment_suffix->next != end) return false;
-			while (pointer_count--)
-				if (!type.AppendPointer()) return false;
+			for (stduint index = pointers.Count(); index; --index)
+				if (!type.AppendLayer(pointers[index - 1])) return false;
 			return true;
 		}
 		uni::Nnode* suffix = node->next;
@@ -180,8 +176,8 @@ namespace {
 			suffix = next;
 		}
 		if (suffix != end) return false;
-		while (pointer_count--)
-			if (!type.AppendPointer()) return false;
+		for (stduint index = pointers.Count(); index; --index)
+			if (!type.AppendLayer(pointers[index - 1])) return false;
 		return true;
 	}
 
@@ -200,6 +196,29 @@ namespace {
 		return true;
 	}
 
+}
+
+bool ParsePointerPrefix(const uni::Nnode*& current, const uni::Nnode* end,
+	uni::Vector<FrontendCTypeLayer>& pointers) {
+	while (current != end && current && current->type == tok_symbol && current->addr) {
+		stduint stars = 0;
+		while (current->addr[stars] == '*') stars++;
+		if (!stars || current->addr[stars]) break;
+		if (stars > FrontendCType::MaxTypeLayers - pointers.Count()) return false;
+		while (stars--) {
+			FrontendCTypeLayer layer;
+			layer.kind = FrontendCTypeLayerKind::Pointer;
+			if (!pointers.Append(layer)) return false;
+		}
+		current = current->next;
+		// C99 6.7.3: repeated qualifiers on the same type have the same effect as one.
+		while (current != end && current && current->type == tok_identy &&
+			current->addr && !StrCompare(current->addr, "const")) {
+			pointers[pointers.Count() - 1].qualifiers.is_const = true;
+			current = current->next;
+		}
+	}
+	return true;
 }
 
 bool ParseDeclarator(uni::Nnode* node, FrontendCType& type,

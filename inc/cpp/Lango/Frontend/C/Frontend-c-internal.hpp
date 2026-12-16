@@ -127,10 +127,12 @@ struct FrontendCType {
 
 	FrontendCIntegerRank integer_rank = FrontendCIntegerRank::Int;
 	FrontendCScalarKind scalar_kind = FrontendCScalarKind::Integer;
+	bool is_complex = false; // C arithmetic domain; scalar_kind retains component precision.
 	bool is_signed = true;
 	bool is_void = false;
 	bool is_va_list = false; // Built-in para_list; represented by the target ABI.
 	bool is_incomplete = false; // The enum tag was incomplete at this use location.
+	unsigned bit_field_width = 0; // Expression-only width for integer promotions; not part of type identity.
 	FrontendCTypeQualifier base_qualifiers;
 	stduint record_id = 0; // One-based identity in FrontendCTypeInfo::records; zero is scalar.
 	stduint enum_id = 0; // One-based identity in FrontendCTypeInfo::enums; zero is not enum.
@@ -160,16 +162,25 @@ struct FrontendCType {
 		return enum_id != 0 && !layer_count;
 	}
 	bool IsInteger() const {
-		return scalar_kind == FrontendCScalarKind::Integer && !is_void &&
+		return scalar_kind == FrontendCScalarKind::Integer && !is_complex && !is_void &&
 			!record_id && !layer_count;
 	}
 	bool IsFloating() const {
 		return (scalar_kind == FrontendCScalarKind::Float ||
 			scalar_kind == FrontendCScalarKind::Double ||
 			scalar_kind == FrontendCScalarKind::LongDouble) && !is_void &&
-			!record_id && !layer_count;
+			!record_id && !layer_count && !is_complex;
 	}
-	bool IsArithmetic() const { return IsInteger() || IsFloating(); }
+	bool IsComplex() const {
+		return is_complex && !is_void && !record_id && !layer_count;
+	}
+	FrontendCType RealType() const {
+		FrontendCType result = *this;
+		result.is_complex = false;
+		result.RemoveTopLevelQualifier();
+		return result;
+	}
+	bool IsArithmetic() const { return IsInteger() || IsFloating() || IsComplex(); }
 	bool IsVaList() const { return is_va_list && !layer_count; }
 	bool IsScalar() const { return IsArithmetic() || IsPointer(); }
 	bool AppendLayer(const FrontendCTypeLayer& layer) {
@@ -214,6 +225,7 @@ struct FrontendCType {
 	}
 	bool HasSameShape(const FrontendCType& other) const {
 		if (integer_rank != other.integer_rank || scalar_kind != other.scalar_kind ||
+			is_complex != other.is_complex ||
 			is_signed != other.is_signed ||
 			is_void != other.is_void || is_va_list != other.is_va_list ||
 			record_id != other.record_id ||
@@ -230,6 +242,7 @@ struct FrontendCType {
 	}
 	bool HasCompatibleShape(const FrontendCType& other) const {
 		if (integer_rank != other.integer_rank || scalar_kind != other.scalar_kind ||
+			is_complex != other.is_complex ||
 			is_signed != other.is_signed ||
 			is_void != other.is_void || is_va_list != other.is_va_list ||
 			record_id != other.record_id ||
@@ -275,6 +288,12 @@ struct FrontendCType {
 	}
 	bool IsConstObject() const {
 		return layer_count ? layers[0].qualifiers.is_const : base_qualifiers.is_const;
+	}
+	// Remove object qualifiers while preserving qualifiers on all nested type levels.
+	void RemoveTopLevelQualifier() {
+		FrontendCTypeQualifier& qualifiers = layer_count ?
+			layers[0].qualifiers : base_qualifiers;
+		qualifiers = {};
 	}
 	bool HasIncompleteArray() const {
 		for (stduint index = 0; index < layer_count &&
@@ -491,12 +510,14 @@ struct FrontendCFunctionDeclaration {
 	bool has_prototype = false;
 	bool is_definition = false;
 	bool is_inline = false;
+	bool is_weak = false;
 };
 
 // Associates one declaration node with its C storage-class specifier.
 struct FrontendCStorageNode {
 	const uni::Nnode* node = nullptr;
 	FrontendCStorageClass storage_class = FrontendCStorageClass::None;
+	bool is_weak = false;
 };
 
 // One typedef name in the ordinary identifier namespace.
@@ -550,8 +571,10 @@ struct FrontendCGotoControl {
 };
 
 // Type information collected before generic operator parsing rearranges nodes.
+struct FrontendCSourceMap;
 struct FrontendCTypeInfo {
 	FrontendCStandard standard = FrontendCLatestStandard;
+	const FrontendCSourceMap* source_map = nullptr;
 	uni::Vector<FrontendCTypedNode> nodes;
 	uni::Vector<FrontendCStorageNode> storage_nodes;
 	uni::Vector<FrontendCFunctionType> function_types;
@@ -573,8 +596,10 @@ struct FrontendCTypeInfo {
 	void AddFunctionTypeNode(const uni::Nnode* node, stduint function_type_id);
 	stduint FindFunctionTypeNode(const uni::Nnode* node) const;
 	const FrontendCFunctionType* GetFunctionType(stduint function_type_id) const;
-	void AddStorage(const uni::Nnode* node, FrontendCStorageClass storage_class);
+	void AddStorage(const uni::Nnode* node, FrontendCStorageClass storage_class,
+		bool is_weak = false);
 	FrontendCStorageClass FindStorage(const uni::Nnode* node) const;
+	bool IsWeak(const uni::Nnode* node) const;
 	const FrontendCFunctionDeclaration* FindFunction(
 		const uni::Nnode* node) const;
 	const FrontendCTypedef* FindTypedef(const char* name,
@@ -648,6 +673,8 @@ struct FrontendCSourceMap {
 	const uni::String* Find(stduint id) const {
 		return id && id <= sources.Count() ? &sources.begin()[id - 1].file : nullptr;
 	}
+	bool Precedes(stduint left_source, stduint left_row, stduint left_column,
+		stduint right_source, stduint right_row, stduint right_column) const;
 };
 
 // Diagnostic destination and source identity shared by C frontend phases.
@@ -684,6 +711,8 @@ namespace frontend_c_detail {
 	FrontendCType PromoteIntegerType(FrontendCType type,
 		const FrontendCTargetInfo& target);
 	FrontendCType CommonIntegerType(FrontendCType left, FrontendCType right,
+		const FrontendCTargetInfo& target);
+	FrontendCType CommonArithmeticType(FrontendCType left, FrontendCType right,
 		const FrontendCTargetInfo& target);
 	bool ConvertNumericConstant(NumericConstant& value,
 		const FrontendCType& destination, const FrontendCTargetInfo& target);
@@ -735,6 +764,9 @@ namespace frontend_c_detail {
 	bool ParseTypeName(const uni::Nnode* node, FrontendCType& type,
 		const FrontendCTargetInfo& target, const FrontendCTypeInfo& type_info,
 		const uni::Nnode* end = nullptr);
+	// Read pointer layers and their qualifiers in source order without changing syntax nodes.
+	bool ParsePointerPrefix(const uni::Nnode*& current, const uni::Nnode* end,
+		uni::Vector<FrontendCTypeLayer>& pointers);
 	// Parse one normalized declarator using function suffixes prepared earlier.
 	bool ParseDeclarator(uni::Nnode* node, FrontendCType& type,
 		uni::Nnode*& identifier, const FrontendCTargetInfo& target,

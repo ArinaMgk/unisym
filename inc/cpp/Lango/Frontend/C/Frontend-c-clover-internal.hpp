@@ -39,6 +39,9 @@ struct LoweredValue {
 	stduint runtime_shape_id = 0; // One-based runtime array-shape identity.
 	stduint runtime_dimension = 0; // Current array dimension within the shape.
 	bool is_register_object = false; // Source address restrictions; independent of physical allocation.
+	bool is_bit_field = false; // The storage view is a bit-field, not a byte-addressable object.
+	unsigned bit_offset = 0; // Starting bit within the first addressed byte.
+	Value imaginary = {}; // Second SSA component for a complex rvalue; value stores the real part.
 };
 
 // Associates a source identifier with its object address.
@@ -57,6 +60,7 @@ struct LocalValue {
 	stduint global_index = 0; // One-based module global index for block static storage.
 	bool is_external_alias = false; // Block-scope extern name bound to a module object.
 	bool is_variable_length = false; // The object itself is a variable-length array.
+	bool is_function_name = false; // The implicit const character array __func__.
 	bool address_ready = false; // The declaration point has produced the object address.
 	bool active = false;
 	bool is_register_object = false;
@@ -124,6 +128,7 @@ struct FrontendCFunction {
 	bool has_prototype = true;
 	bool has_definition = false;
 	bool is_inline = false;
+	SymbolBinding binding = SymbolBinding::Strong;
 	stduint module_index = 0; // One-based Clover declaration or definition index.
 	Linkage linkage = Linkage::External;
 	bool file_scope_visible = true;
@@ -144,6 +149,7 @@ struct FrontendCGlobal {
 	stduint alignment = 0;
 	stduint module_index = 0; // One-based Clover global declaration or definition index.
 	Linkage linkage = Linkage::External;
+	SymbolBinding binding = SymbolBinding::Strong;
 	bool has_definition = false;
 	bool has_provisional_array_bound = false;
 	bool file_scope_visible = true;
@@ -156,6 +162,7 @@ struct StaticInitializerContext {
 	const uni::Vector<LocalValue>* locals = nullptr;
 	const uni::Vector<FrontendCFunction>* functions = nullptr;
 	unsigned* next_compound_literal = nullptr;
+	unsigned* next_string_literal = nullptr;
 	bool file_scope = false;
 };
 
@@ -166,6 +173,22 @@ struct StaticScalarInitializer {
 	uni::String symbol;
 	stdsint addend = 0;
 };
+
+// Typed components of a complex constant; each component may contain binary128 bits.
+struct ComplexConstant {
+	FrontendCType type;
+	stdsint real = 0;
+	stdsint real_high = 0;
+	stdsint imaginary = 0;
+	stdsint imaginary_high = 0;
+};
+
+bool EvaluateComplexConstant(const uni::Nnode* node,
+	const FrontendCTargetInfo& target, const FrontendCTypeInfo& type_info,
+	ComplexConstant& value);
+bool ConvertComplexConstant(ComplexConstant& value, const FrontendCType& destination,
+	const FrontendCTargetInfo& target);
+bool IsComplexBuiltin(const char* name);
 
 // One block-scope enumerator activated in source order while lowering a function.
 struct FrontendCLocalConstant {
@@ -184,6 +207,10 @@ bool ParseLongDoubleConstant(const char* text, stdsint& low, stdsint& high);
 bool ParseCharacterLiteral(const char* text, const FrontendCTargetInfo& target,
 	stdsint& value);
 bool DecodeCString(const char* text, uni::Vector<stdsint>& bytes);
+bool CreateStringLiteralObject(Module& module, const uni::Nnode* node,
+	const FrontendCTargetInfo& target, unsigned& next_string_literal,
+	const FrontendCDiagnostics& diagnostics, uni::String& symbol,
+	FrontendCType& type);
 bool IsCharacterArray(const FrontendCType& type);
 uni::Nnode* FindStringArrayInitializer(uni::Nnode* initializer);
 bool CompleteArrayTypeFromInitializer(FrontendCType& type,
@@ -260,6 +287,8 @@ private:
 	const FrontendCDebugInfo* debug_info = nullptr;
 	const FrontendCDiagnostics* diagnostics = nullptr;
 	unsigned* next_string_literal = nullptr;
+	uni::String function_name_symbol;
+	bool function_name_object_created = false;
 	uint32 debug_file_id = 0;
 	bool failed = false;
 
@@ -291,6 +320,9 @@ private:
 		const uni::Nnode* source);
 	Value EmitLoad(Type type, Value address, stduint alignment);
 	void EmitStore(Value value, Value address, stduint alignment);
+	Value NormalizeBitFieldValue(Value value, const FrontendCType& type);
+	Value ReadLValue(const LoweredValue& object);
+	Value WriteLValue(const LoweredValue& object, Value value);
 	bool EmitRecordCopy(Value destination, stduint destination_alignment,
 		Value source, stduint source_alignment, const FrontendCType& type,
 		const uni::Nnode* source_node);
@@ -304,6 +336,7 @@ private:
 	stduint PointerStepAlignment(stduint pointer_alignment,
 		const FrontendCType& pointer_type) const;
 	bool IsModifiableObjectType(const FrontendCType& type) const;
+	FrontendCType FunctionNameType() const;
 	FrontendCType IntType() const;
 	FrontendCType SizeType() const;
 	FrontendCType PointerIntegerType(bool is_signed) const;
@@ -317,6 +350,15 @@ private:
 		const FrontendCType& destination, uni::Nnode* node);
 	LoweredValue ConvertArithmetic(LoweredValue lowered,
 		const FrontendCType& destination, const uni::Nnode* node);
+	LoweredValue ConvertComplex(LoweredValue lowered,
+		const FrontendCType& destination, const uni::Nnode* node);
+	LoweredValue ReadComplex(LoweredValue object);
+	LoweredValue MaterializeComplex(LoweredValue value);
+	void StoreComplex(Value address, stduint alignment, const LoweredValue& value);
+	LoweredValue LowerComplexBinary(const char* operation, LoweredValue left,
+		LoweredValue right, const uni::Nnode* node);
+	LoweredValue LowerComplexBuiltin(uni::Nnode* node);
+	bool ResolveComplexBuiltinType(uni::Nnode* node, FrontendCType& type);
 	FrontendCType PromoteType(FrontendCType type) const;
 	FrontendCType CommonIntegerType(FrontendCType left,
 		FrontendCType right) const;
@@ -324,8 +366,10 @@ private:
 		FrontendCType right) const;
 	bool NormalizeIntegerConstant(stdsint& value,
 		const FrontendCType& type) const;
+	bool IsNullPointerConstant(const uni::Nnode* node) const;
 	bool CommonConditionalType(const FrontendCType& true_type,
-		const FrontendCType& false_type, FrontendCType& result) const;
+		const FrontendCType& false_type, const uni::Nnode* true_node,
+		const uni::Nnode* false_node, FrontendCType& result) const;
 
 	// Value categories, temporary storage, and visible symbol lookup.
 	LoweredValue ToRValue(LoweredValue lowered, const uni::Nnode* node);
@@ -349,6 +393,7 @@ private:
 	Value EmitGlobalAddress(const FrontendCGlobal& global);
 	Value EmitFunctionAddress(const uni::String& name);
 	LoweredValue LowerStringLiteral(uni::Nnode* node);
+	LoweredValue LowerFunctionName();
 
 	// Local declarator collection, activation, initialization, and scope exit.
 	bool PredeclareLocal(const char* name, const FrontendCType& type,
@@ -380,11 +425,13 @@ private:
 	bool LowerVariableLengthArray(LocalValue& local,
 		const FrontendCObjectDeclarator& object);
 	bool InitializeScalar(Value address, const FrontendCType& type,
-		stduint alignment, uni::Nnode* initializer);
+		stduint alignment, uni::Nnode* initializer, unsigned bit_offset = 0);
 	bool InitializeRecordCopy(Value address, const FrontendCType& type,
 		stduint alignment, uni::Nnode* initializer);
 	bool ZeroInitializeObject(Value address, const FrontendCType& type,
-		stduint alignment, const uni::Nnode* source);
+		stduint alignment, const uni::Nnode* source, unsigned bit_offset = 0);
+	bool ZeroInitializeBitFieldStorage(Value address,
+		const FrontendCRecord& record, const uni::Nnode* source);
 	bool InitializeDesignatedAggregate(Value address, const FrontendCType& type,
 		stduint alignment, uni::Vector<uni::Nnode*>& items,
 		const uni::Nnode* source);
@@ -393,9 +440,9 @@ private:
 		const uni::Nnode* source);
 	bool InitializeObjectFromItems(Value address, const FrontendCType& type,
 		stduint alignment, uni::Vector<uni::Nnode*>& items, stduint& cursor,
-		const uni::Nnode* source);
+		const uni::Nnode* source, unsigned bit_offset = 0);
 	bool InitializeObject(Value address, const FrontendCType& type,
-		stduint alignment, uni::Nnode* initializer);
+		stduint alignment, uni::Nnode* initializer, unsigned bit_offset = 0);
 	bool InitializeStatic(LocalValue& local, uni::Nnode* initializer);
 	bool LowerDeclarator(uni::Nnode* node, const uni::Nnode* declaration);
 	void LeaveScope(const uni::Nnode* block);
@@ -405,7 +452,8 @@ private:
 	void AppendCallArguments(uni::Nnode* node,
 		uni::Vector<uni::Nnode*>& arguments);
 	LoweredValue LowerCall(uni::Nnode* node, uni::Nnode* callee_node = nullptr,
-		uni::Nnode* argument_node = nullptr);
+		uni::Nnode* argument_node = nullptr,
+		LoweredValue* resolved_callee = nullptr);
 	LoweredValue LowerVaBuiltin(uni::Nnode* node);
 	LoweredValue LowerSubscriptOperands(LoweredValue left,
 		uni::Nnode* left_node, uni::Nnode* right_node, uni::Nnode* node);
@@ -424,6 +472,7 @@ private:
 	LoweredValue LowerIncrement(uni::Nnode* operand, bool increment,
 		bool return_updated);
 	bool ResolveExpressionType(uni::Nnode* node, FrontendCType& type);
+	bool IsBitFieldDesignator(uni::Nnode* node);
 	bool IsRegisterObject(uni::Nnode* node);
 	bool CheckRegisterAddresses(uni::Nnode* node);
 	stdsint SizeOf(const FrontendCType& type) const;
@@ -464,6 +513,7 @@ private:
 		uni::Vector<StatementAtom>& atoms, stduint& index);
 	bool LowerStatement(uni::Vector<StatementAtom>& atoms, stduint& index);
 	bool LowerBlock(uni::Nnode* block);
+	bool InitializeFunctionName(const uni::Nnode* body);
 	bool InitializeParameters(uni::Nnode* parameter_node,
 		const uni::Nnode* body);
 

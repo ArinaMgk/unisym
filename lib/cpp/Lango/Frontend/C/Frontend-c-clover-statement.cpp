@@ -332,6 +332,7 @@ namespace clover::frontend_c_internal {
 		context.globals = visible_globals;
 		context.locals = &locals;
 		context.functions = visible_functions;
+		context.next_string_literal = next_string_literal;
 		context.file_scope = false;
 		Global global = module->globals[local.global_index - 1];
 		global.initializer = 0;
@@ -342,7 +343,7 @@ namespace clover::frontend_c_internal {
 		global.initializer_fragments.Clear();
 		bool initialized = false;
 		uni::lango::frontend_c_detail::ConstantFailure failure;
-		if (local.type.IsArray() || local.type.IsRecord()) {
+		if (local.type.IsArray() || local.type.IsRecord() || local.type.IsComplex()) {
 			initialized = BuildStaticObjectInitializer(global, local.type,
 				initializer, *target, *type_info, *visible_constants,
 				*diagnostics, context);
@@ -488,6 +489,10 @@ namespace clover::frontend_c_internal {
 				return Error("incompatible function return type", expression).valid;
 		}
 		if (!lowered.valid) return false;
+		if (return_type.IsComplex()) {
+			lowered = MaterializeComplex(lowered);
+			if (!lowered.valid) return false;
+		}
 		if (return_type.IsRecord() && dynamic_allocations.Count()) {
 			LoweredValue temporary = CreateTemporaryStorage(return_type);
 			if (!temporary.valid || !EmitRecordCopy(temporary.value,
@@ -499,7 +504,7 @@ namespace clover::frontend_c_internal {
 		}
 		Instruction instruction;
 		instruction.opcode = Opcode::Ret;
-		instruction.by_value_return = return_type.IsRecord();
+		instruction.by_value_return = return_type.IsRecord() || return_type.IsComplex();
 		instruction.type = instruction.by_value_return ? Type::Ptr :
 			CloverType(return_type);
 		if (instruction.by_value_return) {
@@ -591,7 +596,8 @@ namespace clover::frontend_c_internal {
 		SwitchContext& context, bool collect) {
 		if (index >= atoms.Count())
 			return Error("control statement requires a body", nullptr).valid;
-		uni::Nnode* node = atoms.begin()[index++].node;
+		StatementAtom atom = atoms.begin()[index++];
+		uni::Nnode* node = atom.node;
 		if (!node) return Error("missing statement", node).valid;
 
 		if (node->type == ToToken(FrontendCToken::Case) ||
@@ -629,7 +635,9 @@ namespace clover::frontend_c_internal {
 			return true;
 		}
 		if (node->type == ToToken(FrontendCToken::Return) && !node->subf) {
-			if (index < atoms.Count()) index++;
+			if (index >= atoms.Count() || atoms.begin()[index].source != atom.source)
+				return Error("return requires a value", node).valid;
+			index++;
 			return true;
 		}
 		return true;
@@ -1061,7 +1069,8 @@ namespace clover::frontend_c_internal {
 		if (node->type == ToToken(FrontendCToken::Return)) {
 			bool success;
 			if (node->subf) success = EmitReturnExpression(node->subf);
-			else if (index < atoms.Count())
+			else if (index < atoms.Count() &&
+				atoms.begin()[index].source == atom.source)
 				success = EmitReturnExpression(atoms.begin()[index++].node);
 			else success = Error("return requires a value", node).valid;
 			if (success) AttachSource(first_instruction, atom.source);
@@ -1123,7 +1132,14 @@ namespace clover::frontend_c_internal {
 			LocalValue* local = FindDeclaredLocal(
 				parameter_node->addr, parameter_node);
 			if (!local) return Error("invalid function parameter", parameter_node).valid;
-			if (type.IsRecord()) {
+			if (type.IsComplex()) {
+				if (index >= function->parameters.Count() || !function->parameters.begin()[index].by_value)
+					return Error("invalid complex parameter", parameter_node).valid;
+				LoweredValue argument = { function->parameters.begin()[index++].value,
+					true, type, false, TypeAlignment(type), true };
+				StoreComplex(local->address, local->alignment, ReadComplex(argument));
+			}
+			else if (type.IsRecord()) {
 				if (index >= function->parameters.Count())
 					return Error("invalid record parameter", parameter_node).valid;
 				if (function->parameters.begin()[index].by_value) {
@@ -1199,6 +1215,7 @@ namespace clover::frontend_c_internal {
 	bool FunctionBuilder::Lower(uni::Nnode* body, uni::Nnode* parameters) {
 		if (!CollectLabels(body ? body->subf : nullptr)) return false;
 		if (!InitializeParameters(parameters, body)) return false;
+		if (!InitializeFunctionName(body)) return false;
 		if (!PredeclareBlock(body)) return false;
 		if (!LowerBlock(body)) return false;
 		if (return_type.IsVoid() && !BlockTerminated()) {
@@ -1207,6 +1224,40 @@ namespace clover::frontend_c_internal {
 			instruction.type = Type::Void;
 			CurrentBlock().instructions.Append(instruction);
 		}
+		return true;
+	}
+
+	bool FunctionBuilder::InitializeFunctionName(const uni::Nnode* body) {
+		for (const LocalValue& local : locals)
+			if (local.scope == body &&
+				!StrCompare(local.name.reference(), "__func__"))
+				return Error("parameter conflicts with __func__", body).valid;
+		for (const FrontendCOrdinaryName& ordinary : type_info->ordinary_names)
+			if (ordinary.scope == body &&
+				!StrCompare(ordinary.name.reference(), "__func__")) {
+				diagnostics->Report(DiagnosticStage::Semantic,
+					"declaration conflicts with implicit __func__",
+					ordinary.declaration);
+				failed = true;
+				return false;
+			}
+		for (const FrontendCTypedef& alias : type_info->typedefs)
+			if (alias.scope == body &&
+				!StrCompare(alias.name.reference(), "__func__")) {
+				diagnostics->Report(DiagnosticStage::Semantic,
+					"typedef conflicts with implicit __func__",
+					alias.declaration);
+				failed = true;
+				return false;
+			}
+		LocalValue local;
+		local.name = "__func__";
+		local.type = FunctionNameType();
+		local.alignment = 1;
+		local.scope = body;
+		local.is_function_name = true;
+		local.active = true;
+		locals.Append(local);
 		return true;
 	}
 }

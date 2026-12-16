@@ -13,7 +13,8 @@ DEFS=-D$(MAC) -D__BITS__=64 -D_DEBUG -l$(OS)
 ifeq ($(OS),l64d)
 DSTPATH=$(ubinpath)/AMD64/Lin64
 else
-DSTPATH=$(ubinpath)
+DSTPATH=$(ubinpath)/AMD64/Win64
+OS=w64d
 endif
 
 CXXFLAGS=$(DEFS)

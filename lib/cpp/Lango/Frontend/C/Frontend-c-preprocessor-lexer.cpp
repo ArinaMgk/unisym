@@ -77,7 +77,13 @@ namespace {
 		uni::Vector<SourceCharacter>& characters) {
 		stduint row = 1;
 		stduint column = 1;
-		for (stduint index = 0; index < source.getByteCount();) {
+		stduint index = 0;
+		// BOM
+		if (source.getByteCount() >= 3 &&
+			(byte)source[0] == 0xEF &&
+			(byte)source[1] == 0xBB &&
+			(byte)source[2] == 0xBF) index = 3;
+		for (; index < source.getByteCount();) {
 			char character = source[index];
 			if (character == '\\' && index + 1 < source.getByteCount() &&
 				(source[index + 1] == '\n' || source[index + 1] == '\r')) {

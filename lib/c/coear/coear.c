@@ -42,3 +42,78 @@ coe_const(coezero,       "+0", "+0")
 coe_const(coetwo,        "+2", "+0")
 coe_const(coefour,       "+4", "+0")
 const coe coehalf = { .coff = "+1", .divr = "+2", .expo = "+0" };
+
+void CoeInit()
+{
+	_aflaga_init();
+	aflaga.signsym = 1;
+}
+coe* CoeNew(const char* coff, const char* expo, const char* divr)
+{
+	coe* elm; memalloc(elm, sizeof(coe));
+	elm->coff = StrHeap(coff);
+	elm->expo = StrHeap(expo);
+	elm->divr = StrHeap(divr);
+	return elm;
+}
+
+coe* CoeRst(coe* dest, char* coff, char* expo, char* divr)
+{
+	srs(dest->coff, coff);
+	srs(dest->expo, expo);
+	srs(dest->divr, divr);
+	return dest;
+}
+void CoeDel(coe* elm)
+{
+	memfree(elm->coff);
+	memfree(elm->expo);
+	memfree(elm->divr);
+	memfree(elm);
+}
+
+
+coe* CoeCpy(const coe* obj)
+{
+	coe* ret = malcof(coe);
+	ret->coff = StrHeap(obj->coff);
+	ret->expo = StrHeap(obj->expo);
+	ret->divr = StrHeap(obj->divr);
+	ret->symb = obj->symb;
+	return ret;
+}
+
+// constant
+coe* CoeE()
+{
+	coe* co = CoeCpy(&coeone);
+	return CoeExp(co);
+}
+coe* CoePi()
+{
+	return CoeCpy(&coepi);
+
+	// take use of ARCTAN
+	coe* conum = CoeCpy(&coeone);
+	CoeAtan(conum);// CoeTaylor(conum, TaylorDptr[4], 0, _DIG_CUT);
+	CoeMul(conum, &coetwo);
+	CoeMul(conum, &coetwo);
+	CoeDig(conum, show_precise, 2);
+	return conum;
+}
+
+int CoeIsINF(const coe* co)
+{
+	return (co->coff[1] != '0') && (co->divr[1] == '0');
+}
+int CoeIsNAN(const coe* co)
+{
+	return (co->coff[1] == '0') && (co->divr[1] == '0');
+}
+
+// property
+
+int CoeSgn(const coe* dest)
+{
+	return CoeCmp(dest, &coezero);
+}

@@ -144,4 +144,23 @@ endo:
 	CoeCtz(dest);
 	return dest;
 }
+
+coe* CoeExp(coe* dest)// e
+{
+	CoeTaylor(dest, _CDETayFunc_Exp, 0, _DIG_CUT);
+	return dest;
+}
+
+coe* CoeSin(coe* dest)
+{
+	return CoeTaylor(dest, _CDETayFunc_Sin , &coe2pi, _DIG_CUT);
+}
+
+
+coe* CoeCos(coe* dest)
+{
+	return CoeTaylor(dest, _CDETayFunc_Cos, &coe2pi, _DIG_CUT);
+}
+
+
 #endif

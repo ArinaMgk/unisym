@@ -4,34 +4,33 @@
 
 // ---- TYPE
 // size_t よ system/
-//{} FILE
-//{} fpos_t
+// FILE
 #if defined(_ACCM) || defined(_MCCA)
 typedef struct __mcca_FILE FILE;
-typedef sint64 fpos_t;
+#else
+struct FILE;
+typedef struct FILE FILE;
 #endif
+typedef sint64 fpos_t;
 
 // ---- MACRO
 //   NULL よ archit.h
 //{} _IOFBF
 //{} _IOLBF
 //{} _IONBF
-//{} BUFSIZ
-//{} EOF
-//{} FOPEN_MAX
-//{} FILENAME_MAX
-//{} L_tmpnam
-//{} SEEK_CUR
-//{} SEEK_END
-//{} SEEK_SET
-//{} TMP_MAX
-#if defined(_ACCM) || defined(_MCCA)
+
 #ifndef BUFSIZ
 #define BUFSIZ 1024
 #endif
+
 #ifndef EOF
 #define EOF (-1)
 #endif
+
+//{} FOPEN_MAX
+//{} FILENAME_MAX
+//{} L_tmpnam
+
 #ifndef SEEK_CUR
 #define SEEK_CUR 1
 #endif
@@ -41,11 +40,13 @@ typedef sint64 fpos_t;
 #ifndef SEEK_SET
 #define SEEK_SET 0
 #endif
-#endif
+
+//{} TMP_MAX
+
 //よ _STD_SRC_t
-//   stderr
-//   stdin
-//   stdout
+_ESYM_C FILE* stderr;
+_ESYM_C FILE* stdin;
+_ESYM_C FILE* stdout;
 
 // ---- FUNCTION
 
@@ -57,16 +58,16 @@ _ESYM_C int renameat(int source_fd, const char* source, int destination_fd, cons
 //{} char* tmpnam(char* s);
 
 // ---- { File access } ----
-//{} int fclose(FILE* stream);
-//{} int fflush(FILE* stream);
-//{} FILE* fopen(const char* restrict filename, const char* restrict mode);
+_ESYM_C int fclose(FILE* stream);
+_ESYM_C int fflush(FILE* stream);
+_ESYM_C FILE* fopen(const char* /*restrict*/ filename, const char* /*restrict*/ mode);
 //{} FILE* freopen(const char* restrict filename, const char* restrict mode, FILE* restrict //{} stream);
 //{} void setbuf(FILE* restrict stream, char* restrict buf);
 //{} int setvbuf(FILE* restrict stream, char* restrict buf, int mode, size_t size);
 
 // ---- { Formatted input/output } ----
-//{} int fprintf(FILE restrict stream, const char restrict format, ...);
-//{} int fscanf(FILE restrict stream, const char restrict format, ...);
+_ESYM_C int fprintf(FILE* /*restrict*/ stream, const char* /*restrict*/ format, ...);
+//{} int fscanf(FILE* /*restrict*/ stream, const char* /*restrict*/ format, ...);
 
 _ESYM_C
 int printf(const char* /*restrict*/ format, ...);
@@ -79,7 +80,7 @@ int printf(const char* /*restrict*/ format, ...);
 
 
 //{} int sscanf(const char* restrict s, const char* restrict format, ...);
-//{} int vfprintf(FILE* restrict stream, const char* restrict format, va_list arg);
+_ESYM_C int vfprintf(FILE* /*restrict*/ stream, const char* /*restrict*/ format, va_list arg);
 //{} int vfscanf(FILE* restrict stream, const char* restrict format, va_list arg);
 
 // int vprintf(const char* restrict format, va_list arg);
@@ -100,14 +101,14 @@ int printf(const char* /*restrict*/ format, ...);
 //{} int vsscanf(const char* restrict s, const char* restrict format, va_list arg);
 
 // ---- { Character input/output } ----
-//{} int fgetc(FILE* stream);
-//{} char* fgets(char* restrict s, int n, FILE* restrict stream);
-//{} int fputc(int c, FILE* stream);
-//{} int fputs(const char* restrict s, FILE* restrict stream);
-//{} int getc(FILE* stream);
-//{} int getchar(void);
-//{} char* gets(char* s);
-//{} int putc(int c, FILE* stream);
+_ESYM_C int fgetc(FILE* stream);
+_ESYM_C char* fgets(char* /*restrict*/ s, int n, FILE* /*restrict*/ stream);
+_ESYM_C int fputc(int c, FILE* stream);
+_ESYM_C int fputs(const char* /*restrict*/ s, FILE* /*restrict*/ stream);
+_ESYM_C int getc(FILE* stream);
+_ESYM_C int getchar(void);
+_ESYM_C char* gets(char* s);
+_ESYM_C int putc(int c, FILE* stream);
 
 // int putchar(int c);
 #define putchar outc
@@ -119,44 +120,15 @@ int puts(const char* s);
 //{} int ungetc(int c, FILE* stream);
 
 // ---- { Direct input/output } ----
-//{} size_t fread(void* restrict ptr, size_t size, size_t nmemb, FILE* restrict stream);
-//{} size_t fwrite(const void* restrict ptr, size_t size, size_t nmemb, FILE* restrict stream);
+_ESYM_C size_t fread(void* /*restrict*/ ptr, size_t size, size_t nmemb, FILE* /*restrict*/ stream);
+_ESYM_C size_t fwrite(const void* /*restrict*/ ptr, size_t size, size_t nmemb, FILE* /*restrict*/ stream);
 
 // ---- { File positioning } ----
-//{} int fgetpos(FILE* restrict stream, fpos_t* restrict pos);
-//{} int fseek(FILE* stream, long offset, int whence);
-//{} int fsetpos(FILE* stream, const fpos_t* pos);
-//{} long int ftell(FILE* stream);
-//{} void rewind(FILE* stream);
-
-#if defined(_ACCM) || defined(_MCCA)
-#ifdef __cplusplus
-extern "C" {
-#endif
-	extern FILE* stderr;
-	extern FILE* stdin;
-	extern FILE* stdout;
-
-int fclose(FILE* stream);
-int fflush(FILE* stream);
-FILE* fopen(const char* filename, const char* mode);
-int fprintf(FILE* stream, const char* format, ...);
-int fgetc(FILE* stream);
-char* fgets(char* s, int n, FILE* stream);
-int fputc(int c, FILE* stream);
-int fputs(const char* s, FILE* stream);
-size_t fread(void* ptr, size_t size, size_t nmemb, FILE* stream);
-size_t fwrite(const void* ptr, size_t size, size_t nmemb, FILE* stream);
-int fgetpos(FILE* stream, fpos_t* pos);
-int fseek(FILE* stream, long offset, int whence);
-int fsetpos(FILE* stream, const fpos_t* pos);
-long int ftell(FILE* stream);
-int vfprintf(FILE* stream, const char* format, para_list arg);
-void rewind(FILE* stream);
-#ifdef __cplusplus
-}
-#endif
-#endif
+_ESYM_C int fgetpos(FILE* /*restrict*/ stream, fpos_t* /*restrict*/ pos);
+_ESYM_C int fseek(FILE* stream, long offset, int whence);
+_ESYM_C int fsetpos(FILE* stream, const fpos_t* pos);
+_ESYM_C long int ftell(FILE* stream);
+_ESYM_C void rewind(FILE* stream);
 
 // ---- { Error-handling } ----
 //{} void clearerr(FILE* stream);

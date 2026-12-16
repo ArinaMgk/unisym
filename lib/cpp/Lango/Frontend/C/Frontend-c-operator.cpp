@@ -169,12 +169,42 @@ namespace {
 			node->type == ToToken(uni::lango::FrontendCToken::GlobalDeclaration));
 	}
 
+	bool FoldSizeofType(uni::Nchain& syntax_tree, uni::Nnode* node,
+		const uni::lango::FrontendCTargetInfo& target,
+		const uni::lango::FrontendCTypeInfo& type_info) {
+		if (node->type != tok_func || !node->addr ||
+			StrCompare(node->addr, "sizeof") || !node->subf) return false;
+		uni::lango::FrontendCType type;
+		if (!uni::lango::frontend_c_detail::ParseTypeName(
+			node->subf, type, target, type_info) || type.IsVoid() ||
+			type.IsFunction() || type.HasVariablyModifiedType()) return false;
+		stduint bits = type_info.SizeBits(type, target);
+		if (!bits || bits % target.char_bits) return false;
+		stduint size = bits / target.char_bits;
+		char digits[sizeof(stduint) * 3];
+		stduint count = 0;
+		do {
+			digits[count++] = (char)('0' + size % 10);
+			size /= 10;
+		} while (size);
+		uni::String literal;
+		while (count) literal << digits[--count];
+		// Preserve size_t's target-dependent type when folding sizeof before expression parsing.
+		literal += target.data_model == uni::lango::CDataModel::LP64 ? "UL" :
+			target.data_model == uni::lango::CDataModel::LLP64 ? "ULL" : "U";
+		while (node->subf) syntax_tree.Remove(node->subf);
+		srs(node->addr, StrHeap(literal.reference()));
+		node->type = tok_number;
+		return true;
+	}
+
 	bool ClassifyCastList(uni::Nchain& syntax_tree, uni::Nnode* node,
 		const uni::lango::FrontendCDiagnostics& diagnostics,
 		const uni::lango::FrontendCTargetInfo& target,
 		uni::lango::FrontendCTypeInfo& type_info) {
 		for (; node; node = node->next) {
 			if (IsPreparedDeclaration(node)) continue;
+			if (FoldSizeofType(syntax_tree, node, target, type_info)) continue;
 			if (node->subf && !ClassifyCastList(syntax_tree, node->subf,
 				diagnostics, target, type_info)) return false;
 			if (node->type != tok_func || node->addr || !node->subf) continue;
@@ -210,6 +240,33 @@ namespace {
 	}
 
 	bool ParseCallList(uni::Nchain& syntax_tree, uni::Nnode*& head);
+
+	void NormalizeMemberPostfix(uni::Nchain& syntax_tree, uni::Nnode* node) {
+		if (!node || node->type != tok_func || !node->addr ||
+			(StrCompare(node->addr, "OP@SUFMEMB") &&
+			 StrCompare(node->addr, "OP@SUFMEMP"))) return;
+		uni::Nnode* base = node->subf;
+		uni::Nnode* postfix = base ? base->next : nullptr;
+		if (!postfix || postfix->next || postfix->type != tok_func ||
+			!postfix->addr || (StrCompare(postfix->addr, "OP@SUFADD") &&
+				StrCompare(postfix->addr, "OP@SUFSUB")) ||
+			!postfix->subf || postfix->subf->next) return;
+		uni::Nnode* member = postfix->subf;
+		// C99 6.5.2: p->member++ increments the complete member-access expression.
+		syntax_tree.Exchange(node, postfix);
+		base->next = member;
+		member->left = base;
+		node->subf = postfix;
+		postfix->left = node;
+		postfix->next = nullptr;
+	}
+
+	void NormalizeMemberPostfixList(uni::Nchain& syntax_tree, uni::Nnode* node) {
+		for (; node; node = node->next) {
+			NormalizeMemberPostfix(syntax_tree, node);
+			if (node->subf) NormalizeMemberPostfixList(syntax_tree, node->subf);
+		}
+	}
 
 	bool ParseCallChildren(uni::Nchain& syntax_tree, uni::Nnode* node) {
 		if (IsPreparedDeclaration(node)) return true;
@@ -304,5 +361,6 @@ bool uni::lango::frontend_c_detail::ParseConditionalOperators(
 bool uni::lango::frontend_c_detail::ParseCallExpressions(
 	uni::Nchain& syntax_tree) {
 	uni::Nnode*& root = syntax_tree.RootRef();
+	NormalizeMemberPostfixList(syntax_tree, root);
 	return !root || ParseCallList(syntax_tree, root);
 }

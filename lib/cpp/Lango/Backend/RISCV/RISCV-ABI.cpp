@@ -52,6 +52,47 @@ namespace {
 	}
 	}
 
+	bool AllocateFloatingAggregate(const clover::Module& module,
+		const clover::TypeReference& type, const RISCVTargetInfo& target,
+		RISCVABIArgumentState& state, RISCVABIArgumentLocation& location) {
+		const unsigned flen = FloatRegisterBits(target);
+		const clover::TypeDefinition* definition = type.IsDefined() && !type.IsArray() ?
+			clover::FindTypeDefinition(module, type.defined_name.reference()) : nullptr;
+		if (!flen || !definition || definition->kind != clover::TypeDefinitionKind::Structure)
+			return false;
+		RISCVABIArgumentState candidate = state;
+		RISCVABIArgumentLocation result;
+		unsigned floating_count = 0;
+		// RISC-V psABI 2.2: classify both floating fields before committing registers.
+		for (const clover::TypeMember& member : definition->members) {
+			if (!member.name.getByteCount()) continue;
+			if (result.piece_count == 2 || !member.type.IsScalar() || member.offset_bits % 8)
+				return false;
+			unsigned bits = TypeWidth(member.type.scalar, target);
+			bool floating = member.type.scalar == clover::Type::F32 || member.type.scalar == clover::Type::F64;
+			if (!bits || (floating ? bits > flen : bits > target.bits)) return false;
+			if (member.offset_bits + bits > definition->size_bits) return false;
+			RISCVABIArgumentPiece& piece = result.pieces[result.piece_count++];
+			piece.object_offset = member.offset_bits / 8;
+			piece.size_bytes = (bits + 7) / 8;
+			if (floating) {
+				if (candidate.float_registers >= RISCVABIFloatArgumentRegisters(target.abi)) return false;
+				piece.kind = RISCVABIArgumentPieceKind::FloatRegister;
+				piece.register_index = candidate.float_registers++;
+				floating_count++;
+			}
+			else {
+				if (candidate.integer_registers >= RISCVABIIntegerArgumentRegisters(target.abi)) return false;
+				piece.kind = RISCVABIArgumentPieceKind::IntegerRegister;
+				piece.register_index = candidate.integer_registers++;
+			}
+		}
+		if (!floating_count) return false;
+		state = candidate;
+		location = result;
+		return true;
+	}
+
 	void AllocateIntegerPieces(unsigned count, stduint total_bytes,
 		const RISCVTargetInfo& target, RISCVABIArgumentState& state,
 		bool align_pair, stduint stack_alignment,
@@ -127,6 +168,8 @@ bool RISCVAllocateAggregateArgument(const clover::Module& module,
 	if (!clover::TypeSizeBits(module, type, bits) || !bits) return false;
 	stduint size_bytes = (bits + 7) / 8;
 	if (!size_bytes) return false;
+	if (!force_integer_registers && AllocateFloatingAggregate(module, type, target, state, location))
+		return true;
 	const stduint word_bytes = target.bits / 8;
 	if (size_bytes > word_bytes * 2) {
 		if (!RISCVAllocateArgument(clover::Type::Ptr, target, state,

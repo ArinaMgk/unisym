@@ -37,11 +37,6 @@ namespace clover::frontend_c_internal {
 				!StrCompare(operation, "OP@JNOTEQ");
 		}
 
-		void RemoveTopLevelQualifier(FrontendCType& type) {
-			if (type.layer_count) type.layers[0].qualifiers.is_const = false;
-			else type.base_qualifiers.is_const = false;
-		}
-
 		bool IsObjectType(const FrontendCType& type) {
 			return !type.IsVoid() && !type.IsFunction();
 		}
@@ -59,12 +54,12 @@ namespace clover::frontend_c_internal {
 			if (left_target.IsFunction() || right_target.IsFunction()) {
 				if (!equality || !left_target.IsFunction() ||
 					!right_target.IsFunction()) return false;
-				RemoveTopLevelQualifier(left_target);
-				RemoveTopLevelQualifier(right_target);
+				left_target.RemoveTopLevelQualifier();
+				right_target.RemoveTopLevelQualifier();
 				return left_target.IsCompatible(right_target);
 			}
-			RemoveTopLevelQualifier(left_target);
-			RemoveTopLevelQualifier(right_target);
+			left_target.RemoveTopLevelQualifier();
+			right_target.RemoveTopLevelQualifier();
 			return left_target.IsCompatible(right_target);
 		}
 	}
@@ -300,6 +295,82 @@ namespace clover::frontend_c_internal {
 		CurrentBlock().instructions.Append(instruction);
 	}
 
+	Value FunctionBuilder::NormalizeBitFieldValue(Value value, const FrontendCType& type) {
+		unsigned bits = IntegerBits(type);
+		if (!type.bit_field_width || type.bit_field_width == bits) return value;
+		Type result_type = value.type;
+		if (bits < target->int_bits) {
+			value = EmitConversion(Opcode::ZExt, Type::I32, value);
+			bits = target->int_bits;
+		}
+		Value shift = EmitTypedConst(value.type, bits - type.bit_field_width);
+		value = EmitResult(Opcode::Shl, value.type, value, shift);
+		value = EmitResult(type.is_signed ? Opcode::AShr : Opcode::LShr,
+			value.type, value, shift);
+		return value.type == result_type ? value :
+			EmitConversion(Opcode::Trunc, result_type, value);
+	}
+
+	Value FunctionBuilder::ReadLValue(const LoweredValue& object) {
+		if (!object.is_bit_field)
+			return EmitLoad(CloverType(object.type), object.value, object.alignment);
+		Type type = CloverType(object.type);
+		Type work_type = type == Type::I1 ? Type::I8 : type;
+		Value value = EmitTypedConst(work_type, 0);
+		for (unsigned copied = 0; copied < object.type.bit_field_width;) {
+			unsigned bit = object.bit_offset + copied;
+			unsigned shift = bit % 8;
+			unsigned count = minof(8 - shift, object.type.bit_field_width - copied);
+			Value address = EmitByteOffset(object.value, bit / 8);
+			Value part = EmitLoad(Type::I8, address, 1);
+			if (shift) part = EmitResult(Opcode::LShr, Type::I8,
+				part, EmitTypedConst(Type::I8, shift));
+			part = EmitResult(Opcode::And, Type::I8, part,
+				EmitTypedConst(Type::I8, (1u << count) - 1));
+			if (work_type != Type::I8)
+				part = EmitConversion(Opcode::ZExt, work_type, part);
+			if (copied) part = EmitResult(Opcode::Shl, work_type,
+				part, EmitTypedConst(work_type, copied));
+			value = EmitResult(Opcode::Or, work_type, value, part);
+			copied += count;
+		}
+		if (type == Type::I1) value = EmitConversion(Opcode::Trunc, type, value);
+		return NormalizeBitFieldValue(value, object.type);
+	}
+
+	Value FunctionBuilder::WriteLValue(const LoweredValue& object, Value value) {
+		if (!object.is_bit_field) {
+			EmitStore(value, object.value, object.alignment);
+			return value;
+		}
+		value = NormalizeBitFieldValue(value, object.type);
+		Value work = value.type == Type::I1 ?
+			EmitConversion(Opcode::ZExt, Type::I8, value) : value;
+		for (unsigned copied = 0; copied < object.type.bit_field_width;) {
+			unsigned bit = object.bit_offset + copied;
+			unsigned shift = bit % 8;
+			unsigned count = minof(8 - shift, object.type.bit_field_width - copied);
+			unsigned mask = ((1u << count) - 1) << shift;
+			Value address = EmitByteOffset(object.value, bit / 8);
+			Value part = work;
+			if (copied) part = EmitResult(Opcode::LShr, work.type,
+				part, EmitTypedConst(work.type, copied));
+			if (part.type != Type::I8) part = EmitConversion(Opcode::Trunc, Type::I8, part);
+			if (shift) part = EmitResult(Opcode::Shl, Type::I8,
+				part, EmitTypedConst(Type::I8, shift));
+			if (mask != 255) {
+				part = EmitResult(Opcode::And, Type::I8, part, EmitTypedConst(Type::I8, mask));
+				Value previous = EmitLoad(Type::I8, address, 1);
+				previous = EmitResult(Opcode::And, Type::I8, previous,
+					EmitTypedConst(Type::I8, 255 ^ mask));
+				part = EmitResult(Opcode::Or, Type::I8, previous, part);
+			}
+			EmitStore(part, address, 1);
+			copied += count;
+		}
+		return value;
+	}
+
 	bool FunctionBuilder::EmitRecordCopy(Value destination,
 		stduint destination_alignment, Value source, stduint source_alignment,
 		const FrontendCType& type, const uni::Nnode* source_node) {
@@ -372,11 +443,15 @@ namespace clover::frontend_c_internal {
 		}
 		if (!lowered.valid ||
 			(!lowered.is_lvalue && !lowered.is_address_value)) return lowered;
-		lowered.value = EmitLoad(CloverType(lowered.type), lowered.value,
-			lowered.alignment);
+		if (lowered.type.IsComplex()) return ReadComplex(lowered);
+		lowered.value = ReadLValue(lowered);
+		// C99 6.3.2.1: lvalue conversion removes only the object's top-level qualifiers.
+		lowered.type.RemoveTopLevelQualifier();
 		lowered.is_lvalue = false;
 		lowered.is_address_value = false;
 		lowered.is_register_object = false;
+		lowered.is_bit_field = false;
+		lowered.bit_offset = 0;
 		// Pointer alignment is not encoded in a loaded pointer value yet.
 		lowered.alignment = lowered.type.IsPointer() ? 1 : 0;
 		return lowered;
@@ -402,17 +477,12 @@ namespace clover::frontend_c_internal {
 			if (object_pointer_conversion) lowered.type = destination;
 			return lowered;
 		}
-		if (lowered.type.IsInteger()) {
-			frontend_c_detail::NumericConstant constant;
-			if (frontend_c_detail::EvaluateNumericConstant(node,
-				*target, *type_info, constant, nullptr, false) &&
-				constant.type.IsInteger() && !constant.bits) {
-				FrontendCType integer_type = PointerIntegerType(false);
-				lowered.value = EmitConversion(Opcode::IntToPtr, Type::Ptr,
-					EmitConst(0, integer_type));
-				lowered.type = destination;
-				lowered.is_lvalue = false;
-			}
+		if (lowered.type.IsInteger() && IsNullPointerConstant(node)) {
+			FrontendCType integer_type = PointerIntegerType(false);
+			lowered.value = EmitConversion(Opcode::IntToPtr, Type::Ptr,
+				EmitConst(0, integer_type));
+			lowered.type = destination;
+			lowered.is_lvalue = false;
 		}
 		return lowered;
 	}
@@ -423,6 +493,13 @@ namespace clover::frontend_c_internal {
 		if (!lowered.type.IsScalar()) {
 			Error("condition requires a scalar expression", node);
 			return lowered.value;
+		}
+		if (lowered.type.IsComplex()) {
+			LoweredValue real = { lowered.value, true, lowered.type.RealType(), false };
+			LoweredValue imaginary = { lowered.imaginary, true, lowered.type.RealType(), false };
+			Value real_condition = AsCondition(real, node);
+			Value imaginary_condition = AsCondition(imaginary, node);
+			return EmitResult(Opcode::Or, Type::I1, real_condition, imaginary_condition);
 		}
 		if (lowered.value.type == Type::I1) return lowered.value;
 		Value scalar = lowered.value;
@@ -610,12 +687,27 @@ namespace clover::frontend_c_internal {
 	}
 
 	LoweredValue FunctionBuilder::LowerCall(uni::Nnode* node,
-		uni::Nnode* callee_node, uni::Nnode* argument_node) {
-		LocalValue* local_callee = !callee_node && node->addr ?
+		uni::Nnode* callee_node, uni::Nnode* argument_node,
+		LoweredValue* resolved_callee) {
+		if (!callee_node && !resolved_callee && IsComplexBuiltin(node->addr))
+			return LowerComplexBuiltin(node);
+		if (callee_node && callee_node->type == tok_func && callee_node->addr &&
+			!StrCompare(callee_node->addr, "OP@CAST")) {
+			const FrontendCType* cast_type = type_info->Find(callee_node);
+			if (cast_type && cast_type->IsVoid() && callee_node->subf) {
+				LoweredValue call = LowerCall(node, callee_node->subf,
+					argument_node, resolved_callee);
+				if (!call.valid) return call;
+				return { Value(), true, *cast_type, false };
+			}
+		}
+		LocalValue* local_callee = !resolved_callee && !callee_node && node->addr ?
 			FindLocal(node->addr) : nullptr;
-		LocalFunction* local_function = !callee_node && node->addr && !local_callee ?
+		LocalFunction* local_function = !resolved_callee && !callee_node &&
+			node->addr && !local_callee ?
 			FindLocalFunction(node->addr) : nullptr;
-		const FrontendCFunction* direct = !callee_node && node->addr && !local_callee ?
+		const FrontendCFunction* direct = !resolved_callee && !callee_node &&
+			node->addr && !local_callee ?
 			(local_function ? FindFunctionEntity(node->addr) :
 				FindFunction(node->addr)) : nullptr;
 		LoweredValue indirect;
@@ -630,7 +722,8 @@ namespace clover::frontend_c_internal {
 			is_variadic = direct->is_variadic;
 		}
 		else {
-			if (!callee_node) {
+			if (resolved_callee) indirect = *resolved_callee;
+			else if (!callee_node) {
 				LocalValue* local = local_callee;
 				if (local) indirect = { local->address, true, local->type, true,
 					local->alignment };
@@ -660,7 +753,9 @@ namespace clover::frontend_c_internal {
 			is_variadic = signature->is_variadic;
 		}
 		uni::Vector<uni::Nnode*> arguments;
-		AppendCallArguments(argument_node ? argument_node : node->subf, arguments);
+		AppendCallArguments(resolved_callee ? argument_node :
+			(argument_node ? argument_node :
+				node->type == ToToken(FrontendCToken::CallExpression) ? nullptr : node->subf), arguments);
 		if (has_prototype &&
 			(arguments.Count() < parameter_types->Count() ||
 			(!is_variadic && arguments.Count() != parameter_types->Count())))
@@ -668,7 +763,7 @@ namespace clover::frontend_c_internal {
 
 		Instruction instruction;
 		instruction.opcode = Opcode::Call;
-		instruction.by_value_return = return_type.IsRecord();
+		instruction.by_value_return = return_type.IsRecord() || return_type.IsComplex();
 		instruction.type = instruction.by_value_return ? Type::Ptr :
 			CloverType(return_type);
 		if (instruction.by_value_return) {
@@ -689,6 +784,17 @@ namespace clover::frontend_c_internal {
 			if (has_prototype && index < parameter_types->Count()) {
 				const FrontendCType& parameter_type =
 					parameter_types->begin()[index];
+				if (parameter_type.IsComplex()) {
+					argument = MaterializeComplex(ConvertArithmetic(argument, parameter_type, argument_node));
+					if (!argument.valid) return argument;
+					CallArgument call_argument;
+					call_argument.value = argument.value;
+					call_argument.by_value = true;
+					call_argument.object_type = CloverObjectTypeFor(parameter_type, *target, *type_info);
+					instruction.operands.Append(argument.value);
+					instruction.call_arguments.Append(call_argument);
+					continue;
+				}
 				if (parameter_type.IsRecord()) {
 					if ((!argument.is_lvalue && !argument.is_address_value) ||
 						!parameter_type.IsSame(argument.type))
@@ -700,7 +806,7 @@ namespace clover::frontend_c_internal {
 						record->members.Count() && record->members.Count() <= 2;
 					bool has_float = false;
 					if (flatten) for (const FrontendCRecordMember& member : record->members) {
-						if (member.is_bit_field || !member.type.IsArithmetic() || member.type.IsArray() ||
+						if (member.is_bit_field || !member.type.IsArithmetic() || member.type.IsComplex() || member.type.IsArray() ||
 							member.type.scalar_kind == FrontendCScalarKind::LongDouble) {
 							flatten = false;
 							break;
@@ -745,9 +851,12 @@ namespace clover::frontend_c_internal {
 			else {
 				argument = ToRValue(argument, argument_node);
 				if (!argument.valid) return argument;
+				if (argument.type.IsComplex())
+					return Error("complex variadic arguments are not supported yet", argument_node);
 				if (argument.type.IsInteger())
 				argument = ConvertInteger(argument, PromoteType(argument.type), argument_node);
-				else if (argument.type.scalar_kind == FrontendCScalarKind::Float) {
+				else if (argument.type.IsFloating() &&
+					argument.type.scalar_kind == FrontendCScalarKind::Float) {
 				FrontendCType promoted;
 				promoted.scalar_kind = FrontendCScalarKind::Double;
 				argument = ConvertArithmetic(argument, promoted, argument_node);
@@ -764,9 +873,10 @@ namespace clover::frontend_c_internal {
 		instruction.has_result = !return_type.IsVoid();
 		if (instruction.has_result) instruction.result = NewValue(instruction.type);
 		CurrentBlock().instructions.Append(instruction);
-		return { instruction.result, true, return_type, false,
+		LoweredValue result = { instruction.result, true, return_type, false,
 			instruction.by_value_return ? TypeAlignment(return_type) : 0,
 			instruction.by_value_return };
+		return return_type.IsComplex() ? ReadComplex(result) : result;
 	}
 
 	LoweredValue FunctionBuilder::LowerVaBuiltin(uni::Nnode* node) {
@@ -896,7 +1006,8 @@ namespace clover::frontend_c_internal {
 			if (!member.valid) return member;
 			return LowerSubscriptOperands(member, base, index, designator);
 		}
-		if (designator->type != tok_identy || !designator->addr)
+		if ((designator->type != tok_identy && designator->type != tok_func) ||
+			!designator->addr)
 			return Error("member access requires a member name", designator);
 		FrontendCResolvedMember resolved;
 		if (!type_info->ResolveRecordMember(record_type,
@@ -904,17 +1015,23 @@ namespace clover::frontend_c_internal {
 			return Error("record has no such member", designator);
 		const FrontendCRecordMember* member = resolved.member;
 		if (!member) return Error("record has no such member", designator);
-		if (member->is_bit_field)
-			return Error("bit-field expressions are not supported yet", designator);
-		if (resolved.offset_bits % target->char_bits)
+		if (member->is_bit_field && target->char_bits != 8)
+			return Error("bit-field access requires 8-bit target bytes", designator);
+		if (!member->is_bit_field && resolved.offset_bits % target->char_bits)
 			return Error("record member is not byte-addressable", designator);
 		Value address = EmitByteOffset(record_address,
 			resolved.offset_bits / target->char_bits);
-		return { address, true, MemberType(record_type, resolved.type),
+		LoweredValue result = { address, true, MemberType(record_type, resolved.type),
 			record_is_lvalue,
 			OffsetAlignment(record_alignment,
 				resolved.offset_bits / target->char_bits), !record_is_lvalue,
 			0, 0, is_register_object };
+		if (member->is_bit_field) {
+			result.type.bit_field_width = (unsigned)member->bit_width;
+			result.is_bit_field = true;
+			result.bit_offset = (unsigned)(resolved.offset_bits % target->char_bits);
+		}
+		return result;
 	}
 
 	LoweredValue FunctionBuilder::LowerMember(uni::Nnode* node) {
@@ -927,8 +1044,15 @@ namespace clover::frontend_c_internal {
 		if ((!object.is_lvalue && !object.is_address_value) ||
 			!object.type.IsRecord())
 			return Error("member access requires a record object", object_node);
-		return LowerRecordMember(object.value, object.type,
+		LoweredValue member = LowerRecordMember(object.value, object.type,
 			object.alignment, object.is_lvalue, member_node, object.is_register_object);
+		if (!member.valid) return member;
+		if (member_node->type == tok_func && member_node->addr &&
+			StrCompare(member_node->addr, "operator[]") &&
+			!(member_node->addr[0] == 'O' && member_node->addr[1] == 'P' &&
+			member_node->addr[2] == '@'))
+			return LowerCall(node, nullptr, member_node->subf, &member);
+		return member;
 	}
 
 	LoweredValue FunctionBuilder::LowerPointerMember(uni::Nnode* node) {
@@ -944,19 +1068,27 @@ namespace clover::frontend_c_internal {
 		FrontendCType record_type = pointer.type.DereferenceType();
 		if (!record_type.IsRecord())
 			return Error("pointer member access requires a record pointer", pointer_node);
-		return LowerRecordMember(pointer.value, record_type,
+		LoweredValue member = LowerRecordMember(pointer.value, record_type,
 			pointer.alignment, true, member_node);
+		if (!member.valid) return member;
+		if (member_node->type == tok_func && member_node->addr &&
+			StrCompare(member_node->addr, "operator[]") &&
+			!(member_node->addr[0] == 'O' && member_node->addr[1] == 'P' &&
+			member_node->addr[2] == '@'))
+			return LowerCall(node, nullptr, member_node->subf, &member);
+		return member;
 	}
 
 	LoweredValue FunctionBuilder::LowerIncrement(uni::Nnode* operand, bool increment,
 		bool return_updated) {
 		LoweredValue lowered = LowerExpression(operand);
 		if (!lowered.valid) return lowered;
+		if (lowered.type.IsComplex())
+			return Error("increment requires a real arithmetic or pointer lvalue", operand);
 		if (!lowered.is_lvalue || lowered.type.IsConstObject() ||
 			(!lowered.type.IsArithmetic() && !lowered.type.IsPointer()))
 			return Error("increment requires an arithmetic or pointer lvalue", operand);
-		Value previous = EmitLoad(CloverType(lowered.type), lowered.value,
-			lowered.alignment);
+		Value previous = ReadLValue(lowered);
 		FrontendCType arithmetic_type = lowered.type.IsInteger() ?
 			PromoteType(lowered.type) : lowered.type;
 		Value one;
@@ -1006,7 +1138,7 @@ namespace clover::frontend_c_internal {
 			if (!converted.valid) return converted;
 			updated = converted.value;
 		}
-		EmitStore(updated, lowered.value, lowered.alignment);
+		updated = WriteLValue(lowered, updated);
 		return { return_updated ? updated : previous, true, lowered.type, false,
 			return_updated ? updated_alignment : previous_alignment, false,
 			lowered.runtime_shape_id, lowered.runtime_dimension };
@@ -1038,9 +1170,26 @@ namespace clover::frontend_c_internal {
 		if (left.type.IsConstObject())
 			return Error("assignment to const-qualified object", left_node);
 
-		Value previous = EmitLoad(CloverType(left.type), left.value, left.alignment);
+		LoweredValue previous_value = ToRValue(left, left_node);
+		if (!previous_value.valid) return previous_value;
+		Value previous = previous_value.value;
 		LoweredValue right = ToRValue(LowerExpression(right_node), right_node);
 		if (!right.valid) return right;
+		if (left.type.IsComplex() || right.type.IsComplex()) {
+			if (!left.type.IsArithmetic() || !right.type.IsArithmetic())
+				return Error("complex compound assignment requires arithmetic operands", node);
+			const char* binary = !StrCompare(operation, "OP@AGNSUM") ? "OP@ARIADD" :
+				!StrCompare(operation, "OP@AGNDIF") ? "OP@ARISUB" :
+				!StrCompare(operation, "OP@AGNPRO") ? "OP@ARIMUL" :
+				!StrCompare(operation, "OP@AGNQUO") ? "OP@ARIDIV" : operation;
+			LoweredValue result = LowerComplexBinary(binary, previous_value, right, node);
+			if (!result.valid) return result;
+			result = ConvertArithmetic(result, left.type, node);
+			if (!result.valid) return result;
+			if (left.type.IsComplex()) StoreComplex(left.value, left.alignment, result);
+			else result.value = WriteLValue(left, result.value);
+			return result;
+		}
 
 		if (left.type.IsPointer()) {
 			bool subtract = !StrCompare(operation, "OP@AGNDIF");
@@ -1118,7 +1267,7 @@ namespace clover::frontend_c_internal {
 		LoweredValue converted = ConvertArithmetic(
 			{ calculated, true, arithmetic_type, false }, left.type, node);
 		if (!converted.valid) return converted;
-		EmitStore(converted.value, left.value, left.alignment);
+		converted.value = WriteLValue(left, converted.value);
 		return converted;
 	}
 
@@ -1182,10 +1331,15 @@ namespace clover::frontend_c_internal {
 		FrontendCType true_type, false_type, result_type;
 		if (!ResolveExpressionType(true_node, true_type) ||
 			!ResolveExpressionType(false_node, false_type) ||
-			!CommonConditionalType(true_type, false_type, result_type))
+			!CommonConditionalType(true_type, false_type,
+				true_node, false_node, result_type))
 			return Error("incompatible conditional branch types", node);
 
-		LoweredValue storage = CreateTemporaryStorage(result_type);
+		LoweredValue storage;
+		if (!result_type.IsVoid()) {
+			storage = CreateTemporaryStorage(result_type);
+			if (!storage.valid) return storage;
+		}
 		stduint shape_dimension_count = 0;
 		if (result_type.IsPointer())
 			while (shape_dimension_count + 1 < result_type.layer_count &&
@@ -1229,12 +1383,23 @@ namespace clover::frontend_c_internal {
 		stduint false_block = NewBlock("cond.false");
 		stduint end_block = NewBlock("cond.end");
 		EmitJump(condition, true_block, false_block);
+		if (result_type.IsVoid()) {
+			current_block = true_block;
+			if (!LowerExpression(true_node).valid) return LoweredValue();
+			EmitJump(end_block);
+			current_block = false_block;
+			if (!LowerExpression(false_node).valid) return LoweredValue();
+			EmitJump(end_block);
+			current_block = end_block;
+			return { Value(), true, result_type, false };
+		}
 
 		current_block = true_block;
 		LoweredValue true_value = ConvertConditionalBranch(
 			LowerExpression(true_node), result_type, true_node);
 		if (!true_value.valid) return true_value;
-		EmitStore(true_value.value, storage.value, storage.alignment);
+		if (result_type.IsComplex()) StoreComplex(storage.value, storage.alignment, true_value);
+		else EmitStore(true_value.value, storage.value, storage.alignment);
 		if (!store_shape(true_value, true_node)) return LoweredValue();
 		EmitJump(end_block);
 
@@ -1242,11 +1407,13 @@ namespace clover::frontend_c_internal {
 		LoweredValue false_value = ConvertConditionalBranch(
 			LowerExpression(false_node), result_type, false_node);
 		if (!false_value.valid) return false_value;
-		EmitStore(false_value.value, storage.value, storage.alignment);
+		if (result_type.IsComplex()) StoreComplex(storage.value, storage.alignment, false_value);
+		else EmitStore(false_value.value, storage.value, storage.alignment);
 		if (!store_shape(false_value, false_node)) return LoweredValue();
 		EmitJump(end_block);
 
 		current_block = end_block;
+		if (result_type.IsComplex()) return ReadComplex(storage);
 		Value result = EmitLoad(CloverType(result_type),
 			storage.value, storage.alignment);
 		stduint shape_id = 0;
@@ -1299,6 +1466,8 @@ namespace clover::frontend_c_internal {
 		if (!StrCompare(operation, "OP@PREADDR")) {
 			LoweredValue operand = LowerExpression(left_node);
 			if (!operand.valid) return operand;
+			if (operand.is_bit_field)
+				return Error("cannot take the address of a bit-field", left_node);
 			// C99 6.5.3.2 excludes objects declared with register from unary '&'.
 			if (operand.is_register_object)
 				return Error("cannot take the address of a register object", left_node);
@@ -1334,6 +1503,17 @@ namespace clover::frontend_c_internal {
 			if (!operand.valid) return operand;
 			if (!operand.type.IsArithmetic())
 				return Error("unary minus requires an arithmetic operand", left_node);
+			if (operand.type.IsComplex()) {
+				FrontendCType component = operand.type.RealType();
+				stdsint low = 0, high = 0;
+				if (component.scalar_kind == FrontendCScalarKind::LongDouble)
+					high = (stdsint)UINT64_C(0x8000000000000000);
+				else low = component.scalar_kind == FrontendCScalarKind::Float ?
+					(stdsint)UINT32_C(0x80000000) : (stdsint)UINT64_C(0x8000000000000000);
+				LoweredValue zero = { EmitFloatConst(low, component, high), true, operand.type, false };
+				zero.imaginary = zero.value;
+				return LowerComplexBinary("OP@ARISUB", zero, operand, node);
+			}
 			FrontendCType arithmetic_type = operand.type.IsInteger() ?
 				PromoteType(operand.type) : operand.type;
 			operand = ConvertArithmetic(operand, arithmetic_type, left_node);
@@ -1407,7 +1587,8 @@ namespace clover::frontend_c_internal {
 			else if (!left.type.CanAssignFrom(right.type))
 				return Error("incompatible assignment types", node);
 			if (!right.valid) return right;
-			EmitStore(right.value, left.value, left.alignment);
+			if (left.type.IsComplex()) StoreComplex(left.value, left.alignment, right);
+			else right.value = WriteLValue(left, right.value);
 			return right;
 		}
 		if (!StrCompare(operation, "OP@COMMA")) {
@@ -1438,11 +1619,8 @@ namespace clover::frontend_c_internal {
 				else {
 					LoweredValue& integer = left.type.IsPointer() ? right : left;
 					uni::Nnode* integer_node = left.type.IsPointer() ? right_node : left_node;
-					frontend_c_detail::NumericConstant constant;
 					if (!equality || !integer.type.IsInteger() ||
-						!frontend_c_detail::EvaluateNumericConstant(integer_node,
-							*target, *type_info, constant, nullptr, false) ||
-						!constant.type.IsInteger() || constant.bits)
+						!IsNullPointerConstant(integer_node))
 						return Error("pointer comparison requires compatible pointer types or a null pointer constant", node);
 					Type integer_type = target->pointer_bits == 32 ? Type::I32 : Type::I64;
 					Value null_pointer = EmitConversion(Opcode::IntToPtr,
@@ -1527,6 +1705,8 @@ namespace clover::frontend_c_internal {
 		right = ToRValue(right, right_node);
 		if (!left.valid || !right.valid || !left.type.IsArithmetic() ||
 			!right.type.IsArithmetic()) return Error("expected arithmetic operands", node);
+		if (left.type.IsComplex() || right.type.IsComplex())
+			return LowerComplexBinary(operation, left, right, node);
 		bool is_shift = !StrCompare(operation, "OP@BITSHL") ||
 			!StrCompare(operation, "OP@BITSHR");
 		FrontendCType arithmetic_type;
@@ -1665,6 +1845,9 @@ namespace clover::frontend_c_internal {
 			return LowerStringLiteral(node);
 		case tok_identy: {
 			LocalValue* local = FindLocal(node->addr);
+			if (!local && !StrCompare(node->addr, "__FUNCIDEN__"))
+				local = FindLocal("__func__");
+			if (local && local->is_function_name) return LowerFunctionName();
 			if (local) return { local->address, true, local->type, true,
 				local->alignment, false, local->runtime_shape_id,
 				local->runtime_dimension, local->is_register_object };

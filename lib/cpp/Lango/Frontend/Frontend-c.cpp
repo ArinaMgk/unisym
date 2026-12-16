@@ -39,13 +39,16 @@ namespace uni::lango {
 	namespace {
 		void NormalizeCEllipsis(Dchain& tokens) {
 			for (Dnode* node = tokens.Root(); node; node = node->next) {
-				if (node->addr && !StrCompare(node->addr, "...")) {
+				if (node->type == tok_symbol && node->addr &&
+					!StrCompare(node->addr, "...")) {
 					node->type = tok_symbol;
 					continue;
 				}
 				Dnode* second = node->next;
 				Dnode* third = second ? second->next : nullptr;
-				if (!node->addr || !second || !second->addr || !third || !third->addr ||
+				if (node->type != tok_symbol || !node->addr || !second ||
+					second->type != tok_symbol || !second->addr || !third ||
+					third->type != tok_symbol || !third->addr ||
 					StrCompare(node->addr, ".") || StrCompare(second->addr, ".") ||
 					StrCompare(third->addr, ".")) continue;
 				TnodeField* first_field = node->GetTnodeField();
@@ -331,6 +334,7 @@ namespace uni::lango {
 		if (!ResolveOptions(options, diagnostics, target, standard)) return false;
 		FrontendCTypeInfo type_info;
 		type_info.standard = standard;
+		type_info.source_map = &source_map;
 		FrontendCDebugInfo debug_info;
 		FrontendCDebugInfo* requested_debug_info = options.debug_source ? &debug_info : nullptr;
 		if (!ParseC(input, operators, syntax, diagnostics, target,
@@ -357,6 +361,7 @@ namespace uni::lango {
 		if (!ResolveOptions(options, diagnostics, target, standard)) return false;
 		FrontendCTypeInfo type_info;
 		type_info.standard = standard;
+		type_info.source_map = &source_map;
 		if (!ParseC(input, operators, syntax, diagnostics, target,
 			type_info, nullptr, options.include_paths)) return false;
 		PrintNode(output, syntax->GetNetwork()->Root());

@@ -62,6 +62,64 @@ namespace uni {
 		}
 	}
 
+	// Return the byte width supported by the current linear RGB DMA2D path.
+	static byte _GraphicBytesPerPixel(PixelFormat pf) {
+		switch (pf) {
+		case PixelFormat::ARGB8888: return 4;
+		case PixelFormat::RGB888:   return 3;
+		case PixelFormat::RGB565:
+		case PixelFormat::ARGB1555:
+		case PixelFormat::ARGB4444: return 2;
+		default: return 0;
+		}
+	}
+
+	// Validate a borrowed host-memory range before converting it to a DMA2D address.
+	static bool _GraphicRangeValid(const GraphicBuffer& buffer, stduint offset, stduint length) {
+		if (buffer.type != GraphicBufferType::HostMemory || !buffer.address || buffer.handle || buffer.owner) return false;
+		if (stduint(buffer.address) > ~stduint(0) - offset) return false;
+		if (stduint(buffer.address) + offset > ~stduint(0) - length) return false;
+		if (offset > buffer.size || length > buffer.size - offset) return false;
+		return true;
+	}
+
+	// Restrict the initial driver path to one-plane, linear RGB images and validate pitch/size arithmetic.
+	static bool _GraphicImageValid(const GraphicImageView& image, GraphicBufferAccess access) {
+		const byte bytes = _GraphicBytesPerPixel(image.format);
+		if (!bytes || image.layout != GraphicImageLayout::Linear || image.plane_count != 1 ||
+			!image.size.x || !image.size.y || image.color_space != GraphicColorSpace::SRGB) return false;
+		if (image.size.x > ~stduint(0) / bytes) return false;
+		if (image.buffer.access != access && access == GraphicBufferAccess::ReadWrite) return false;
+		const auto& plane = image.planes[0];
+		if (!plane.pitch || plane.pitch < image.size.x * bytes || plane.pitch % bytes) return false;
+		if (image.size.y > (~stduint(0) / plane.pitch)) return false;
+		if (plane.length < plane.pitch * image.size.y) return false;
+		if (!_GraphicRangeValid(image.buffer, plane.offset, plane.length)) return false;
+		if ((stduint(image.buffer.address) + plane.offset) % bytes) return false;
+		return true;
+	}
+
+	// Reject empty or out-of-bounds rectangles; this driver does not silently clip requests.
+	static bool _GraphicRectangleInside(const Rectangle& rect, const Size2& size) {
+		return rect.width && rect.height && rect.x <= size.x && rect.y <= size.y &&
+			rect.width <= size.x - rect.x && rect.height <= size.y - rect.y;
+	}
+
+	// Resolve a validated pixel coordinate to the CPU-visible DMA2D address.
+	static stduint _GraphicPixelAddress(const GraphicImageView& image, Point point) {
+		return stduint(image.buffer.address) + image.planes[0].offset +
+			point.y * image.planes[0].pitch + point.x * _GraphicBytesPerPixel(image.format);
+	}
+
+	// Conservatively reject overlapping backing ranges because DMA2D does not provide memmove semantics.
+	static bool _GraphicImagesMayOverlap(const GraphicImageView& source, const GraphicImageView& destination) {
+		const stduint source_begin = stduint(source.buffer.address) + source.planes[0].offset;
+		const stduint destination_begin = stduint(destination.buffer.address) + destination.planes[0].offset;
+		const stduint source_end = source_begin + source.planes[0].length;
+		const stduint destination_end = destination_begin + destination.planes[0].length;
+		return source_begin < destination_end && destination_begin < source_end;
+	}
+
 	DMA2D_LAYER_t& DMA2D_t::operator[](byte layer) const {
 		return layers[layer & 1];
 	}
@@ -80,7 +138,162 @@ namespace uni {
 	DMA2D_t::DMA2D_t()
 		: state(_DMA2D_STATE_RESET), error_code(_DMA2D_ERROR_NONE),
 		mode(DMA2DMode::M2M), output_format(PixelFormat::ARGB8888),
-		output_offset(0), alpha_inverted(false), red_blue_swap(false) {}
+		output_offset(0), alpha_inverted(false), red_blue_swap(false),
+		process_phase((uint32)ProcessPhase::Empty), process_generation(0), process_completion{} {}
+
+	// Advertise only operations and formats currently implemented by this synchronous driver path.
+	GraphicProcessCapabilities DMA2D_t::GetCapabilities() const {
+		GraphicProcessCapabilities result;
+		result.features = GraphicProcessCapability::Fill |
+			GraphicProcessCapability::Blit | GraphicProcessCapability::FormatConvert;
+		result.maximum_width = 0x3FFF;
+		result.maximum_height = 0xFFFF;
+		result.maximum_jobs = 1;
+		return result;
+	}
+
+	GraphicProcessStatus DMA2D_t::Check(const GraphicProcessRequest& request) const {
+		switch (request.operation) {
+		case GraphicProcessOperation::Fill: {
+			// Fill requires a writable destination and a rectangle representable by DMA2D offsets.
+			const auto& fill = request.fill;
+			if (!fill.destination || !_GraphicImageValid(*fill.destination, GraphicBufferAccess::ReadWrite) ||
+				!_GraphicRectangleInside(fill.rectangle, fill.destination->size)) return GraphicProcessStatus::InvalidArgument;
+			const byte bytes = _GraphicBytesPerPixel(fill.destination->format);
+			if (fill.destination->planes[0].pitch / bytes - fill.rectangle.width > 0x3FFF)
+				return GraphicProcessStatus::Unsupported;
+			return GraphicProcessStatus::Success;
+		}
+		case GraphicProcessOperation::Blit: {
+			// Blit currently supports distinct, non-overlapping linear RGB source and destination images.
+			const auto& blit = request.blit;
+			if (!blit.source || !blit.destination ||
+				!_GraphicImageValid(*blit.source, GraphicBufferAccess::ReadOnly) ||
+				!_GraphicImageValid(*blit.destination, GraphicBufferAccess::ReadWrite) ||
+				!_GraphicRectangleInside(blit.source_rectangle, blit.source->size) ||
+				blit.destination_point.x > blit.destination->size.x ||
+				blit.destination_point.y > blit.destination->size.y ||
+				blit.source_rectangle.width > blit.destination->size.x - blit.destination_point.x ||
+				blit.source_rectangle.height > blit.destination->size.y - blit.destination_point.y ||
+				_GraphicImagesMayOverlap(*blit.source, *blit.destination)) return GraphicProcessStatus::InvalidArgument;
+			const byte source_bytes = _GraphicBytesPerPixel(blit.source->format);
+			const byte destination_bytes = _GraphicBytesPerPixel(blit.destination->format);
+			if (blit.source->planes[0].pitch / source_bytes - blit.source_rectangle.width > 0x3FFF ||
+				blit.destination->planes[0].pitch / destination_bytes - blit.source_rectangle.width > 0x3FFF)
+				return GraphicProcessStatus::Unsupported;
+			return GraphicProcessStatus::Success;
+		}
+		case GraphicProcessOperation::Blend:
+			// Blend is part of the interface but is not implemented by this initial adapter.
+			return GraphicProcessStatus::Unsupported;
+		default:
+			return GraphicProcessStatus::InvalidArgument;
+		}
+	}
+
+	GraphicProcessStatus DMA2D_t::Submit(const GraphicProcessRequest& request, GraphicProcessTicket& ticket) {
+		ticket = {};
+		// Validate before reserving the single Graphic job slot or touching DMA2D registers.
+		const auto checked = Check(request);
+		if (checked != GraphicProcessStatus::Success) return checked;
+		uint32 expected = (uint32)ProcessPhase::Empty;
+		if (!process_phase.compare_exchange(expected, (uint32)ProcessPhase::Running,
+			MemoryOrder_Acq_Rel, MemoryOrder_Relaxed)) return GraphicProcessStatus::Busy;
+
+		const uint64 generation = process_generation.fetch_add(1, MemoryOrder_Acq_Rel) + 1;
+		process_completion = {};
+		ticket.owner = static_cast<const GraphicProcessInterface*>(this);
+		ticket.value = generation;
+
+		// The shared legacy/Graphic hardware reservation is not implemented in this stage.
+		if (state == _DMA2D_STATE_BUSY) {
+			process_phase.store((uint32)ProcessPhase::Empty, MemoryOrder_Release);
+			ticket = {};
+			return GraphicProcessStatus::Busy;
+		}
+		GraphicProcessStatus result = GraphicProcessStatus::Failed;
+		if (request.operation == GraphicProcessOperation::Fill) {
+			// DMA2D R2M uses the requested color as a register value and writes the selected destination rectangle.
+			const auto& fill = request.fill;
+			const auto& destination = *fill.destination;
+			const byte bytes = _GraphicBytesPerPixel(destination.format);
+			const stduint destination_pitch = destination.planes[0].pitch / bytes;
+			const stduint destination_address = _GraphicPixelAddress(destination,
+				fill.rectangle.getVertex());
+			if (setMode(DMA2DMode::R2M, destination.format,
+				destination_pitch - fill.rectangle.width) &&
+				Transfer((pureptr_t)uint32(fill.color), (pureptr_t)destination_address,
+					fill.rectangle.width, fill.rectangle.height, destination_pitch, IOMethod::Loop))
+				result = GraphicProcessStatus::Success;
+		} else {
+			// Configure foreground input conversion, then copy the requested source rectangle.
+			const auto& blit = request.blit;
+			const auto& source = *blit.source;
+			const auto& destination = *blit.destination;
+			const byte source_bytes = _GraphicBytesPerPixel(source.format);
+			const byte destination_bytes = _GraphicBytesPerPixel(destination.format);
+			const stduint source_pitch = source.planes[0].pitch / source_bytes;
+			const stduint destination_pitch = destination.planes[0].pitch / destination_bytes;
+			DMA2D_LAYER_t::LayerPara layer;
+			layer.input_offset = source_pitch - blit.source_rectangle.width;
+			layer.pixel_format = source.format;
+			if (setMode(DMA2DMode::M2MPFC, destination.format,
+				destination_pitch - blit.source_rectangle.width) &&
+				(*this)[1].setMode(layer) &&
+				Transfer((pureptr_t)_GraphicPixelAddress(source, blit.source_rectangle.getVertex()),
+					(pureptr_t)_GraphicPixelAddress(destination, blit.destination_point),
+					blit.source_rectangle.width, blit.source_rectangle.height,
+					destination_pitch, IOMethod::Loop)) result = GraphicProcessStatus::Success;
+		}
+
+		// Preserve the hardware timeout as the terminal ticket result rather than reporting a generic failure.
+		if (result == GraphicProcessStatus::Failed && (error_code & _DMA2D_ERROR_TIMEOUT))
+			result = GraphicProcessStatus::Timeout;
+		process_completion.status = result;
+		process_completion.device_error = error_code;
+		process_phase.store((uint32)ProcessPhase::Completed, MemoryOrder_Release);
+		return GraphicProcessStatus::Success;
+	}
+
+	GraphicProcessStatus DMA2D_t::Query(const GraphicProcessTicket& ticket,
+		GraphicProcessCompletion& completion) {
+		completion = {};
+		// A ticket is valid only for this interface instance and the current generation.
+		if (ticket.owner != static_cast<const GraphicProcessInterface*>(this) ||
+			ticket.value != process_generation.load(MemoryOrder_Acquire)) return GraphicProcessStatus::InvalidTicket;
+		const auto phase = (ProcessPhase)process_phase.load(MemoryOrder_Acquire);
+		if (phase == ProcessPhase::Empty) return GraphicProcessStatus::InvalidTicket;
+		if (phase != ProcessPhase::Completed) return GraphicProcessStatus::Success;
+		completion = process_completion;
+		return GraphicProcessStatus::Success;
+	}
+
+	GraphicProcessStatus DMA2D_t::Wait(const GraphicProcessTicket& ticket, uint32 timeout_ms,
+		GraphicProcessCompletion& completion) {
+		// This implementation is synchronous, so Query is sufficient once Submit has returned.
+		(void)timeout_ms;
+		return Query(ticket, completion);
+	}
+
+	GraphicProcessStatus DMA2D_t::Cancel(const GraphicProcessTicket& ticket) {
+		// Synchronous transfers cannot be cancelled after Submit begins executing them.
+		GraphicProcessCompletion completion;
+		const auto result = Query(ticket, completion);
+		if (result != GraphicProcessStatus::Success) return result;
+		return GraphicProcessStatus::Unsupported;
+	}
+
+	GraphicProcessStatus DMA2D_t::Release(GraphicProcessTicket& ticket) {
+		// Keep the result slot occupied until terminal completion, then invalidate the released ticket.
+		GraphicProcessCompletion completion;
+		const auto result = Query(ticket, completion);
+		if (result != GraphicProcessStatus::Success) return result;
+		if ((ProcessPhase)process_phase.load(MemoryOrder_Acquire) != ProcessPhase::Completed)
+			return GraphicProcessStatus::Busy;
+		process_phase.store((uint32)ProcessPhase::Empty, MemoryOrder_Release);
+		ticket = {};
+		return GraphicProcessStatus::Success;
+	}
 
 	bool DMA2D_t::setMode(DMA2DMode _mode, PixelFormat _output_format, stduint _output_offset, bool _alpha_inverted, bool _red_blue_swap) {
 		if (_IMM(_mode) > 3) return false;
@@ -165,9 +378,18 @@ namespace uni {
 	}
 
 	bool DMA2D_t::Transfer(pureptr_t pdata, pureptr_t dst, stduint width, stduint height, stduint dst_line_width, IOMethod method) {
-		if (state != _DMA2D_STATE_READY) return false;
 		if (height > 0xFFFF) return false;// AKA IS_DMA2D_LINE
 		if (width > 0x3FFF) return false; // AKA IS_DMA2D_PIXEL
+		if (method != IOMethod::Loop && method != IOMethod::Rupt) return false;
+
+		// Acquire before inspecting mutable transfer state; a rejected call must not release another call's flag.
+		bool expected = false;
+		if (!transfer_busy.compare_exchange(expected, true,
+			MemoryOrder_Acq_Rel, MemoryOrder_Relaxed)) return false;
+		if (state != _DMA2D_STATE_READY) {
+			transfer_busy.store(false, MemoryOrder_Release);
+			return false;
+		}
 
 		if (method == IOMethod::Rupt) {
 			// AKA HAL_DMA2D_Start_IT
@@ -179,13 +401,13 @@ namespace uni {
 			error_code = _DMA2D_ERROR_NONE;
 			state = _DMA2D_STATE_BUSY;
 			enAble(true);
+			// Release the call reservation; hardware completion still follows the existing IRQ/state path.
+			transfer_busy.store(false, MemoryOrder_Release);
 			return true;
 		}
-		if (method != IOMethod::Loop) return false;
 
 		// AKA HAL_DMA2D_Start + HAL_DMA2D_PollForTransfer
-		// 清除上次传输的 TC 标志，避免残留使本轮轮询立即误判"已完成"（TCIF 为置位锁存、写 1 清除）
-		self[DMA2DReg::IFCR].setof(_DMA2D_FLAG_TC);
+		self[DMA2DReg::IFCR].setof(_DMA2D_FLAG_TC);// Clear latched TC (write-one-to-clear) to prevent false completion from the previous transfer.
 		setConfig(pdata, dst, width, height);
 		if (dst_line_width > width) self[DMA2DReg::OOR] = dst_line_width - width;
 		error_code = _DMA2D_ERROR_NONE;
@@ -201,16 +423,19 @@ namespace uni {
 				self[DMA2DReg::IFCR].setof(_DMA2D_FLAG_CE);
 				self[DMA2DReg::IFCR].setof(_DMA2D_FLAG_TE);
 				state = _DMA2D_STATE_ERROR;
+				transfer_busy.store(false, MemoryOrder_Release);
 				return false;
 			}
 			if ((SysTick::getTick() - tickstart) > DMA2D_TIMEOUT_VALUE) {
 				error_code |= _DMA2D_ERROR_TIMEOUT;
 				state = _DMA2D_STATE_TIMEOUT;
+				transfer_busy.store(false, MemoryOrder_Release);
 				return false;
 			}
 		}
 		self[DMA2DReg::IFCR].setof(_DMA2D_FLAG_TC);
 		state = _DMA2D_STATE_READY;
+		transfer_busy.store(false, MemoryOrder_Release);
 		return true;
 	}
 

@@ -15,6 +15,7 @@
 // Frontend selected for the current Magice compilation unit.
 enum class MagicFrontend {
 	C, // C language frontend.
+	Cpp, // C++ language frontend.
 	Verilog, // Verilog/SystemVerilog synthesis-subset frontend.
 };
 

@@ -43,6 +43,12 @@ FrontendCType PromoteIntegerType(FrontendCType type,
 	type.base_qualifiers = {};
 	type.enum_id = 0;
 	type.is_incomplete = false;
+	// C99 6.3.1.1: promotion uses the range of the bit-field, not its allocation type.
+	if (type.bit_field_width && type.bit_field_width <= target.int_bits) {
+		type.is_signed = type.is_signed || type.bit_field_width < target.int_bits;
+		type.integer_rank = FrontendCIntegerRank::Int;
+	}
+	type.bit_field_width = 0;
 	if (type.integer_rank < FrontendCIntegerRank::Int) {
 		bool fits_int = type.is_signed || IntegerTypeBits(type, target) < target.int_bits;
 		type.integer_rank = FrontendCIntegerRank::Int;
@@ -64,6 +70,21 @@ FrontendCType CommonIntegerType(FrontendCType left, FrontendCType right,
 		return signed_type;
 	signed_type.is_signed = false;
 	return signed_type;
+}
+
+FrontendCType CommonArithmeticType(FrontendCType left, FrontendCType right,
+	const FrontendCTargetInfo& target) {
+	if (left.IsInteger() && right.IsInteger()) return CommonIntegerType(left, right, target);
+	FrontendCType result;
+	if (left.scalar_kind == FrontendCScalarKind::LongDouble ||
+		right.scalar_kind == FrontendCScalarKind::LongDouble)
+		result.scalar_kind = FrontendCScalarKind::LongDouble;
+	else if (left.scalar_kind == FrontendCScalarKind::Double ||
+		right.scalar_kind == FrontendCScalarKind::Double)
+		result.scalar_kind = FrontendCScalarKind::Double;
+	else result.scalar_kind = FrontendCScalarKind::Float;
+	result.is_complex = left.IsComplex() || right.IsComplex();
+	return result;
 }
 
 namespace {

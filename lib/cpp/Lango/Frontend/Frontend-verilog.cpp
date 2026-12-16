@@ -19,7 +19,7 @@
 	limitations under the License.
 */
 
-#include "../../../../inc/cpp/Lango/Frontend/Frontend-systemverilog.hpp"
+#include "../../../../inc/cpp/Lango/Frontend/Frontend-verilog.hpp"
 
 namespace uni::lango {
 

@@ -2,6 +2,9 @@
 #include "../../../../inc/cpp/interrupt"
 #include "../../../../inc/cpp/Device/SD.hpp"
 #include "../../../../inc/cpp/Device/Storage/SD-PARA.h"
+#if defined(_MCU_STM32H7x)
+#include "../../../../inc/cpp/ISO_IEC_STD/type_traits"
+#endif
 
 using namespace uni;
 
@@ -18,6 +21,52 @@ void uni::_HandlerIRQ_SDMMCx(T& sd)
 {
 	uint32 errorstate = SDMMC_ERROR_NONE;
 	stduint context = _IMM(sd.Context);
+#if defined(_MCU_STM32H7x)
+	if constexpr (IsSame<T, SecureDigitalCard_t>::value) {
+		if ((context & _IMM(SDContext::DMA)) && !sd.dma_completed.load(MemoryOrder_Acquire)) {
+			// WaitDMA owns teardown after it masks the transfer interrupts.
+			if (!sd[SDReg::MASK].bitof(8)) return;
+
+			// RM0433: IDMATE can accompany DATAEND, and MASK bit 27 is reserved.
+			const uint32 status = sd[SDReg::STA];
+			if (status & _IMM1S(1)) errorstate |= SDMMC_ERROR_DATA_CRC_FAIL;
+			if (status & _IMM1S(3)) errorstate |= SDMMC_ERROR_DATA_TIMEOUT;
+			if (status & _IMM1S(4)) errorstate |= SDMMC_ERROR_TX_UNDERRUN;
+			if (status & _IMM1S(5)) errorstate |= SDMMC_ERROR_RX_OVERRUN;
+			if (status & _IMM1S(27)) errorstate |= SDMMC_ERROR_DMA;
+			if (errorstate == SDMMC_ERROR_NONE && !(status & _IMM1S(8))) return;
+
+			sd[SDReg::MASK] &= ~sd.dma_interrupts;
+			sd[SDReg::CMD].rstof(6);
+			const bool writing = context & (_IMM(SDContext::WRITE_SINGLE_BLOCK) | _IMM(SDContext::WRITE_MULTIPLE_BLOCK));
+			const bool multiple = context & (_IMM(SDContext::READ_MULTIPLE_BLOCK) | _IMM(SDContext::WRITE_MULTIPLE_BLOCK));
+			const bool failed = errorstate != SDMMC_ERROR_NONE;
+			if (multiple || (failed && !(status & _IMM1S(8)))) {
+				if (failed) sd[SDReg::DCTRL].setof(13);// Reset the FIFO before aborting.
+				uint32 stop_error = SDMMC_ERROR_NONE;
+				sd.SDMMC_CmdStopTransfer(&stop_error);
+				errorstate |= stop_error;
+			}
+			sd[SDReg::IDMACTRL] = 0;
+			sd[SDReg::DCTRL] = 0;
+			sd[SDReg::DLEN] = 0;
+			if (sd[SDReg::STA].bitof(27)) errorstate |= SDMMC_ERROR_DMA;
+			sd[SDReg::ICR] = sd.dma_data_flags | sd.dma_command_flags;
+			sd.Context = SDContext::NONE;
+			sd.dma_error = errorstate;
+			sd.dma_completed.store(true, MemoryOrder_Release);
+
+			if (errorstate != SDMMC_ERROR_NONE) {
+				if (sd.ErrorHandler) sd.ErrorHandler();
+			}
+			else if (writing) {
+				if (sd.TxCpltHandler) sd.TxCpltHandler();
+			}
+			else if (sd.RxCpltHandler) sd.RxCpltHandler();
+			return;
+		}
+	}
+#endif
 	/* Check for SDMMC interrupt flags */
 	if (sd[SDReg::STA].bitof(15) //SDMMC_FLAG_RXFIFOHF
 		&& ((context & _IMM(SDContext::IT))))

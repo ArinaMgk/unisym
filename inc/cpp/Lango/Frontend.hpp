@@ -28,6 +28,12 @@
 
 namespace uni::lango {
 
+// Source-language policy for constructing a symbol's final linkage name.
+enum class NameMangleStyle {
+	None, // Preserve the source name, as used by C and assembly.
+	Itanium // Use the Itanium C++ ABI name encoding.
+};
+
 // One opaque option passed through the compiler driver to a language frontend.
 struct FrontendLanguageOption {
 	uni::String name;

@@ -14,7 +14,7 @@ SELFBOOT_ROOT := $(abspath $(dir $(lastword $(MAKEFILE_LIST)))/../../..)
 MGC ?= mgc
 CLOVER_RISCV ?= clover-riscv
 AASM ?= aasm
-SOURCE ?= lib/c
+SOURCE ?=
 ARCH ?= riscv
 BITS ?= 64
 INST ?= imfd
@@ -24,12 +24,16 @@ uobjpath ?= /tmp
 
 export SELFBOOT_ROOT MGC CLOVER_RISCV AASM SOURCE ARCH BITS INST ABI STD uobjpath
 
-.PHONY: all c cxx help
+.PHONY: all c cpp help
 all: c
 
-# Reuse objects newer than both their source file and the selected C frontend.
-c:
+# Reuse objects newer than both their source file and the selected frontend.
+c cpp:
 	@cd "$$SELFBOOT_ROOT"
+	case '$@' in
+		c) language=C; extension=c; source_root=lib/c; prefix=_cc_ ;;
+		cpp) language=C++; extension=cpp; source_root=lib/cpp; prefix=_cx_ ;;
+	esac
 	for tool in "$$MGC" "$$CLOVER_RISCV" "$$AASM"; do
 		command -v "$$tool" >/dev/null || { printf 'Tool not found: %s\n' "$$tool" >&2; exit 1; }
 	done
@@ -38,18 +42,18 @@ c:
 		printf 'Object generation currently requires ARCH=riscv\n' >&2
 		exit 1
 	fi
-	input="$${SOURCE:-lib/c}"
+	input="$${SOURCE:-$$source_root}"
 	if [[ ! -e "$$input" ]]; then
 		printf 'Source path does not exist: %s\n' "$$input" >&2
 		exit 1
 	fi
 	input="$$(realpath -e -- "$$input")"
 	case "$$input" in
-		"$$SELFBOOT_ROOT"/lib/c|"$$SELFBOOT_ROOT"/lib/c/*) ;;
-		*) printf 'SOURCE must name a file or directory under lib/c: %s\n' "$$input" >&2; exit 1 ;;
+		"$$SELFBOOT_ROOT/$$source_root"|"$$SELFBOOT_ROOT/$$source_root/"*) ;;
+		*) printf 'SOURCE must name a file or directory under %s: %s\n' "$$source_root" "$$input" >&2; exit 1 ;;
 	esac
-	if [[ -f "$$input" && "$$input" != *.c ]]; then
-		printf 'SOURCE is not a C source file: %s\n' "$$input" >&2
+	if [[ -f "$$input" && "$$input" != *."$$extension" ]]; then
+		printf 'SOURCE is not a %s source file: %s\n' "$$language" "$$input" >&2
 		exit 1
 	fi
 	if [[ -z "$$uobjpath" ]]; then
@@ -58,7 +62,7 @@ c:
 	fi
 	temp_root="$${uobjpath%/}/magboot-riscv"
 	mkdir -p -- "$$temp_root"
-	workspace="$$(mktemp -d "$$temp_root/c.XXXXXX")"
+	workspace="$$(mktemp -d "$$temp_root/$@.XXXXXX")"
 	cleanup() {
 		status=$$?
 		trap - EXIT
@@ -88,13 +92,13 @@ c:
 			exit "$$status"
 		fi
 	}
-	find "$$input" -type f -name '*.c' -print0 | LC_ALL=C sort -z > "$$workspace/sources"
+	find "$$input" -type f -name "*.$$extension" -print0 | LC_ALL=C sort -z > "$$workspace/sources"
 	exec {sources_fd}< "$$workspace/sources"
 	count=0
 	while IFS= read -r -d '' -u "$$sources_fd" source; do
 		relative="$${source#"$$SELFBOOT_ROOT"/}"
 		filename="$${source##*/}"
-		stem="_cc_$${filename%.c}"
+		stem="$$prefix$${filename%.$$extension}"
 		output="$$workspace/$$stem.ir"
 		assembly="$$workspace/$$stem.s"
 		object="$$workspace/$$stem.o"
@@ -106,10 +110,14 @@ c:
 			@# printf 'skipped: %s (object is up to date)\n' "$$relative"
 			continue
 		fi
-		compile=("$$MGC" --emit-ir --lango=c "--std=$$STD"
+		compile=("$$MGC" --emit-ir)
+		if [[ '$@' == c ]]; then
+			compile+=(--lango=c "--std=$$STD")
+		fi
+		compile+=(
 			"-march=$$ARCH" "-mbits=$$BITS" "-minst=$$INST" "-mabi=$$ABI"
 			"$$source" -o "$$output")
-		RunStage 'C -> IR' "$${compile[@]}"
+		RunStage "$$language -> IR" "$${compile[@]}"
 		RunStage 'IR -> assembly' "$$CLOVER_RISCV" "$$output" --asm=aasm -o "$$assembly"
 		RunStage 'Assembly -> object' "$$AASM" "-felf$$BITS" \
 			-o "$$object" "$$assembly"
@@ -117,23 +125,22 @@ c:
 		printf 'passed: %s -> %s\n' "$$relative" "$$destination"
 	done
 	if [[ $$count -eq 0 ]]; then
-		printf 'No C source files found: %s\n' "$$input" >&2
+		printf 'No %s source files found: %s\n' "$$language" "$$input" >&2
 		exit 1
 	fi
-	printf 'C selfboot check passed: %s objects in %s\n' "$$count" "$$temp_root"
-
-cxx:
-	@printf 'The C++ frontend selfboot check is not implemented.\n' >&2
-	exit 1
+	printf '%s selfboot check passed: %s objects in %s\n' "$$language" "$$count" "$$temp_root"
 
 help:
 	@printf '%s\n' \
 		'make -f demo/test/selfboot/selfboot.make c' \
 		'make -f demo/test/selfboot/selfboot.make c SOURCE=lib/c/arith.c' \
 		'make -f demo/test/selfboot/selfboot.make c SOURCE=lib/c/node' \
+		'make -f demo/test/selfboot/selfboot.make cpp' \
+		'make -f demo/test/selfboot/selfboot.make cpp SOURCE=lib/cpp/parse.cpp' \
 		'Pipeline: mgc -> clover-riscv --asm=aasm -> aasm -> .o' \
 		'Overrides: MGC CLOVER_RISCV AASM SOURCE ARCH BITS INST ABI STD uobjpath' \
-		'Default target: riscv, 64, imfd, lp64d, c11' \
-		'Objects: $uobjpath/magboot-riscv/_cc_<basename>.o (uobjpath defaults to /tmp)' \
-		'Objects newer than both their .c source and MGC are skipped; header changes are not tracked.' \
+		'Default target: riscv, 64, imfd, lp64d; STD=c11 applies only to c' \
+		'Default sources: c scans lib/c/*.c recursively; cpp scans lib/cpp/*.cpp recursively' \
+		'Objects: $uobjpath/magboot-riscv/_cc_<basename>.o or _cx_<basename>.o (uobjpath defaults to /tmp)' \
+		'Objects newer than both their source and MGC are skipped; header changes are not tracked.' \
 		'The first failed stage stops the scan; completed objects remain, temporary files are removed.'

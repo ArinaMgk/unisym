@@ -31,6 +31,9 @@
 #include "../trait/StorageTrait.hpp"
 #include "../interrupt"
 #include "../string"
+#if defined(_MCU_STM32H7x)
+#include "../atomic"
+#endif
 
 #if defined(_MPU_STM32MP13) || defined(_MCU_STM32H7x)
 //{TODO} now SysTick Freq Fixed on 1kHz
@@ -289,6 +292,14 @@ namespace uni {
 		// ----: SD_HandleTypeDef :----
 		uint32 CSD[4];// SD card specific data table
 		uint32 CID[4];// SD card identification number table
+#if defined(_MCU_STM32H7x)
+	private:
+		static constexpr uint32 dma_interrupts = _IMM1S(1) | _IMM1S(3) | _IMM1S(4) | _IMM1S(5) | _IMM1S(8);
+		static constexpr uint32 dma_data_flags = dma_interrupts | _IMM1S(9) | _IMM1S(10) | _IMM1S(11) | _IMM1S(27) | _IMM1S(28);
+		static constexpr uint32 dma_command_flags = _IMM1S(0) | _IMM1S(2) | _IMM1S(6) | _IMM1S(7) | _IMM1S(21);
+		uint32 dma_error = 0;
+		Atomic<bool> dma_completed{true};
+#endif
 	protected:
 
 	_TEMP public:

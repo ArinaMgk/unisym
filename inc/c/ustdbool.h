@@ -35,6 +35,7 @@
 	// #define true 1
 	// #define false 0
 
+#elif defined __RPCNDR_H_VERSION__
 #else
 typedef bool boolean;
 #endif

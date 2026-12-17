@@ -126,7 +126,7 @@ namespace uni {
 			Completed,
 		};
 		Atomic<uint32> process_phase{(uint32)ProcessPhase::Empty};// Atomically reserves the single Graphic job slot; Completed remains occupied until Release.
-		Atomic<uint64> process_generation{0};// Incremented for each reserved Graphic job; Query rejects tickets whose generation no longer matches.
+		Atomic<uint32> process_generation{0};// Incremented for each reserved Graphic job; Query rejects tickets whose generation no longer matches.
 		GraphicProcessCompletion process_completion{};
 	protected:
 		byte state;

@@ -121,6 +121,7 @@ struct FunctionLabel {
 // Function declaration visible at the current C translation-unit position.
 struct FrontendCFunction {
 	uni::String name;
+	NameMangleStyle name_mangle_style = NameMangleStyle::None;
 	FrontendCType return_type;
 	uni::Vector<FrontendCType> parameter_types;
 	stduint function_type_id = 0;
@@ -145,6 +146,7 @@ struct LocalFunction {
 // One module object plus whether its name is visible at file scope here.
 struct FrontendCGlobal {
 	uni::String name;
+	NameMangleStyle name_mangle_style = NameMangleStyle::None;
 	FrontendCType type;
 	stduint alignment = 0;
 	stduint module_index = 0; // One-based Clover global declaration or definition index.

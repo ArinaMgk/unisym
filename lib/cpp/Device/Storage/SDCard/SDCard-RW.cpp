@@ -509,6 +509,12 @@ namespace uni {
 			return false;
 		}
 
+#if defined(_MCU_STM32H7x)
+		self[SDReg::ICR] = dma_data_flags | dma_command_flags;
+		dma_error = SDMMC_ERROR_NONE;
+		dma_completed.store(false, MemoryOrder_Release);
+#endif
+
 		// Initialize data control register
 		self[SDReg::DCTRL] = 0;
 		RxBuff.address = _IMM(pData);
@@ -540,6 +546,12 @@ namespace uni {
 			SDContext::READ_SINGLE_BLOCK_DMA;
 		if (!(self.*fn_read)(add, feedback))
 		{
+#if defined(_MCU_STM32H7x)
+			self[SDReg::CMD].rstof(6);
+			self[SDReg::IDMACTRL] = 0;
+			self[SDReg::DCTRL] = 0;
+			self[SDReg::DLEN] = 0;
+#endif
 			// __HAL_SD_CLEAR_FLAG(hsd, SDMMC_STATIC_FLAGS)
 			self[SDReg::ICR] = (_IMM1S(0U)) | (_IMM1S(1U)) | (_IMM1S(2U)) |
 				(_IMM1S(3U)) | (_IMM1S(4U)) | (_IMM1S(5U)) |
@@ -549,6 +561,9 @@ namespace uni {
 				(_IMM1S(24U)) | (_IMM1S(25U)) | (_IMM1S(26U)) |
 				(_IMM1S(27U)) | (_IMM1S(28U));
 			Context = SDContext::NONE;
+#if defined(_MCU_STM32H7x)
+			dma_completed.store(true, MemoryOrder_Release);
+#endif
 			return false;
 		}
 		// __HAL_SD_ENABLE_IT(hsd, (SDMMC_IT_DCRCFAIL | SDMMC_IT_DTIMEOUT | SDMMC_IT_RXOVERR | SDMMC_IT_DATAEND));
@@ -570,6 +585,12 @@ namespace uni {
 			asserv(feedback)[nil] = SDMMC_ERROR_ADDR_OUT_OF_RANGE;
 			return false;
 		}
+
+#if defined(_MCU_STM32H7x)
+		self[SDReg::ICR] = dma_data_flags | dma_command_flags;
+		dma_error = SDMMC_ERROR_NONE;
+		dma_completed.store(false, MemoryOrder_Release);
+#endif
 
 		// Initialize data control register
 		self[SDReg::DCTRL] = 0;
@@ -604,6 +625,12 @@ namespace uni {
 			SDContext::WRITE_SINGLE_BLOCK_DMA;
 		if (!(self.*fn_write)(add, feedback))
 		{
+#if defined(_MCU_STM32H7x)
+			self[SDReg::CMD].rstof(6);
+			self[SDReg::IDMACTRL] = 0;
+			self[SDReg::DCTRL] = 0;
+			self[SDReg::DLEN] = 0;
+#endif
 			// __HAL_SD_CLEAR_FLAG(hsd, SDMMC_STATIC_FLAGS)
 			self[SDReg::ICR] = (_IMM1S(0U)) | (_IMM1S(1U)) | (_IMM1S(2U)) |
 				(_IMM1S(3U)) | (_IMM1S(4U)) | (_IMM1S(5U)) |
@@ -613,6 +640,9 @@ namespace uni {
 				(_IMM1S(24U)) | (_IMM1S(25U)) | (_IMM1S(26U)) |
 				(_IMM1S(27U)) | (_IMM1S(28U));
 			Context = SDContext::NONE;
+#if defined(_MCU_STM32H7x)
+			dma_completed.store(true, MemoryOrder_Release);
+#endif
 			return false;
 		}
 		/* Enable transfer interrupts */
@@ -624,6 +654,34 @@ namespace uni {
 
 	// ReadDMA/WriteDMA only start the transfer; the wrap-up is done by SDMMC1_IRQHandler.
 	bool SecureDigitalCard_t::WaitDMA(uint32 Timeout, uint32* feedback) {
+#if defined(_MCU_STM32H7x)
+		const uint32 tickstart = SysTick::getTick();
+		while (!dma_completed.load(MemoryOrder_Acquire)) {
+			if ((SysTick::getTick() - tickstart) < Timeout) continue;
+
+			self[SDReg::MASK] &= ~dma_interrupts;
+			if (dma_completed.load(MemoryOrder_Acquire)) break;
+
+			const stduint context = _IMM(Context);
+			const bool multiple = context & (_IMM(SDContext::READ_MULTIPLE_BLOCK) | _IMM(SDContext::WRITE_MULTIPLE_BLOCK));
+			uint32 stop_error = SDMMC_ERROR_NONE;
+			self[SDReg::CMD].rstof(6);
+			if (multiple || !self[SDReg::STA].bitof(8)) {
+				self[SDReg::DCTRL].setof(13);// Reset the FIFO before stopping the card.
+				SDMMC_CmdStopTransfer(&stop_error);
+			}
+			self[SDReg::IDMACTRL] = 0;
+			self[SDReg::DCTRL] = 0;
+			self[SDReg::DLEN] = 0;
+			self[SDReg::ICR] = dma_data_flags | dma_command_flags;
+			Context = SDContext::NONE;
+			dma_error = SDMMC_ERROR_TIMEOUT | stop_error;
+			dma_completed.store(true, MemoryOrder_Release);
+			break;
+		}
+		asserv(feedback)[nil] = dma_error;
+		return dma_error == SDMMC_ERROR_NONE;
+#else
 		volatile SDContext* pctx = &Context;
 		uint32 tickstart = SysTick::getTick();
 		bool timed_out = false;
@@ -640,6 +698,7 @@ namespace uni {
 		Context = SDContext::NONE;
 		asserv(feedback)[nil] = timed_out ? SDMMC_ERROR_TIMEOUT : SDMMC_ERROR_DMA;
 		return false;
+#endif
 	}
 
 	// the internal DMA bypasses the D-cache, so invalidate before receiving; clean first, or the dirty lines of the same line would be dropped

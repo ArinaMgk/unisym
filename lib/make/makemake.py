@@ -506,7 +506,67 @@ clean:
 
 -include $(depfiles)
 """
-STM32MP13 += tmp
+STM32MP13 += """
+.DEFAULT_GOAL := all
+.DELETE_ON_ERROR:
+
+FLAG+=-I$(uincpath)
+FLAG+=-D_MCCA=0x10072032
+FLAG+=-fdata-sections -ffunction-sections -fno-strict-aliasing -fno-exceptions
+FLAG+=-Wextra
+FLAX=$(FLAG) -fno-rtti -fno-use-cxa-atexit
+
+PREF=arm-none-eabi-
+DEST=$(ubinpath)/lib$(IDEN).a
+CC=$(PREF)gcc -c
+CX=$(PREF)g++ -c
+AR=$(PREF)ar
+OPATH=$(uobjpath)/$(IDEN)
+
+cplfile := $(wildcard lib/c/data/**/*.c) $(wildcard lib/c/console/*.c) lib/c/mcore.c
+cppfile := $(wildcard lib/cpp/*.cpp) $(wildcard lib/cpp/Device/*.cpp) $(wildcard lib/cpp/Device/**/*.cpp) $(wildcard lib/cpp/Device/**/**/*.cpp)
+cppfile += lib/cpp/MCU/$(IDEN).cpp
+cppfile += $(wildcard lib/cpp/Format/Filesys/FAT/*.cpp) lib/cpp/Format/Filesys/FAT.cpp lib/cpp/System/Filesys.cpp
+cppfile += $(wildcard lib/cpp/Auxiliary/*.cpp)
+o0cppfile := lib/cpp/Device/Cache.cpp lib/cpp/stream.cpp lib/cpp/Datype/mempool.cpp lib/cpp/Format/Filesys/FAT.cpp
+cplobjs := $(foreach source,$(cplfile),$(OPATH)/_g_$(notdir $(source:.c=.o)))
+cppobjs := $(foreach source,$(cppfile),$(OPATH)/_g_$(notdir $(source:.cpp=.o)))
+o0cppobjs := $(foreach source,$(o0cppfile),$(OPATH)/_g_$(notdir $(source:.cpp=.o)))
+objects := $(sort $(cplobjs) $(cppobjs))
+depfiles := $(objects:.o=.d)
+
+.PHONY: all clean
+all: $(DEST)
+
+$(OPATH):
+	mkdir -p $@
+
+$(DEST): $(objects)
+	@mkdir -p $(dir $@)
+	@echo AR $@
+	@rm -f $@
+	@$(AR) -rcs $@ $(objects)
+
+define c_to_o
+$(OPATH)/_g_$(notdir $(1:.c=.o)): $(1) | $(OPATH)
+	@echo CC $(1)
+	@$(CC) $(FLAG) -MMD -MP -MF $$(@:.o=.d) -MT $$@ $$< -o $$@
+endef
+define cpp_to_o
+$(OPATH)/_g_$(notdir $(1:.cpp=.o)): $(1) | $(OPATH)
+	@echo CX $(1)
+	@$(CX) $$(FLAX) -MMD -MP -MF $$(@:.o=.d) -MT $$@ $$< -o $$@
+endef
+
+$(foreach source,$(cplfile),$(eval $(call c_to_o,$(source))))
+$(foreach source,$(cppfile),$(eval $(call cpp_to_o,$(source))))
+$(o0cppobjs): FLAX := $(filter-out -O%,$(FLAX)) -O0
+
+clean:
+	rm -f $(objects) $(depfiles) $(DEST)
+
+-include $(depfiles)
+"""
 with open('./lib/make/cortexm3-Gnu-STM32F1.make', 'w+b') as fobj:
 	fobj.write(bytes(STM32F1, encoding = "utf8"))
 with open('./lib/make/cortexm4-Gnu-STM32F4.make', 'w+b') as fobj:

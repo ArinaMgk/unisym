@@ -24,22 +24,31 @@
 namespace uni::lango::frontend_cpp_internal {
 
 bool Parser::ParseDeclaration() {
-	Type type;
-	if (!ParseType(type)) return false;
+	Type base_type;
+	if (!ParseType(base_type)) return false;
 	for (;;) {
+		Type type;
 		uni::String name;
-		if (!ReadIdentifier(name, "expected local variable name")) return false;
+		if (!ParseDeclarator(base_type, type, name) ||
+			!name.getByteCount()) return Error("expected local variable name");
+		if (!CheckObjectType(type)) return false;
 		clover::Value address;
 		if (!DeclareLocal(name, type, address)) return false;
 		if (Match("=")) {
+			if (type.IsArray())
+				return Error("array initialization is not supported yet",
+					DiagnosticStage::Semantic);
+			if (type.IsRecord())
+				return Error("record initializers are not supported", DiagnosticStage::Semantic);
 			Value initializer;
-			if (!ParseAssignment(initializer) || !ToRValue(initializer)) return false;
+			if (!ParseAssignment(initializer) ||
+				!ConvertForAssignment(initializer, type)) return false;
 			Value destination;
 			destination.type = type;
 			destination.value = address;
 			destination.valid = true;
 			destination.is_lvalue = true;
-			destination.alignment = 4;
+			destination.alignment = TypeAlignmentBytes(type);
 			if (!EmitStore(initializer, destination)) return false;
 		}
 		if (!Match(",")) break;
@@ -49,12 +58,24 @@ bool Parser::ParseDeclaration() {
 
 bool Parser::ParseReturn() {
 	if (!Require("return", "expected return statement")) return false;
+	if (Match(";")) {
+		if (!current_return_type.IsVoid())
+			return Error("non-void function requires a return value", DiagnosticStage::Semantic);
+		clover::Instruction instruction;
+		instruction.opcode = clover::Opcode::Ret;
+		instruction.type = clover::Type::Void;
+		return CurrentBlock().instructions.Append(instruction) ? true :
+			Error("not enough memory while building return statement",
+				DiagnosticStage::Lowering);
+	}
+	if (current_return_type.IsVoid())
+		return Error("void function cannot return a value", DiagnosticStage::Semantic);
 	Value result;
-	if (!ParseExpression(result) || !ConvertToInt(result) ||
+	if (!ParseExpression(result) || !ConvertForAssignment(result, current_return_type) ||
 		!Require(";", "expected ';' after return expression")) return false;
 	clover::Instruction instruction;
 	instruction.opcode = clover::Opcode::Ret;
-	instruction.type = clover::Type::I32;
+	instruction.type = ValueType(current_return_type);
 	if (!instruction.operands.Append(result.value) ||
 		!CurrentBlock().instructions.Append(instruction))
 		return Error("not enough memory while building return statement",
@@ -108,7 +129,7 @@ bool Parser::ParseStatement() {
 	if (Is("return")) return ParseReturn();
 	if (Is("if")) return ParseIf();
 	if (Is("else")) return Error("else has no matching if");
-	if (Is("int")) return ParseDeclaration();
+	if (IsTypeStart()) return ParseDeclaration();
 	if (Match(";")) return true;
 	return ParseExpressionStatement();
 }

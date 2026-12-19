@@ -35,10 +35,10 @@ namespace uni::lango {
 		diagnostics.source_id = source_map.Add(diagnostics.source_name);
 		if (!diagnostics.source_id) return false;
 
-		frontend_cpp_internal::Parser parser(diagnostics);
-		if (!parser.Lex(input) || !parser.ParseTranslationUnit()) return false;
 		TargetInfo target = options.target;
 		if (!target.pointer_bits) target.pointer_bits = target.register_bits;
+		frontend_cpp_internal::Parser parser(diagnostics, target);
+		if (!parser.Lex(input) || !parser.ParseTranslationUnit()) return false;
 		clover::Module& generated = parser.Generated();
 		generated.ir_class = clover::IRClass::Soft;
 		generated.target_bits = target.machine_bits;

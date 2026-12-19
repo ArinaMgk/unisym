@@ -894,13 +894,40 @@ namespace uni {
 				(_IMM1S(27U)) | (_IMM1S(28U));
 			state = false;
 		}
-		else if ((sdmmc_clk = getFrequency())) {
+		else if (sdmmc_clk = getFrequency()) {
+		#if defined(_MPU_STM32MP13)
+			stduint this_ClockDiv;
+			// Check if user Clock div < Normal speed 25Mhz, no change in Clockdiv
+			// or UltraHigh speed SD card,user Clock div
+			if (last_ClockDiv >= (sdmmc_clk / (2U * SD_NORMAL_SPEED_FREQ)) ||
+				CardInfo.CardSpeed == CARD_ULTRA_HIGH_SPEED)
+				this_ClockDiv = last_ClockDiv;
+			else if (CardInfo.CardSpeed == CARD_HIGH_SPEED) {
+				// High speed SD card, Max Frequency = 50Mhz
+				if (!last_ClockDiv) {
+					this_ClockDiv = (sdmmc_clk > SD_HIGH_SPEED_FREQ) ? sdmmc_clk / (2U * SD_HIGH_SPEED_FREQ) : last_ClockDiv;
+				}
+				else {
+					this_ClockDiv = ((sdmmc_clk / (2U * last_ClockDiv)) > SD_HIGH_SPEED_FREQ) ? sdmmc_clk / (2U * SD_HIGH_SPEED_FREQ) : last_ClockDiv;
+				}
+			}
+			else {
+				// No High speed SD card, Max Frequency = 25Mhz
+				if (!last_ClockDiv) {
+					this_ClockDiv = (sdmmc_clk > SD_NORMAL_SPEED_FREQ) ? sdmmc_clk / (2U * SD_NORMAL_SPEED_FREQ) : last_ClockDiv;
+				}
+				else {
+					this_ClockDiv = ((sdmmc_clk / (2U * last_ClockDiv)) > SD_NORMAL_SPEED_FREQ) ? sdmmc_clk / (2U * SD_NORMAL_SPEED_FREQ) : last_ClockDiv;
+				}
+			}
+		#else
 			// the normal speed rate: the card's 50 MHz High Speed is marginal under FMC/AXI contention, RXOVERR aborts the block
 			stduint target_freq = SD_NORMAL_SPEED_FREQ;
 			stduint this_ClockDiv = 0;
 			if (sdmmc_clk > target_freq) {
 				this_ClockDiv = (sdmmc_clk + (2U * target_freq) - 1U) / (2U * target_freq);
 			}
+		#endif
 		#if (USE_SD_TRANSCEIVER != 0U)
 			Init.TranceiverPresent = hsd->Init.TranceiverPresent;
 		#endif

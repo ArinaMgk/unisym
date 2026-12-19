@@ -182,10 +182,7 @@ cortexm7-Keil-STM32H7:
 	@echo TODO
 
 cortexa7-Gnu-STM32MP13: list
-	-@mkdir -p $(uobjpath)/STM32MP13
-	-@rm -f $(uobjpath)/STM32MP13/*
-	-@rm -f $(ubinpath)/libSTM32MP13.a
-	@make --no-print-directory -f ${make_dir}cortexa7-Gnu-STM32MP13.make all
+	@$(MAKE) --no-print-directory -f ${make_dir}cortexa7-Gnu-STM32MP13.make all
 cortexa7-Keil-STM32MP13:
 	@echo TODO
 

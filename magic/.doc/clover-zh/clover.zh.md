@@ -168,6 +168,7 @@ mgc [options] input...
 | `--emit-ast` | 输出前端 AST |
 | `--relocation-model=MODEL` | 在 Clover IR 中记录 `static`、`pic` 或 `pie` 模式 |
 | `--lango=c` | 选择生成 Soft IR 的 C 前端 |
+| `--lango=cpp` | 选择生成 Soft IR 的 C++ 前端；`.cpp` 文件可自动选择 |
 | `--lango=verilog` | 选择生成 Hard IR 的 (System)Verilog 前端；兼容入口为 `systemverilog`、`sv` |
 | `--std=c99`、`--std=c11` | 选择 C 前端语言标准；默认使用当前已支持的最新标准 C11 |
 | `--std=verilog-subset`、`--std=systemverilog-subset` | 选择 Verilog 或 SystemVerilog 可综合子集 |
@@ -183,7 +184,7 @@ mgc [options] input...
 | `-h`、`--help` | 显示帮助信息 |
 | `--` | 结束命令选项解析 |
 
-前端选择顺序为：`--lango`、输入文件后缀、默认 C 前端；`.c` 选择 C 前端，`.v/.sv` 选择统一的 `verilog` 前端，单次自动推断不能混用不同前端的文件。未指定 `--std` 时，`.v` 使用 Verilog 子集，`.sv` 或 `systemverilog`/`sv` 兼容入口使用 SystemVerilog 子集；同次输入含 `.v` 和 `.sv` 时整体使用 SystemVerilog 子集。源文件默认输出 AST，命令行源码默认输出 Clover IR。`-F` 选项由当前前端解释并严格验证。C 前端的头文件搜索、数据模型、预定义宏及 C99/C11 子集见 [C 前端用户手册](clover-c.zh.md)；硬件前端模式及限制见 [(System)Verilog 前端说明](../hwdesc-zh/hwdesc.zh.md)。`mgc` 将已指定的目标配置写入 Clover IR；`clover-riscv` 优先采用 IR 中的配置，并对显式命令行配置进行冲突校验。旧 IR 未记录目标字段时，后端沿用默认目标或命令行指定值。`--relocation-model` 只适用于生成 Soft IR 的前端。
+前端选择顺序为：`--lango`、输入文件后缀、默认 C 前端；`.c` 选择 C 前端，`.cpp` 选择 C++ 前端，`.v/.sv` 选择统一的 `verilog` 前端，单次自动推断不能混用不同前端的文件。未指定 `--std` 时，`.v` 使用 Verilog 子集，`.sv` 或 `systemverilog`/`sv` 兼容入口使用 SystemVerilog 子集；同次输入含 `.v` 和 `.sv` 时整体使用 SystemVerilog 子集。源文件默认输出 AST，命令行源码默认输出 Clover IR；C++ 当前使用 `--emit-ir`。`-F` 选项由当前前端解释并严格验证。C 前端的头文件搜索、数据模型、预定义宏及 C99/C11 子集见 [C 前端用户手册](clover-c.zh.md)；C++ 用法见下节；硬件前端模式及限制见 [(System)Verilog 前端说明](../hwdesc-zh/hwdesc.zh.md)。`mgc` 将已指定的目标配置写入 Clover IR；`clover-riscv` 优先采用 IR 中的配置，并对显式命令行配置进行冲突校验。旧 IR 未记录目标字段时，后端沿用默认目标或命令行指定值。`--relocation-model` 只适用于生成 Soft IR 的前端。
 
 `clover-riscv` 的命令格式：
 
@@ -255,6 +256,27 @@ helper 在调用处按外部函数声明输出。运行库 helper 在 Static 下
 可使用 `aasm -march=riscv -f elf64` 生成目标文件。启用 `-g` 时，GNU 格式使用
 `.file/.loc`，aasm 格式使用源行指令。汇编格式选项与目标位数、指令集和 ABI
 选项相互独立。
+
+## C++ 前端使用
+
+```text
+mgc --lango=cpp --emit-ir source.cpp -o source.ir
+```
+
+| 类别 | 当前支持 |
+| :--- | :--- |
+| 基础类型 | `int` 为 32 位、对齐 4 字节；目标字节须为 8 位；比较表达式产生布尔值 |
+| 函数 | `int` 返回值、`int` 参数、声明与定义、递归和普通调用；空参数列表或 `(void)` |
+| 对象 | 局部和命名空间作用域对象、逗号连续声明；支持正十进制字面量维度的定长一维/多维数组及记录成员数组；局部指针初始化接受指针或 `0`，全局初始化接受十进制整数、负值、`0` 或此前声明对象的地址 |
+| 命名空间 | 具名、嵌套、重复打开；非限定名称向外层查找；支持 `dev::name` 和 `::dev::name` |
+| 记录类型 | 命名空间作用域 `struct/class/union` 的具名定义与前向声明；成员接受 `int`、指针或已完整定义的记录类型；支持指针成员及自引用结构；支持 `Point` 和 `dev::Point` 类型名 |
+| 成员 | 逗号连续声明、`.`、`->` 读写、连续成员访问；`public/protected/private` 标签，外部访问仅允许 `public`；`class` 默认私有，`struct/union` 默认公开 |
+| 布局 | struct/class 顺序布局、union 重叠布局；按成员类型对齐；空记录尺寸与对齐为 1 字节 |
+| 初始化 | 无初始化器的全局对象清零，普通局部对象不自动初始化；记录初始化列表暂不支持 |
+| 表达式与语句 | 十进制整数、括号、一元 `+/-`、取地址 `&`、解引用 `*`、定长数组对象下标 `[]`、指针相等比较及空指针判断、四则运算、其他比较、`=`、`+=`、`-=`、`*=`、`/=`、复合语句、空语句、`return`、`if/else` |
+| 符号 | 函数及命名空间对象按 Itanium 规则生成链接名称，全局 `main` 保留原名 |
+
+记录对象保留类型名称并输出为 Clover `type`；布局中的间隙以匿名 `bN` 表示。定长数组支持局部/全局对象、记录成员、正十进制字面量维度和多维 `[]` 访问；数组初始化、数组到指针转换、数组参数退化及通过普通指针进行下标访问暂不支持。指针支持对象与记录指针、指针参数和返回值、`&`、`*`、`->`、指针相等比较，以及全局对象地址初始化；不支持指针算术、函数指针、整数与指针的显式转换，也不支持对 `void*` 解引用。记录对象已验证 RISC-V RV64 代码生成；现有 RV32 后端会拒绝聚合对象。记录整体赋值、按值参数与返回值、初始化列表、成员函数、`static` 成员、继承、块内及类内类型定义暂不支持。C++ 前端当前复用 C 的词法扫描器进行分词及注释处理，尚未接入 C 预处理器；预处理指令和标准库头文件不在当前子集中。
 
 ## 当前 Soft IR 语言设计
 

@@ -971,8 +971,8 @@ namespace uni {
 		if (DMA_ID == 1)      { dma_bit = 0; mux_bit = 2; }
 		else if (DMA_ID == 2) { dma_bit = 1; mux_bit = 2; }
 		else                  { dma_bit = 3; mux_bit = 4; }
-		return RCC[MP_AHB2ENSETR].bitof(dma_bit) &&
-			RCC[MP_AHB2ENSETR].bitof(mux_bit);
+		return RCC[RCCReg::MP_AHB2ENSETR].bitof(dma_bit) &&
+			RCC[RCCReg::MP_AHB2ENSETR].bitof(mux_bit);
 #else
 		const bool enabled = Reference(RCC_DMAx_addrs[DMA_ID - 1]).bitof(
 			RCC_DMAx_bitpos[DMA_ID - 1]);

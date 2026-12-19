@@ -704,7 +704,18 @@ namespace uni {
 	// the internal DMA bypasses the D-cache, so invalidate before receiving; clean first, or the dirty lines of the same line would be dropped
 	bool SecureDigitalCard_t::ReadDMA_Blocking(uint8_t* pData, uint32 BlockAdd, uint32 NumberOfBlocks, uint32 Timeout, uint32* feedback) {
 		if (!pData || !NumberOfBlocks) return false;
+	#if defined(_MPU_STM32MP13)
+		const stduint cache_line_size = L1C.getDCacheLineSize();
+		const stduint cache_line_mask = ~(cache_line_size - 1U);
+		const stduint first_line = (stduint)pData & cache_line_mask;
+		const stduint last_line = ((stduint)pData + BLOCKSIZE * NumberOfBlocks - 1U) & cache_line_mask;
+		for (stduint line = first_line;; line += cache_line_size) {
+			L1C.CleanInvalidateDCacheMVA((pureptr_t)line);
+			if (line >= last_line) break;
+		}
+	#else
 		L1C.CleanInvalidateDCacheRange(pData, BLOCKSIZE * NumberOfBlocks);
+	#endif
 		if (!ReadDMA(pData, BlockAdd, NumberOfBlocks, feedback)) return false;
 		return WaitDMA(Timeout ? Timeout : 1000, feedback);
 	}
@@ -712,7 +723,18 @@ namespace uni {
 	// the internal DMA reads straight from memory, so clean before transmitting
 	bool SecureDigitalCard_t::WriteDMA_Blocking(const uint8_t* pData, uint32 BlockAdd, uint32 NumberOfBlocks, uint32 Timeout, uint32* feedback) {
 		if (!pData || !NumberOfBlocks) return false;
+	#if defined(_MPU_STM32MP13)
+		const stduint cache_line_size = L1C.getDCacheLineSize();
+		const stduint cache_line_mask = ~(cache_line_size - 1U);
+		const stduint first_line = (stduint)pData & cache_line_mask;
+		const stduint last_line = ((stduint)pData + BLOCKSIZE * NumberOfBlocks - 1U) & cache_line_mask;
+		for (stduint line = first_line;; line += cache_line_size) {
+			L1C.CleanDCacheMVA((pureptr_t)line);
+			if (line >= last_line) break;
+		}
+	#else
 		L1C.CleanDCacheRange((pureptr_t)pData, BLOCKSIZE * NumberOfBlocks);
+	#endif
 		if (!WriteDMA(pData, BlockAdd, NumberOfBlocks, feedback)) return false;
 		return WaitDMA(Timeout ? Timeout : 1000, feedback);
 	}

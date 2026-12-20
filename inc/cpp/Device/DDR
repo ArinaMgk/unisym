@@ -95,6 +95,7 @@ namespace uni {
 	//   { DDR3 LPDDR2_16 LPDDR2_32 LPDDR3_16 LPDDR3_32 }
 
 	class DDR_t {
+		const DDRConfig* configuration = nullptr;
 	public:
 		enum SelfRefreshMode {
 			SoftSelfRefresh = 0,
@@ -157,11 +158,6 @@ namespace uni {
 
 
 	public:
-		enum DDR_Size {
-			DDRSize_256M = (0b0010) | (256 < 4),
-			DDRSize_512M = (0b0010) | (512 < 4),
-		};
-		
 		bool wakeup_from_standby = false;
 		bool self_refresh = false;
 		bool clear_bkp = false;
@@ -174,7 +170,7 @@ namespace uni {
 		volatile uint32* getRoleress(stduint offset = 0) const;// role address
 
 		// AKA HAL_DDR_Init
-		bool setMode(DDRType typ, DDR_Size siz);
+		bool setMode(DDRType typ, const DDRConfig& config);
 		// AKA HAL_DDR_SR_SetMode
 		// Activate either HW, or SW or automatic self-refresh, in low power cases (when entering in or exiting from CSTOP).
 		bool setModeSR(SelfRefreshMode mod);
@@ -215,7 +211,7 @@ namespace uni {
 	// in "Programming Embedded Systems in C and C++" book.
 	// resources.oreilly.com/examples/9781565923546/blob/master/Chapter6/
 	// File: memtest.c - This source code belongs to Public Domain.
-	bool ddr_test_addr_bus(DDR_t& ddr);
+	bool ddr_test_addr_bus(DDR_t& ddr, uint32 size);
 
 	// Checks the DDR size. It has to be run with Data Cache off.
 	// This test is run before data have been put in DDR, and is only done for

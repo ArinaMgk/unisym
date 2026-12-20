@@ -17,6 +17,18 @@ namespace uni {
 
 }
 
+#elif defined _MPU_STM32MP13
+
+namespace uni {
+	enum class QrsDeviceList {
+		XART4,
+		LTDC,
+		DDR,
+		//
+		DeviceCount // must be last
+	};
+
+}
 
 #endif
 

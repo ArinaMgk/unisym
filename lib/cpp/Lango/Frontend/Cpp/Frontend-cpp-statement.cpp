@@ -27,10 +27,32 @@ bool Parser::ParseDeclaration() {
 	Type base_type;
 	if (!ParseType(base_type)) return false;
 	for (;;) {
-		Type type;
-		uni::String name;
-		if (!ParseDeclarator(base_type, type, name) ||
-			!name.getByteCount()) return Error("expected local variable name");
+		Declarator declaration;
+		if (!ParseDeclarator(base_type, declaration) ||
+			!declaration.name.getByteCount()) return Error("expected local declaration name");
+		const Type& type = declaration.type;
+		const uni::String& name = declaration.name;
+		if (type.IsFunction()) {
+			if (Is("{") || Is("=")) return Error("block function declaration cannot have a body or initializer");
+			stduint begin = scope_begins[scope_begins.Count() - 1].local_begin;
+			for (stduint index = begin; index < locals.Count(); index++)
+				if (!StrCompare(locals[index].name.reference(), name.reference()) &&
+					(!locals[index].function_index || !locals[index].type.IsSame(type)))
+					return Error("conflicting block function declaration", DiagnosticStage::Semantic);
+			NameLookup previous = LookupName(name.reference());
+			if (previous.kind == NameKind::TypeAlias &&
+				type_aliases[previous.index].scope_depth == scope_begins.Count())
+				return Error("block function conflicts with typedef name", DiagnosticStage::Semantic);
+			stduint symbol_index;
+			if (!AddSymbol(name, type, symbol_index, false)) return false;
+			Local local;
+			local.name = name;
+			local.type = type;
+			local.function_index = symbol_index + 1;
+			if (!locals.Append(local)) return Error("not enough memory while declaring block function");
+			if (Match(",")) continue;
+			break;
+		}
 		if (!CheckObjectType(type)) return false;
 		clover::Value address;
 		if (!DeclareLocal(name, type, address)) return false;
@@ -41,16 +63,17 @@ bool Parser::ParseDeclaration() {
 			if (type.IsRecord())
 				return Error("record initializers are not supported", DiagnosticStage::Semantic);
 			Value initializer;
-			if (!ParseAssignment(initializer) ||
-				!ConvertForAssignment(initializer, type)) return false;
+			if (!ParseAssignment(initializer)) return false;
 			Value destination;
 			destination.type = type;
 			destination.value = address;
 			destination.valid = true;
 			destination.is_lvalue = true;
 			destination.alignment = TypeAlignmentBytes(type);
-			if (!EmitStore(initializer, destination)) return false;
+			if (!EmitStore(initializer, destination, true)) return false;
 		}
+		else if (type.IsConst() && !type.IsRecord())
+			return Error("const object requires an initializer", DiagnosticStage::Semantic);
 		if (!Match(",")) break;
 	}
 	return Require(";", "expected ';' after local declaration");
@@ -73,9 +96,11 @@ bool Parser::ParseReturn() {
 	Value result;
 	if (!ParseExpression(result) || !ConvertForAssignment(result, current_return_type) ||
 		!Require(";", "expected ';' after return expression")) return false;
+	if (current_return_type.IsInteger() && !ConvertInteger(result, ABIType(current_return_type)))
+		return false;
 	clover::Instruction instruction;
 	instruction.opcode = clover::Opcode::Ret;
-	instruction.type = ValueType(current_return_type);
+	instruction.type = ValueType(ABIType(current_return_type));
 	if (!instruction.operands.Append(result.value) ||
 		!CurrentBlock().instructions.Append(instruction))
 		return Error("not enough memory while building return statement",
@@ -126,6 +151,7 @@ bool Parser::ParseExpressionStatement() {
 
 bool Parser::ParseStatement() {
 	if (Is("{")) return ParseBlock(true);
+	if (Is("typedef")) return ParseTypedef();
 	if (Is("return")) return ParseReturn();
 	if (Is("if")) return ParseIf();
 	if (Is("else")) return Error("else has no matching if");

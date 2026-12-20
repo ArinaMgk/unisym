@@ -32,7 +32,7 @@ _ESYM_C{
 #endif
 }
 
-#if defined(_MCU_STM32F1x) || defined(_MCU_STM32F4x) || defined(_MPU_STM32MP13)
+#if defined(_MCU_STM32F1x) || defined(_MCU_STM32F4x)
 void _HandlerIRQ_XART(byte art_id) {
 	//{?} Instrument here to support OS ?
 	#if defined(_HIS_INT)
@@ -45,6 +45,63 @@ void _HandlerIRQ_XART(byte art_id) {
 	// ... more
 	//{?} Instrument here to support OS ?
 	#endif
+}
+#elif defined(_MPU_STM32MP13)
+void _HandlerIRQ_XART(byte art_id) {
+	auto* xart = XART.isSync(art_id) ? static_cast<UART_t*>(static_cast<USART_t*>(XART[art_id]))
+		: static_cast<UART_t*>(XART[art_id]);
+	if (!xart || !xart->isAble()) return;
+
+	Reflocal(flags) = (*xart)[XARTReg::ISR];
+	Reflocal(cr1) = (*xart)[XARTReg::CR1];
+	const bool rx_ready = USART_CR1_RXNEIE_REF(cr1) && (flags & USART_ISR_RXNE);
+	const bool rx_active = xart->lock_r && USART_CR3_EIE((*xart));
+	bool notify = false;
+	if (rx_active && (flags & (USART_ISR_PE | USART_ISR_FE | USART_ISR_NE | USART_ISR_ORE))) {
+		(*xart)[XARTReg::ICR] = USART_ICR_PECF | USART_ICR_FECF | USART_ICR_NCF | USART_ICR_ORECF;
+		if (rx_ready) (void)_IMM((*xart)[XARTReg::RDR]);
+		xart->error = "RX";
+		xart->abortReceive();
+		notify = true;
+	}
+	else if (rx_ready) {
+		if (rx_active) {
+			const uint32 data = (*xart)[XARTReg::RDR] & xart->mask;
+			auto* buffer = (byte*)xart->rx_buffer.address;
+			buffer[xart->rx_pointer++] = byte(data);
+			if (xart->mask > 0xFFU)
+				buffer[xart->rx_pointer++] = byte(data >> 8);
+			if (xart->rx_pointer >= xart->rx_buffer.length) {
+				xart->abortReceive();
+				notify = true;
+			}
+		}
+		else if (!xart->lock_r) {
+			notify = true;
+		}
+	}
+
+	if (xart->lock_t && (cr1 & USART_CR1_TXEIE) && (flags & USART_ISR_TXE)) {
+		auto* buffer = (const byte*)xart->tx_buffer.address;
+		uint32 data = buffer[xart->tx_pointer++];
+		if (xart->mask > 0xFFU)
+			data |= uint32(buffer[xart->tx_pointer++]) << 8;
+		(*xart)[XARTReg::TDR] = data & xart->mask;
+		if (xart->tx_pointer >= xart->tx_buffer.length) {
+			(*xart)[XARTReg::CR1] &= ~USART_CR1_TXEIE;
+			(*xart)[XARTReg::CR1] |= USART_CR1_TCIE;
+		}
+	}
+	else if (xart->lock_t && (cr1 & USART_CR1_TCIE) && USART_ISR_TC_REF(flags)) {
+		(*xart)[XARTReg::ICR] = USART_ICR_TCCF;
+		xart->abortTransmit();
+		notify = true;
+	}
+	if ((flags & USART_ISR_WUF) && ((*xart)[XARTReg::CR3] & USART_CR3_WUFIE)) {
+		(*xart)[XARTReg::ICR] = USART_ICR_WUCF;
+		notify = true;
+	}
+	if (notify) asserv(FUNC_XART[art_id])();
 }
 #elif defined(_MCU_STM32H7x)
 template<class XART_T>

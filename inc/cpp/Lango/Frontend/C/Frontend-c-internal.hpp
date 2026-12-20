@@ -694,9 +694,14 @@ struct FrontendCDiagnostics {
 
 namespace frontend_c_detail {
 
+	// C and C++ share ABI data models, while retaining separate language standards and types.
+	bool ResolveDataLayout(const FrontendOptions& options,
+		const FrontendCDiagnostics& diagnostics, FrontendCTargetInfo& target);
+
 	// A typed numeric bit pattern; symbolic addresses stay relocations.
 	struct NumericConstant {
 		uint64 bits = 0;
+		uint64 high_bits = 0; // Upper word of a binary128 constant; zero for narrower values.
 		FrontendCType type;
 	};
 
@@ -730,6 +735,7 @@ namespace frontend_c_detail {
 	bool ParseCharacterLiteral(const char* text, const FrontendCTargetInfo& target,
 		stdsint& value);
 	bool ParseFloatingLiteral(const char* text, stdsint& bits, FrontendCType& type);
+	bool ParseLongDoubleLiteral(const char* text, stdsint& low, stdsint& high);
 	bool EvaluateIntegerConstant(uni::Nnode* node,
 		const FrontendCTargetInfo& target, const FrontendCTypeInfo& type_info,
 		stdsint& value);

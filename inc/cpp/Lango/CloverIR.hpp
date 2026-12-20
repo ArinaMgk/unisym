@@ -156,6 +156,7 @@ enum class Opcode {
 	FSub,  // Floating-point subtraction.
 	FMul,  // Floating-point multiplication.
 	FDiv,  // Floating-point division.
+	FNeg,  // Flip a floating-point sign bit, preserving zero and NaN payload bits.
 	FCmp,  // Floating-point comparison producing I1.
 	ZExt,  // Zero-extension to a wider integer type.
 	SExt,  // Sign-extension to a wider integer type.
@@ -231,6 +232,8 @@ struct Instruction {
 	uni::String callee;             // Named function target used by Call.
 	Value callee_value;             // Pointer target used by an indirect Call.
 	bool has_callee_value = false;  // Select callee_value instead of the named callee.
+	bool is_variadic_call = false; // The call explicitly records a variadic parameter boundary.
+	stduint fixed_argument_count = 0; // Explicit fixed IR arguments, excluding a hidden return address.
 	uni::String target;             // Jump target, or true target for a conditional jump.
 	uni::String target_false;       // False target for a conditional jump.
 	stdsint immediate = 0;          // Integer literal, float bits, or fixed Local element count.

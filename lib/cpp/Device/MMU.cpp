@@ -36,6 +36,44 @@ statin void __set_TLBIALL(uint32 value)
 namespace uni {
 	MMU_t MMU;
 
+	void MMU_t::enAble(bool ena) const {
+		uint32 sctlr = __get_SCTLR();
+		if (ena) sctlr |= 1u;
+		else sctlr &= ~1u;
+		__DSB();
+		__set_SCTLR(sctlr);
+		__DSB();
+		__ISB();
+	}
+
+	bool MMU_t::PrepareShortDescriptor() const {
+		uint32 sctlr = __get_SCTLR();
+		if (sctlr & 1u) return false;
+		sctlr = (sctlr | (1u << 23)) & ~((1u << 28) | (1u << 29));
+		__set_SCTLR(sctlr);
+		const uint32 ttbcr = 0;
+		__set_CP(15, 0, ttbcr, 2, 0, 2);
+		__DSB();
+		__ISB();
+		return PagingARM32MemoryTypesEnabled();
+	}
+
+	bool MMU_t::InitializeShortDescriptor(const PageEntry* level1_table, uint32 ttbr0_attributes, uint32 domain_access) const {
+		constexpr uint32 ttbr0_attribute_mask = 0x7B;
+		if (!level1_table || (_IMM(level1_table) & 0x3FFF) ||
+			(ttbr0_attributes & ~ttbr0_attribute_mask) ||
+			!PagingARM32MemoryTypesEnabled() || (__get_SCTLR() & 1u)) return false;
+
+		const uint32 ttbcr = 0;
+		const uint32 ttbr0 = uint32(_IMM(level1_table)) | ttbr0_attributes;
+		__set_CP(15, 0, ttbcr, 2, 0, 2);
+		__set_CP(15, 0, ttbr0, 2, 0, 0);
+		__set_CP(15, 0, domain_access, 3, 0, 0);
+		InvalidateTLB();
+		enAble(true);
+		return (__get_SCTLR() & 1u) != 0;
+	}
+
 	void MMU_t::InvalidateTLB() const {
 		__set_TLBIALL(0);
 		__DSB();// ensure completion of the invalidation

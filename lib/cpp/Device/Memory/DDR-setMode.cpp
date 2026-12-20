@@ -28,10 +28,7 @@
 #include "../../../../inc/cpp/MCU/_ADDRESS/ADDR-STM32.h"
 #include "../../../../inc/c/ustring.h"
 
-#define re(x) Reference(&localcfg.x)
-
 #ifdef _MPU_STM32MP13
-#include "../../../../inc/cpp/Device/RAM/DDRDefault.hpp"
 #include "../../../../inc/cpp/Device/RAM/DDRLoading.hpp"
 #include "../../../../inc/c/proctrl/ARM/cortex_a7.h"
 
@@ -59,17 +56,18 @@ namespace uni {
 	 * * self-refresh mode setup,
 	 * * data/addr tests execution after training.
 	 */
-#define isDDR3 (re(c_reg.MSTR).bitof(0))// DDRCTRL_MSTR_DDR3
-	bool DDR_t::setMode(DDRType typ, DDR_Size siz) {
+	bool DDR_t::setMode(DDRType typ, const DDRConfig& config) {
 		using namespace RCCReg;
-		//
-		if (typ != DDRType::DDR3 || siz != DDRSize_256M) _TEMP return false;
-		_TEMP localcfg.c_map[6] = 0x0F0F0707U;
+		if (typ != DDRType::DDR3 || !config.info.size ||
+			(config.info.size & (config.info.size - 1U)) ||
+			config.info.size > DDR_MAX_SIZE || !config.info.speed) return false;
+		configuration = &config;
+		const bool is_ddr3 = (config.c_reg.MSTR & _IMM1S(0)) != 0;
 		//
 		self_refresh = wakeup_from_standby;
 		RCC[DDRITFCR].setof(8, false);// AXIDCGEN, Disable axidcg clock gating during init
 		stduint bus_width;
-		switch (re(c_reg.MSTR).masof(12, 2)) {// DDRCTRL_MSTR_DATA_BUS_WIDTH [MP135D]
+		switch ((config.c_reg.MSTR >> 12) & 0b11) {// DDRCTRL_MSTR_DATA_BUS_WIDTH [MP135D]
 		case 0b10: bus_width = 0x08; break;
 		case 0b01: bus_width = 0x10; break;
 		default: bus_width = 0x20; break;
@@ -82,9 +80,9 @@ namespace uni {
 		// - STM32MP_LPDDR2_32 STM32MP_LPDDR2_16
 		// - STM32MP_LPDDR3_32 STM32MP_LPDDR3_16
 		//{TODO} Compared with typ
-		if (isDDR3);
-		else if (re(c_reg.MSTR).bitof(2));// DDRCTRL_MSTR_LPDDR2
-		else if (re(c_reg.MSTR).bitof(3));//DDRCTRL_MSTR_LPDDR3
+		if (is_ddr3);
+		else if (config.c_reg.MSTR & _IMM1S(2));// DDRCTRL_MSTR_LPDDR2
+		else if (config.c_reg.MSTR & _IMM1S(3));//DDRCTRL_MSTR_LPDDR3
 		else return false;
 		// ]
 		// Check DDR PHY pads retention
@@ -109,7 +107,7 @@ namespace uni {
 			RCC[DDRITFCR].setof(19);// DPHYCTLRST
 		}
 		// ---- ---- 1.2 ---- ----
-		asrtret(ddr_clk_enable(localcfg.info.speed));
+		asrtret(ddr_clk_enable(configuration->info.speed));
 		// ---- ---- 1.3 deassert reset ---- ----
 		{
 			using namespace RCCReg;
@@ -125,18 +123,20 @@ namespace uni {
 		{
 			// Stop uMCTL2 before PHY is ready
 			DDR[DDRControl::DFIMISC].setof(0, false);// DFI_INIT_COMPLETE_EN
-			for0a(i, ListLoadControl)
-				DDR[ListLoadControl[i]] = _IMM32P(&localcfg.c_reg)[i];
-			if (isDDR3 && re(c_reg.MSTR).bitof(15))// DDR3 = don't set DLLOFF for init mode, reset it
-				re(c_reg.MSTR).rstof(15);// DLL_OFF_MODE
+			for0a(i, ListLoadControl) {
+				uint32 value = _IMM32P(&configuration->c_reg)[i];
+				if (ListLoadControl[i] == DDRControl::MSTR && is_ddr3 &&
+					(value & _IMM1S(15))) value &= ~_IMM1S(15);
+				DDR[ListLoadControl[i]] = value;
+			}
 			for0a(i, ListLoadTiming)
-				DDR[ListLoadTiming[i]] = _IMM32P(&localcfg.c_timing)[i];
+				DDR[ListLoadTiming[i]] = _IMM32P(&configuration->c_timing)[i];
 			for0a(i, ListLoadMapping)
-				DDR[ListLoadMapping[i]] = _IMM32P(&localcfg.c_map[1])[i];
+				DDR[ListLoadMapping[i]] = _IMM32P(&configuration->c_map[1])[i];
 			if (self_refresh) self[DDRControl::PWRCTL].setof(5);// SELFREF_SW
 			self[DDRControl::INIT0].maset(30, 2, 0b01);// SKIP_DRAM_INIT -> NORMAL, Skip CTRL init, SDRAM init is done by PHY PUBL
 			for0a(i, ListLoadPerform) if (!Ranglin(i, 6, 2)) // skip [7] and [8]
-				DDR[ListLoadPerform[i]] = _IMM32P(&localcfg.c_perf)[i];
+				DDR[ListLoadPerform[i]] = _IMM32P(&configuration->c_perf)[i];
 		}
 		// ---- ---- 2 deassert reset signal core_ddrc_rstn, aresetn and presetn ---- ----
 		{
@@ -147,10 +147,10 @@ namespace uni {
 		}
 		// ---- 3 start PHY init by accessing relevant PUBL registers(DXGCR, DCR, PTR*, MR*, DTPR*) ----
 		for0a(i, ListLoadFizical)
-			DDR[ListLoadFizical[i]] = _IMM32P(&localcfg.p_reg)[i];
+			DDR[ListLoadFizical[i]] = _IMM32P(&configuration->p_reg)[i];
 		for0a(i, ListLoadFizTime)
-			DDR[ListLoadFizTime[i]] = _IMM32P(&localcfg.p_timing)[i];
-		if (isDDR3 && re(c_reg.MSTR).bitof(15))
+			DDR[ListLoadFizTime[i]] = _IMM32P(&configuration->p_timing)[i];
+		if (is_ddr3 && (config.c_reg.MSTR & _IMM1S(15)))
 			self[DDRPhyziks::MR1].rstof(0);// DE, field of DDR3
 		// ---- 4 Monitor PHY init status by polling PUBL register PGSR.IDONE ----
 		// Perform DDR PHY DRAM initialization and Gate Training Evaluation
@@ -166,7 +166,7 @@ namespace uni {
 			pir.setof(4);// ITMSRST
 			pir.setof(6);// DRAMINIT
 			pir.setof(16);// ICPC
-			pir.setof(5, isDDR3);// DRAMRST
+			pir.setof(5, is_ddr3);// DRAMRST
 			if (self_refresh) { // Treat self-refresh exit : hot boot
 				// DDR in self refresh mode, remove zcal & reset & init
 				pir.setof(3, false);// ZCAL
@@ -188,7 +188,7 @@ namespace uni {
 		stduint&& DDRCTRL_STAT_OPERATING_MODE_NORMAL = 0b001;
 		asrtret(wait_operating_mode(DDRCTRL_STAT_OPERATING_MODE_NORMAL));
 		// Switch to DLL OFF mode
-		if (re(c_reg.MSTR).bitof(15))// DLL_OFF_MODE
+		if (config.c_reg.MSTR & _IMM1S(15))// DLL_OFF_MODE
 			asrtret(ddr3_dll_off());
 		// DDR DQS training done
 		stduint ddrinit_time = SysTick::getTickPhysical() - (0);
@@ -204,14 +204,15 @@ namespace uni {
 		{
 			Reflocal(pir) = 0;
 			pir.setof(7);// QSTRN
-			if (!isDDR3) pir.setof(8);// RVTRN
+			if (!is_ddr3) pir.setof(8);// RVTRN
 			asrtret(ddrphy_init(pir));
 		}
 		// ---- 11 monitor PUB PGSR.IDONE to poll cpmpletion of training sequence ----
 		asrtret(ddrphy_idone_wait());
 		if (self_refresh) asrtret(refresh_compensation(ddrinit_time)); // Refresh compensation: forcing refresh command
 		// ---- 12 set back registers in step 8 to the original values if desidered ----
-		asrtret(setRefresh(true, localcfg.c_reg.RFSHCTL3, localcfg.c_reg.PWRCTL));
+		asrtret(setRefresh(true, configuration->c_reg.RFSHCTL3,
+			configuration->c_reg.PWRCTL));
 		enable_axi_port();
 		RCC[DDRITFCR].setof(8, true);// Enable axidcg clock gating
 		// check if DDR content is lost (self-refresh aborted)
@@ -225,8 +226,8 @@ namespace uni {
 		}
 		else {
 			asrtret(ddr_test_data_bus(self));
-			asrtret(ddr_test_addr_bus(self));
-			asrtret(ddr_check_size(self) >= localcfg.info.size);
+			asrtret(ddr_test_addr_bus(self, configuration->info.size));
+			asrtret(ddr_check_size(self) >= configuration->info.size);
 		}
 		asrtret(setModeSR(ddr_sr_read_mode()));// Switch to Self-Refresh mode defined by the settings
 		//{TEMP} OPT : ndef-DCACHE_OFF

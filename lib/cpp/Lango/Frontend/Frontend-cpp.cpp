@@ -32,13 +32,32 @@ namespace uni::lango {
 			&DefaultDiagnosticInterface();
 		diagnostics.source_name = options.source_name ? options.source_name : "<input>";
 		diagnostics.source_map = &source_map;
-		diagnostics.source_id = source_map.Add(diagnostics.source_name);
-		if (!diagnostics.source_id) return false;
+
+		FrontendCppStandard standard = FrontendCppLatestStandard;
+		if (options.language_standard && !StrCompare(options.language_standard, "c++17"))
+			standard = FrontendCppStandard::Cpp17;
+		else if (options.language_standard) {
+			diagnostics.Report(DiagnosticStage::Semantic,
+				"unsupported C++ standard; supported standards: c++17");
+			return false;
+		}
 
 		TargetInfo target = options.target;
 		if (!target.pointer_bits) target.pointer_bits = target.register_bits;
-		frontend_cpp_internal::Parser parser(diagnostics, target);
-		if (!parser.Lex(input) || !parser.ParseTranslationUnit()) return false;
+		FrontendOptions layout_options = options;
+		layout_options.target = target;
+		FrontendCTargetInfo data_layout;
+		if (!frontend_c_detail::ResolveDataLayout(layout_options, diagnostics, data_layout))
+			return false;
+		target.pointer_bits = data_layout.pointer_bits;
+		target.machine_bits = data_layout.machine_bits;
+		frontend_c_preprocessor::Preprocessor preprocessor(diagnostics,
+			data_layout, FrontendCLatestStandard, options.include_paths,
+			frontend_c_preprocessor::LanguageMode::Cpp, (stduint)standard);
+		uni::Vector<frontend_c_preprocessor::Token> tokens;
+		if (!preprocessor.Process(input, tokens)) return false;
+		frontend_cpp_internal::Parser parser(diagnostics, target, data_layout, tokens);
+		if (!parser.ParseTranslationUnit()) return false;
 		clover::Module& generated = parser.Generated();
 		generated.ir_class = clover::IRClass::Soft;
 		generated.target_bits = target.machine_bits;

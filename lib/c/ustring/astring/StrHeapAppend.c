@@ -32,3 +32,21 @@ char* StrHeapAppend(const char* dest, const char* sors)
 	StrCopy(ret + dlen, sors);
 	return ret;
 }
+
+char* StrHeapAppendN(const char* dest, const char* sors, size_t n)
+{
+	size_t dlen = StrLength(dest);
+	char* ret = malc(dlen + n + 1);
+	StrCopy(ret, dest);
+	StrCopyN(ret + dlen, sors, n);
+	return ret;
+}
+
+char* StrHeapAppendChars(char* dest, char chr, size_t n)
+{
+	char* d = salc(StrLength(dest) + n + 1);
+	char* ret = d;
+	while (*dest) { *d++ = *dest++; };
+	while (n--) *d++ = chr;
+	return ret;
+}// RFV20

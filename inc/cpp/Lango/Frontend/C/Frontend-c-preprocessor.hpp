@@ -90,6 +90,11 @@ bool Lex(uni::IstreamTrait& input, uni::Vector<Token>& tokens,
 bool LexGenerated(const char* text, uni::Vector<Token>& tokens,
 	const FrontendCDiagnostics& diagnostics, stduint row, stduint column);
 
+enum class LanguageMode {
+	C, // Preserve C macros, includes, and Magice conditional sizeof support.
+	Cpp // Expand C++ macros and conditionals without includes or conditional sizeof.
+};
+
 class Preprocessor {
 private:
 	static constexpr stduint MaximumExpansionDepth = 256;
@@ -99,6 +104,8 @@ private:
 	FrontendCDiagnostics diagnostics;
 	const FrontendCTargetInfo* target = nullptr;
 	FrontendCStandard standard = FrontendCLatestStandard;
+	LanguageMode language_mode = LanguageMode::C;
+	stduint cpp_standard_year = 0; // Supplied by the C++ frontend, independent of the C standard.
 	const uni::Vector<uni::String>* include_paths = nullptr;
 	uni::Vector<Macro> macros;
 	uni::Vector<ConditionalFrame> conditionals;
@@ -165,11 +172,16 @@ public:
 	Preprocessor(const FrontendCDiagnostics& diagnostic_output,
 		const FrontendCTargetInfo& target_information,
 		FrontendCStandard language_standard,
-		const uni::Vector<uni::String>& header_paths) :
+		const uni::Vector<uni::String>& header_paths,
+		LanguageMode source_language = LanguageMode::C,
+		stduint source_cpp_standard_year = 0) :
 		diagnostics(diagnostic_output), target(&target_information),
-		standard(language_standard),
+		standard(language_standard), language_mode(source_language),
+		cpp_standard_year(source_cpp_standard_year),
 		include_paths(&header_paths) {}
 
+	// Retain preprocessing spellings and locations for token-based parsers.
+	bool Process(uni::IstreamTrait& input, uni::Vector<Token>& output);
 	bool Process(uni::IstreamTrait& input, uni::Dchain& output);
 };
 

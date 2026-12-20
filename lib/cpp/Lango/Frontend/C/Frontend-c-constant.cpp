@@ -106,36 +106,224 @@ namespace {
 	}
 
 	bool IsTrue(const NumericConstant& value) {
+		if (value.type.scalar_kind == FrontendCScalarKind::LongDouble && value.type.IsFloating())
+			return value.bits || (value.high_bits & Mask(63));
 		if (value.type.IsFloating()) return (value.bits &
 			Mask(value.type.scalar_kind == FrontendCScalarKind::Float ? 31 : 63)) != 0;
 		return value.bits != 0;
 	}
 
-	// Decode binary32/binary64 directly, avoiding undefined host float-to-int casts.
+	uint64 RoundBinarySignificand(uint64 bits, int shift) {
+		if (shift <= 0) return bits << -shift;
+		if (shift > 64) return 0;
+		uint64 half = uint64(1) << (shift - 1);
+		uint64 result = shift == 64 ? 0 : bits >> shift;
+		uint64 remainder = bits & (shift == 64 ? UINT64_MAX : Mask((unsigned)shift));
+		return result + (remainder > half || (remainder == half && (result & 1)));
+	}
+
+	// Encode an exact integer significand times a power of two, rounded to nearest, ties to even.
+	uint64 EncodeBinaryFloat(uint64 significand, int power, bool negative, bool single) {
+		unsigned fraction_bits = single ? 23 : 52;
+		int bias = single ? 127 : 1023;
+		uint64 sign = negative ? uint64(1) << (single ? 31 : 63) : 0;
+		if (!significand) return sign;
+		unsigned highest = 0;
+		for (uint64 remaining = significand; remaining >>= 1;) highest++;
+		int exponent = (int)highest + power;
+		if (exponent < 1 - bias) {
+			uint64 subnormal = RoundBinarySignificand(significand, 1 - bias - (int)fraction_bits - power);
+			return sign | subnormal;
+		}
+		uint64 rounded = RoundBinarySignificand(significand, (int)highest - (int)fraction_bits);
+		if (rounded == (uint64(1) << (fraction_bits + 1))) {
+			rounded >>= 1;
+			exponent++;
+		}
+		if (exponent > bias) return sign | (Mask(single ? 8 : 11) << fraction_bits);
+		return sign | ((uint64)(exponent + bias) << fraction_bits) | (rounded & Mask(fraction_bits));
+	}
+
+	bool NumericToFloating(NumericConstant& value, const FrontendCType& destination,
+		const FrontendCTargetInfo& target) {
+		bool wide = destination.scalar_kind == FrontendCScalarKind::LongDouble;
+		bool source_wide = value.type.IsFloating() &&
+			value.type.scalar_kind == FrontendCScalarKind::LongDouble;
+		if (wide && source_wide) { value.type = destination; return true; }
+		if (wide || source_wide) {
+			if (!wide && destination.scalar_kind != FrontendCScalarKind::Float &&
+				destination.scalar_kind != FrontendCScalarKind::Double) return false;
+			uint64 words[2] = { 0, 0 };
+			int power = 0;
+			bool negative = false, special = false, nan = false;
+			if (value.type.IsInteger()) {
+				unsigned width = IntegerTypeBits(value.type, target);
+				if (!width || width > 64) return false;
+				words[0] = value.bits & Mask(width);
+				negative = value.type.is_signed && (words[0] & (uint64(1) << (width - 1)));
+				if (negative) words[0] = (uint64(0) - words[0]) & Mask(width);
+			}
+			else if (value.type.IsFloating()) {
+				bool source_single = value.type.scalar_kind == FrontendCScalarKind::Float;
+				if (!source_wide && !source_single &&
+					value.type.scalar_kind != FrontendCScalarKind::Double) return false;
+				unsigned fraction = source_wide ? 112 : source_single ? 23 : 52;
+				unsigned exponent_bits = source_wide ? 15 : source_single ? 8 : 11;
+				int bias = source_wide ? 16383 : source_single ? 127 : 1023;
+				uint64 top = source_wide ? value.high_bits : value.bits;
+				unsigned top_fraction = source_wide ? 48 : fraction;
+				unsigned exponent = (unsigned)((top >> top_fraction) & Mask(exponent_bits));
+				negative = (top >> (top_fraction + exponent_bits)) != 0;
+				words[0] = source_wide ? value.bits : value.bits & Mask(fraction);
+				words[1] = source_wide ? value.high_bits & Mask(48) : 0;
+				special = exponent == Mask(exponent_bits);
+				nan = special && (words[0] || words[1]);
+				power = (int)(exponent ? exponent : 1) - bias - (int)fraction;
+				if (exponent && !special) words[fraction / 64] |= uint64(1) << (fraction % 64);
+				if (special) {
+					// Preserve the most significant payload bits and never narrow a NaN to infinity.
+					unsigned target_fraction = wide ? 112 : destination.scalar_kind == FrontendCScalarKind::Float ? 23 : 52;
+					uint64 payload[2] = { 0, 0 };
+					for (unsigned index = 0; index < fraction; index++) {
+						int bit = (int)index + (int)target_fraction - (int)fraction;
+						if (bit >= 0 && (words[index / 64] & (uint64(1) << (index % 64))))
+							payload[(unsigned)bit / 64] |= uint64(1) << ((unsigned)bit % 64);
+					}
+					if (nan && !payload[0] && !payload[1])
+						payload[(target_fraction - 1) / 64] |= uint64(1) << ((target_fraction - 1) % 64);
+					value.bits = wide ? payload[0] : payload[0] |
+						(Mask(target_fraction == 23 ? 8 : 11) << target_fraction) |
+						(negative ? uint64(1) << (target_fraction == 23 ? 31 : 63) : 0);
+					value.high_bits = wide ? payload[1] | (uint64(0x7FFF) << 48) |
+						(negative ? uint64(1) << 63 : 0) : 0;
+					value.type = destination;
+					return true;
+				}
+			}
+			else return false;
+			int highest = -1;
+			for (unsigned index = 0; index < 113; index++)
+				if (words[index / 64] & (uint64(1) << (index % 64))) highest = (int)index;
+			if (wide) {
+				// Every supported integer, binary32 and binary64 value extends exactly to binary128.
+				uint64 encoded[2] = { 0, 0 };
+				for (int index = 0; index <= highest; index++)
+					if (words[index / 64] & (uint64(1) << (index % 64))) {
+						unsigned bit = (unsigned)(index + 112 - highest);
+						encoded[bit / 64] |= uint64(1) << (bit % 64);
+					}
+				value.bits = encoded[0];
+				value.high_bits = (encoded[1] & Mask(48)) |
+					(highest < 0 ? 0 : (uint64)(highest + power + 16383) << 48) |
+					(negative ? uint64(1) << 63 : 0);
+			}
+			else {
+				bool single = destination.scalar_kind == FrontendCScalarKind::Float;
+				unsigned fraction = single ? 23 : 52;
+				int bias = single ? 127 : 1023;
+				int exponent = highest + power;
+				int unit = (exponent < 1 - bias ? 1 - bias : exponent) - (int)fraction;
+				uint64 rounded = 0;
+				bool guard = false, sticky = false;
+				for (int index = 0; index <= highest; index++) {
+					if (!(words[index / 64] & (uint64(1) << (index % 64)))) continue;
+					int bit = index + power - unit;
+					if (bit >= 0) rounded |= uint64(1) << bit;
+					else if (bit == -1) guard = true;
+					else sticky = true;
+				}
+				if (guard && (sticky || (rounded & 1))) rounded++;
+				if (rounded == (uint64(1) << (fraction + 1))) { rounded >>= 1; exponent++; }
+				uint64 sign = negative ? uint64(1) << (single ? 31 : 63) : 0;
+				value.bits = highest < 0 ? sign : exponent > bias ?
+					sign | (Mask(single ? 8 : 11) << fraction) :
+					sign | (exponent < 1 - bias ? rounded :
+						((uint64)(exponent + bias) << fraction) | (rounded & Mask(fraction)));
+				value.high_bits = 0;
+			}
+			value.type = destination;
+			return true;
+		}
+		bool single = destination.scalar_kind == FrontendCScalarKind::Float;
+		if (!single && destination.scalar_kind != FrontendCScalarKind::Double) return false;
+		uint64 significand;
+		int power = 0;
+		bool negative;
+		if (value.type.IsInteger()) {
+			unsigned width = IntegerTypeBits(value.type, target);
+			if (!width || width > 64) return false;
+			significand = value.bits & Mask(width);
+			negative = value.type.is_signed && (significand & (uint64(1) << (width - 1)));
+			if (negative) significand = (uint64(0) - significand) & Mask(width);
+		}
+		else if (value.type.IsFloating()) {
+			bool source_single = value.type.scalar_kind == FrontendCScalarKind::Float;
+			if (!source_single && value.type.scalar_kind != FrontendCScalarKind::Double) return false;
+			unsigned source_fraction = source_single ? 23 : 52;
+			unsigned target_fraction = single ? 23 : 52;
+			uint64 exponent_mask = Mask(source_single ? 8 : 11);
+			uint64 exponent = (value.bits >> source_fraction) & exponent_mask;
+			significand = value.bits & Mask(source_fraction);
+			negative = (value.bits & (uint64(1) << (source_single ? 31 : 63))) != 0;
+			if (exponent == exponent_mask) {
+				uint64 payload = source_fraction > target_fraction ?
+					significand >> (source_fraction - target_fraction) :
+					significand << (target_fraction - source_fraction);
+				if (significand && !payload) payload = uint64(1) << (target_fraction - 1);
+				value.bits = (negative ? uint64(1) << (single ? 31 : 63) : 0) |
+					(Mask(single ? 8 : 11) << target_fraction) | payload;
+				value.type = destination;
+				return true;
+			}
+			power = (int)(exponent ? exponent : 1) - (source_single ? 127 : 1023) - (int)source_fraction;
+			if (exponent) significand |= uint64(1) << source_fraction;
+		}
+		else return false;
+		value.bits = EncodeBinaryFloat(significand, power, negative, single);
+		value.high_bits = 0;
+		value.type = destination;
+		return true;
+	}
+
+	// Decode target floating-point bits directly, avoiding undefined host float-to-int casts.
 	bool FloatingToInteger(NumericConstant& value, const FrontendCType& destination,
 		const FrontendCTargetInfo& target) {
 		if (!destination.IsInteger()) return false;
 		bool single = value.type.scalar_kind == FrontendCScalarKind::Float;
-		if (!single && value.type.scalar_kind != FrontendCScalarKind::Double) return false;
-		unsigned fraction_bits = single ? 23 : 52;
-		unsigned exponent_bits = single ? 8 : 11;
+		bool wide = value.type.scalar_kind == FrontendCScalarKind::LongDouble;
+		if (!single && !wide && value.type.scalar_kind != FrontendCScalarKind::Double) return false;
+		unsigned fraction_bits = wide ? 112 : single ? 23 : 52;
+		unsigned top_fraction = wide ? 48 : fraction_bits;
+		unsigned exponent_bits = wide ? 15 : single ? 8 : 11;
 		uint64 exponent_mask = Mask(exponent_bits);
-		uint64 fraction = value.bits & Mask(fraction_bits);
-		unsigned exponent = (unsigned)((value.bits >> fraction_bits) & exponent_mask);
-		bool negative = (value.bits >> (fraction_bits + exponent_bits)) != 0;
+		uint64 top = wide ? value.high_bits : value.bits;
+		uint64 fraction = top & Mask(top_fraction);
+		unsigned exponent = (unsigned)((top >> top_fraction) & exponent_mask);
+		bool negative = (top >> (top_fraction + exponent_bits)) != 0;
 		if (destination.integer_rank == FrontendCIntegerRank::Bool) {
-			value.bits = exponent || fraction;
+			value.bits = exponent || fraction || (wide && value.bits);
+			value.high_bits = 0;
 			value.type = destination;
 			return true;
 		}
 		if (exponent == exponent_mask) return false;
-		int power = (int)exponent - (single ? 127 : 1023);
+		int power = (int)exponent - (wide ? 16383 : single ? 127 : 1023);
 		if (power >= 64) return false;
 		uint64 magnitude = 0;
 		if (power >= 0) {
-			uint64 significand = (uint64(1) << fraction_bits) | fraction;
-			magnitude = power >= (int)fraction_bits ? significand << (power - fraction_bits) :
-				significand >> (fraction_bits - power);
+			if (wide) {
+				uint64 words[2] = { value.bits, fraction | (uint64(1) << 48) };
+				for (int bit = 0; bit <= power; bit++) {
+					unsigned source_bit = (unsigned)(bit + 112 - power);
+					if (words[source_bit / 64] & (uint64(1) << (source_bit % 64)))
+						magnitude |= uint64(1) << bit;
+				}
+			}
+			else {
+				uint64 significand = (uint64(1) << fraction_bits) | fraction;
+				magnitude = power >= (int)fraction_bits ? significand << (power - fraction_bits) :
+					significand >> (fraction_bits - power);
+			}
 		}
 		unsigned width = IntegerTypeBits(destination, target);
 		if (!width || width > 64) return false;
@@ -143,6 +331,7 @@ namespace {
 			(uint64(1) << (width - 1)) - (negative ? 0 : 1) : Mask(width);
 		if (magnitude > maximum || (!destination.is_signed && negative && magnitude)) return false;
 		value.bits = (negative ? uint64(0) - magnitude : magnitude) & Mask(width);
+		value.high_bits = 0;
 		value.type = destination;
 		return true;
 	}
@@ -159,6 +348,7 @@ int64 SignedConstantValue(const NumericConstant& value,
 
 bool ConvertNumericConstant(NumericConstant& value,
 	const FrontendCType& destination, const FrontendCTargetInfo& target) {
+	if (destination.IsFloating()) return NumericToFloating(value, destination, target);
 	if (value.type.IsFloating()) return FloatingToInteger(value, destination, target);
 	unsigned source_width = NumericBits(value.type, target);
 	unsigned width = NumericBits(destination, target);

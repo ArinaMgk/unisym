@@ -221,7 +221,7 @@ VI_64=${msvcpath}/include/ /I${VI_SYS} /I"$(KitInc)/um/" /I"$(KitInc)/shared/"
 """
 #{TODO}:
 text_msv_win64 += comhead2 + """
-attr = /D_DEBUG /D_Win64 /nologo /wd4819 /wd4010 /wd4005
+attr = /MTd /D_DEBUG /D_Win64 /nologo /wd4819 /wd4010 /wd4005
 cplpref=_uvc_
 cpppref=_uxxvc_
 dest_obj=$(uobjpath)/CVWin64
@@ -411,6 +411,7 @@ OPATH=$(uobjpath)/$(IDEN)
 cplfile=$(wildcard lib/c/data/**/*.c) $(wildcard lib/c/console/*.c) lib/c/mcore.c
 cplobjs=$(patsubst %c, %o, $(cplfile))
 cppfile=$(wildcard lib/cpp/*.cpp) $(wildcard lib/cpp/Device/*.cpp) $(wildcard lib/cpp/Device/**/*.cpp) $(wildcard lib/cpp/Device/**/**/*.cpp)
+cppfile+= $(wildcard lib/cpp/Device/Bus/Serial/UART/*.cpp)
 cppfile+= lib/cpp/MCU/$(IDEN).cpp
 cppobjs=$(patsubst %cpp, %o, $(cppfile))
 
@@ -511,7 +512,7 @@ STM32MP13 += """
 .DELETE_ON_ERROR:
 
 FLAG+=-I$(uincpath)
-FLAG+=-D_MCCA=0x10072032
+FLAG+=-D_MCCA=0x10072032 -D_DEBUG
 FLAG+=-fdata-sections -ffunction-sections -fno-strict-aliasing -fno-exceptions
 FLAG+=-Wextra
 FLAX=$(FLAG) -fno-rtti -fno-use-cxa-atexit
@@ -523,15 +524,20 @@ CX=$(PREF)g++ -c
 AR=$(PREF)ar
 OPATH=$(uobjpath)/$(IDEN)
 
-cplfile := $(wildcard lib/c/data/**/*.c) $(wildcard lib/c/console/*.c) lib/c/mcore.c
-cppfile := $(wildcard lib/cpp/*.cpp) $(wildcard lib/cpp/Device/*.cpp) $(wildcard lib/cpp/Device/**/*.cpp) $(wildcard lib/cpp/Device/**/**/*.cpp)
+cplfile := $(wildcard lib/c/*.c) $(wildcard lib/c/**/*.c)
+cplfile += $(wildcard lib/c/data/**/*.c)
+
+cppfile := $(wildcard lib/cpp/*.cpp) $(wildcard lib/cpp/**/*.cpp) $(wildcard lib/cpp/**/**/*.cpp)
+cppfile += $(wildcard lib/cpp/Device/**/**/*.cpp) $(wildcard lib/cpp/Device/Bus/Serial/UART/*.cpp)
+cppfile += $(wildcard lib/cpp/Format/Filesys/FAT/*.cpp)
+
+lango_end_cpp := $(wildcard lib/cpp/MCU/*.cpp lib/cpp/Lango/*end/*.cpp lib/cpp/Lango/*end/**/*.cpp lib/cpp/Lango/*end/**/**/*.cpp)
+cppfile := $(filter-out $(lango_end_cpp),$(cppfile))
 cppfile += lib/cpp/MCU/$(IDEN).cpp
-cppfile += $(wildcard lib/cpp/Format/Filesys/FAT/*.cpp) lib/cpp/Format/Filesys/FAT.cpp lib/cpp/System/Filesys.cpp
-cppfile += $(wildcard lib/cpp/Auxiliary/*.cpp)
 o0cppfile := lib/cpp/Device/Cache.cpp lib/cpp/stream.cpp lib/cpp/Datype/mempool.cpp lib/cpp/Format/Filesys/FAT.cpp
-cplobjs := $(foreach source,$(cplfile),$(OPATH)/_g_$(notdir $(source:.c=.o)))
-cppobjs := $(foreach source,$(cppfile),$(OPATH)/_g_$(notdir $(source:.cpp=.o)))
-o0cppobjs := $(foreach source,$(o0cppfile),$(OPATH)/_g_$(notdir $(source:.cpp=.o)))
+cplobjs := $(foreach source,$(cplfile),$(OPATH)/_cc_$(notdir $(source:.c=.o)))
+cppobjs := $(foreach source,$(cppfile),$(OPATH)/_cx_$(notdir $(source:.cpp=.o)))
+o0cppobjs := $(foreach source,$(o0cppfile),$(OPATH)/_cx_$(notdir $(source:.cpp=.o)))
 objects := $(sort $(cplobjs) $(cppobjs))
 depfiles := $(objects:.o=.d)
 
@@ -548,12 +554,12 @@ $(DEST): $(objects)
 	@$(AR) -rcs $@ $(objects)
 
 define c_to_o
-$(OPATH)/_g_$(notdir $(1:.c=.o)): $(1) | $(OPATH)
+$(OPATH)/_cc_$(notdir $(1:.c=.o)): $(1) | $(OPATH)
 	@echo CC $(1)
 	@$(CC) $(FLAG) -MMD -MP -MF $$(@:.o=.d) -MT $$@ $$< -o $$@
 endef
 define cpp_to_o
-$(OPATH)/_g_$(notdir $(1:.cpp=.o)): $(1) | $(OPATH)
+$(OPATH)/_cx_$(notdir $(1:.cpp=.o)): $(1) | $(OPATH)
 	@echo CX $(1)
 	@$(CX) $$(FLAX) -MMD -MP -MF $$(@:.o=.d) -MT $$@ $$< -o $$@
 endef

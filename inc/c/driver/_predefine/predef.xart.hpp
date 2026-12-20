@@ -11,7 +11,7 @@
 #include "../../../cpp/Device/GPIO"
 #endif
 
-#if defined(_MCU_STM32H7x) && defined(_MCU_XART_TEMP)
+#if (defined(_MCU_STM32H7x) || defined(_MPU_STM32MP13)) && defined(_MCU_XART_TEMP)
 #include "../../../cpp/Device/XART/XART-STM32H7.hpp"
 #endif
 
@@ -65,6 +65,18 @@
 
 #endif
 
+#if defined(_MPU_STM32MP13) && defined(_MCU_XART_TEMP)
+// STM32MP13 RCC kernel clock selector and USART register fields.
+#define XART_MP13_USART2_SOURCE_POS 3U
+#define XART_MP13_CLOCK_SOURCE_WIDTH 3U
+#define XART_MP13_ISR_TEACK_POS 21U
+#define XART_MP13_ISR_REACK_POS 22U
+#define XART_MP13_BRR_MIN 0x10U
+#define XART_MP13_BRR_MAX 0xFFFFU
+#define XART_MP13_ENABLE_TIMEOUT_MS 10U
+#define XART_MP13_IO_TIMEOUT_MS 1000U
+#endif
+
 /// XART REG
 #if defined(_MCU_STM32)
 namespace uni {
@@ -91,6 +103,7 @@ namespace uni {
 			BRR = 0x0C,
 			ISR = 0x1C,
 			ICR = 0x20,
+			RQR = 0x18,// Request
 			RDR = 0x24,
 			TDR = 0x28,
 			PRESC = 0x2C,
@@ -142,6 +155,41 @@ namespace uni {
 		_7_8 = 4,
 		_8_8 = 5,
 	};
+
+	#if defined(_MCU_XART_TEMP) && (defined(_MCU_STM32H7x) || defined(_MPU_STM32MP13))
+	static inline bool xart_parityEnable(XARTParity_E parity) {
+		return parity != XARTParity_E::None;
+	}
+	static inline stduint xart_mask(WordLength_E wordlen, bool parity_enable) {
+		switch (wordlen) {
+		case WordLength_E::Bits7:
+			return parity_enable ? 0x3F : 0x7F;
+		case WordLength_E::Bits8:
+			return parity_enable ? 0x7F : 0xFF;
+		case WordLength_E::Bits9:
+			return parity_enable ? 0xFF : 0x1FF;
+		default:
+			return 0;
+		}
+	}
+	#endif
+
+	#if defined(_MCU_XART_TEMP) && defined(_MCU_STM32H7x)
+	// AKA USART_TEACK_REACK_TIMEOUT
+	static constexpr uint32 XART_TEACK_REACK_TIMEOUT = 1000U;
+	#endif
+
+	#if defined(_MCU_XART_TEMP) && defined(_MPU_STM32MP13)
+	struct XartClock {
+		RCCReg::RCCReg selector;
+		RCCReg::RCCReg gate_set;
+		RCCReg::RCCReg gate_clear;
+		byte selector_pos;
+		byte gate_pos;
+	};
+
+	extern const XartClock xart_clocks[8];
+	#endif
 
 }
 

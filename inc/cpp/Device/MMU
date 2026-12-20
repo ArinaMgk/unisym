@@ -30,13 +30,14 @@ namespace uni {
 	class MMU_t {
 	public:
 		// AKA MMU_Enable
-		void enAble(bool ena = true) const {}//;//{TODO}
+		void enAble(bool ena = true) const;
+
+		bool PrepareShortDescriptor() const;
+
+		bool InitializeShortDescriptor(const PageEntry* level1_table, uint32 ttbr0_attributes, uint32 domain_access) const;
 
 		// AKA MMU_InvalidateTLB
 		void InvalidateTLB() const;
-
-		// AKA MMU_CreateTranslationTable
-		void CreateTranslationTable() const {}//;//{TODO}
 
 	};
 	extern MMU_t MMU;

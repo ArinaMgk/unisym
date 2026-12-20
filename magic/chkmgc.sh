@@ -614,7 +614,7 @@ check_fail $'#define VALUE 1\n#define VALUE 2\nint main(void){return VALUE;}' 'i
 check '../demo/test/clover/c/operators.c' 93
 
 # C++ translation unit
-check '../demo/test/clover/cpp/algorithm/develop.cpp' 9 '--lango=cpp'
+check '../demo/test/clover/cpp/algorithm/develop.cpp' 9 '--lango=cpp' imfd lp64d
 
 # Statement
 check '../demo/test/clover/c/loop.c' 43

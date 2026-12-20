@@ -96,7 +96,7 @@ void SystemInit_CortexA7(void) {
 		FPU.enAble();
 	}
 	if (exist_mmu) {
-		MMU.CreateTranslationTable();
+		// MMU.CreateTranslationTable();
 		MMU.enAble();
 	}
 	if (exist_cache) {

@@ -37,7 +37,7 @@
 #include "../../cpp/trait/XstreamTrait.hpp"
 #include "_predefine/predef.xart.hpp"
 
-#if defined(_MCU_STM32H7x)
+#if defined(_MCU_STM32H7x) || defined(_MPU_STM32MP13)
 void _HandlerIRQ_XART(byte art_id);
 #endif
 
@@ -53,6 +53,8 @@ namespace uni {
 #if defined(_MCU_STM32H7x)
 	class SMARTCARD_t;
 	class IRDA_t;
+#endif
+#if defined(_MCU_STM32H7x) || defined(_MPU_STM32MP13)
 	// AKA HAL_UART_StateTypeDef
 	enum class XARTState : byte {
 		Reset,
@@ -104,7 +106,12 @@ namespace uni {
 	private:
 		friend class SMARTCARD_t;
 		friend class IRDA_t;
+	#endif
+	#if defined(_MCU_STM32H7x) || defined(_MPU_STM32MP13)
+	private:
 		friend void ::_HandlerIRQ_XART(byte art_id);
+	#endif
+	#if defined(_MCU_STM32H7x)
 		// Claim this hardware only when ordinary transfers are idle; do not change its registers.
 		// Serialize mode changes on the owning core; claim only a disabled, idle UART/USART.
 		bool AcquireMode(pureptr_t owner, void (*handler)(pureptr_t));
@@ -120,7 +127,7 @@ namespace uni {
 		#if defined(_MCU_STM32)
 		bool auto_setmode_apio = true;// Configure default GPIO during mode initialization.
 		#endif
-		#if defined(_MCU_STM32H7x)
+		#if defined(_MCU_STM32H7x) || defined(_MPU_STM32MP13)
 		Slice rx_buffer = { 0, 0 };
 		Slice tx_buffer = { 0, 0 };
 		rostr error = NULL;
@@ -129,6 +136,10 @@ namespace uni {
 		bool lock_r = false;
 		bool lock_t = false;
 		#endif
+	#if defined(_MPU_STM32MP13)
+	private:
+		uint32 dma_paused = 0;
+	#endif
 	protected:
 		#if defined(_MCU_STM32) \
 		|| (defined(_WinNT) || defined(_Linux)) \
@@ -138,24 +149,28 @@ namespace uni {
 
 		#if (defined(_MCCA) && ((_MCCA & 0xFF00) == 0x1000)) \
 		|| (defined(_WinNT) || defined(_Linux)) \
-		|| (!defined(_MCU_STM32H7x) && defined(_MCU_STM32)) // ???
+		|| (!defined(_MCU_STM32H7x) && !defined(_MPU_STM32MP13) && defined(_MCU_STM32)) // ???
 		stduint databits = 8;
 		#endif
 
-		#if defined(_MCU_STM32H7x)
+		#if defined(_MCU_STM32H7x) || defined(_MPU_STM32MP13)
 		XARTParity_E parity = XARTParity_E::None;
+		#endif
+		#if defined(_MCU_STM32H7x) || defined(_MPU_STM32MP13)
 		uint8_t mppAddr = 0;   // MultiProcessor node address (CR2.ADD[7:0])
 		uint32_t mppWakeUp = 0; // MultiProcessor wakeup method (CR1.WAKE)
 		uint32_t rs485Polarity = 0;        // RS485 DE polarity (CR3.DEP): 0 = active high, 1 = active low
 		uint32_t rs485AssertionTime = 0;   // RS485 DE assertion time (CR1.DEAT[4:0]), in bit-time units
 		uint32_t rs485DeassertionTime = 0; // RS485 DE deassertion time (CR1.DEDT[4:0]), in bit-time units
+		#endif
+		#if defined(_MCU_STM32H7x)
 		stduint status = ERR_UART_NONE;    // AKA HAL ErrorCode: error mask (ERR_UART_*), read via getError()
 		#elif (defined(_MCCA) && ((_MCCA & 0xFF00) == 0x1000)) \
 		|| (defined(_WinNT) || defined(_Linux))
 		UARTCheck parity;
 		#endif
 
-		#if defined(_MCU_STM32H7x) || (defined(_MCCA) && ((_MCCA & 0xFF00) == 0x1000)) \
+		#if defined(_MCU_STM32H7x) || defined(_MPU_STM32MP13) || (defined(_MCCA) && ((_MCCA & 0xFF00) == 0x1000)) \
 		|| (defined(_WinNT) || defined(_Linux))
 		UARTStopBit stopbits = UARTStopBit::One;
 		#endif
@@ -176,7 +191,7 @@ namespace uni {
 		#if !defined(_MCU_STM32H7x) && defined(_MCU_STM32) // ???
 		stduint baseaddr = nil;
 		#endif
-		#if defined(_MCU_STM32H7x)
+		#if defined(_MCU_STM32H7x) || defined(_MPU_STM32MP13)
 		stduint rx_pointer = 0;// should < rx_buffer.length
 		stduint tx_pointer = 0;// should < tx_buffer.length
 		#endif
@@ -184,11 +199,11 @@ namespace uni {
 
 
 
-		#if !defined(_MCU_STM32H7x) && defined(_MCU_STM32) // ???
+		#if !defined(_MCU_STM32H7x) && !defined(_MPU_STM32MP13) && defined(_MCU_STM32) // ???
 		UARTCheck check = UARTCheck::None;
 		UARTStopBit stopbit = UARTStopBit::One;
 		#endif
-		#if defined(_MCU_STM32H7x)
+		#if defined(_MCU_STM32H7x) || defined(_MPU_STM32MP13)
 		WordLength_E wordlen = WordLength_E::Bits8;
 		
 		XARTHwFlowCtl_E hwflow = XARTHwFlowCtl_E::None;
@@ -308,13 +323,13 @@ namespace uni {
 
 
 		bool enAble(bool ena = true);
-		#if defined(_MCU_STM32H7x)
+		#if defined(_MCU_STM32H7x) || defined(_MPU_STM32MP13)
 		bool isAble() const;// RCC clock gate state.
 		#endif
 		virtual bool enClock(bool ena = true);
 
 
-		#if defined(_MCU_STM32H7x)
+		#if defined(_MCU_STM32H7x) || defined(_MPU_STM32MP13)
 		UART_t& setDataBits(stduint bits);
 		UARTCheck getCheck() const;
 		UART_t& setCheck(UARTCheck val);
@@ -326,7 +341,7 @@ namespace uni {
 		UART_t& setCheck(UARTCheck val) { check = val; return self; }
 		UART_t& setStopBit(UARTStopBit val) { stopbit = val; return self; }
 		#endif
-		#if defined(_MCU_STM32H7x)
+		#if defined(_MCU_STM32H7x) || defined(_MPU_STM32MP13)
 		WordLength_E getWordLength() const { return wordlen; }
 		stduint getWordLengthBits() {
 			switch (wordlen) {
@@ -347,6 +362,8 @@ namespace uni {
 		UART_t& setFIFOMode(bool ena = true) { fifo_mode = ena; return self; }
 		UART_t& setTXFIFOThreshold(XARTFIFOThreshold_E val) { tx_fifo_threshold = val; return self; }
 		UART_t& setRXFIFOThreshold(XARTFIFOThreshold_E val) { rx_fifo_threshold = val; return self; }
+		#endif
+		#if defined(_MCU_STM32H7x) || defined(_MPU_STM32MP13)
 		void abortReceive();
 		void abortTransmit();
 		bool isReady() {
@@ -354,18 +371,29 @@ namespace uni {
 		}
 		void ClearBuffer() { rx_pointer = nil; }
 		stduint getBufferPointer() { return rx_pointer; }
+		#endif
+		#if defined(_MCU_STM32H7x)
 		void innHandlerByInterrupt();
 		void outHandlerByInterrupt();
 		void outDoneHandlerByInterrupt();
+		#endif
+		#if defined(_MCU_STM32H7x) || defined(_MPU_STM32MP13)
+		// Deinitialize the peripheral. Call setMode() before using it again.
 		bool canMode();
+		#endif
+		#if defined(_MCU_STM32H7x) || defined(_MPU_STM32MP13)
 		int out(const char* str, stduint len, IOMethod method);
 		stduint Receive(char* rx_data, stduint size, IOMethod method = IOMethod::Loop);
 		void PauseDMA();
 		void ResumeDMA();
 		void StopDMA();
 		stduint getDMARequestID(bool is_tx) const;
+		#endif
+		#if defined(_MCU_STM32H7x)
 		// Read the selected UART/USART kernel clock source without modifying the peripheral.
 		UART_CLKSRC getClockSource() const;
+		#endif
+		#if defined(_MCU_STM32H7x) || defined(_MPU_STM32MP13)
 		// AKA HAL_UART_Abort (blocking): disable all IE + DMA, release locks
 		bool Abort();
 		// AKA HAL_UART_Abort_IT (non-blocking): disable all IE, release locks; DMA abort via AbortRupt
@@ -422,13 +450,17 @@ namespace uni {
 		int operator>> (int& res) { return (res = inn()) >= 0; }
 		USART_t& operator<< (stduint dat) { UART_t::operator<<(dat); return self; }
 		USART_t& operator<< (const char* p) { out(p, StrLength(p)); return self; }
-	#if defined(_MCU_STM32H7x)
+	#if defined(_MCU_STM32H7x) || defined(_MPU_STM32MP13)
 		bool setModeSync(stduint band_rate = 115200, bool clock_polarity = false, bool clock_phase = false, bool lastbit_ena = false, bool slave_ena = false);
 	#endif
 		virtual bool enClock(bool ena = true) override;
 	#if defined(_MCU_STM32H7x)
 		UART_CLKSRC getClockSource();
+	#endif
+	#if defined(_MCU_STM32H7x) || defined(_MPU_STM32MP13)
 		bool canMode();
+	#endif
+	#if defined(_MCU_STM32H7x) || defined(_MPU_STM32MP13)
 		stduint Transmit(const char* tx_data, stduint size, IOMethod method = IOMethod::Loop);
 		stduint Receive(char* rx_data, stduint size, IOMethod method = IOMethod::Loop);
 		stduint Transceive(const char* tx_data, char* rx_data, stduint size, IOMethod method = IOMethod::Loop);

@@ -389,10 +389,34 @@ namespace clover::frontend_c_internal {
 	}
 
 	bool ParseLongDoubleLiteral(const char* text, stdsint& low, stdsint& high) {
-		if (!text) return false;
-		stduint length = StrLength(text);
-		return length && (text[length - 1] == 'l' || text[length - 1] == 'L') &&
-			ParseLongDoubleConstant(text, low, high);
+		if (!text || !*text) return false;
+		bool hexadecimal = text[0] == '0' && (text[1] == 'x' || text[1] == 'X');
+		const char* cursor = text + (hexadecimal ? 2 : 0);
+		bool has_digit = false;
+		while (hexadecimal ? ascii_isxdigit(*cursor) : ascii_isdigit(*cursor)) {
+			has_digit = true;
+			cursor++;
+		}
+		bool has_point = *cursor == '.';
+		if (has_point) {
+			cursor++;
+			while (hexadecimal ? ascii_isxdigit(*cursor) : ascii_isdigit(*cursor)) {
+				has_digit = true;
+				cursor++;
+			}
+		}
+		bool has_exponent = hexadecimal ? *cursor == 'p' || *cursor == 'P' :
+			*cursor == 'e' || *cursor == 'E';
+		if (has_exponent) {
+			cursor++;
+			if (*cursor == '+' || *cursor == '-') cursor++;
+			if (!ascii_isdigit(*cursor)) return false;
+			while (ascii_isdigit(*cursor)) cursor++;
+		}
+		// C99 6.4.4.2 and C++17 [lex.fcon]: hexadecimal floating literals require p/P.
+		if (!has_digit || (hexadecimal ? !has_exponent : !has_point && !has_exponent) ||
+			(*cursor != 'l' && *cursor != 'L') || cursor[1]) return false;
+		return ParseLongDoubleConstant(text, low, high);
 	}
 
 	bool ParseCharacterLiteral(const char* text, const FrontendCTargetInfo& target,
@@ -521,4 +545,9 @@ bool uni::lango::frontend_c_detail::ParseCharacterLiteral(const char* text,
 bool uni::lango::frontend_c_detail::ParseFloatingLiteral(const char* text,
 	stdsint& bits, FrontendCType& type) {
 	return clover::frontend_c_internal::ParseFloatingLiteral(text, bits, type);
+}
+
+bool uni::lango::frontend_c_detail::ParseLongDoubleLiteral(const char* text,
+	stdsint& low, stdsint& high) {
+	return clover::frontend_c_internal::ParseLongDoubleLiteral(text, low, high);
 }

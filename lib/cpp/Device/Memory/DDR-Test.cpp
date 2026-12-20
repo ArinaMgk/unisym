@@ -29,7 +29,6 @@
 #include "../../../../inc/cpp/MCU/_ADDRESS/ADDR-STM32.h"
 #include "../../../../inc/c/ustring.h"
 
-#define re(x) Reference(&localcfg.x)
 
 #ifdef _MPU_STM32MP13
 #include "../../../../inc/c/proctrl/ARM/cortex_a7.h"
@@ -42,7 +41,6 @@ namespace uni {
 #define DDR_ANTIPATTERN 0x55555555U
 #define DDR_MAX_SIZE    0x40000000U
 
-	extern DDRConfig localcfg;
 
 	bool ddr_test_rw_access(DDR_t& ddr) {
 		uint32_t saved_value = *ddr.getRoleress();
@@ -62,9 +60,10 @@ namespace uni {
 		return true;
 	}
 
-	bool ddr_test_addr_bus(DDR_t& ddr) {
+	bool ddr_test_addr_bus(DDR_t& ddr, uint32 size) {
 		stduint test_offset{ nil };
-		uint32 addressmask = (localcfg.info.size - 1U);
+		if (!size || (size & (size - 1U))) return false;
+		uint32 addressmask = (size - 1U);
 		// Write the default pattern at each of the power-of-two offsets.
 		for (stduint offset = byteof(uint32);
 			offset & addressmask; offset <<= 1) {
@@ -98,7 +97,7 @@ namespace uni {
 		while (offset < DDR_MAX_SIZE) {
 			*ddr.getRoleress(offset) = DDR_ANTIPATTERN;
 			__DSB();
-			if (!*ddr.getRoleress(offset) == DDR_ANTIPATTERN)
+			if (*ddr.getRoleress() != DDR_PATTERN)
 				break;
 			offset <<= 1;
 		}

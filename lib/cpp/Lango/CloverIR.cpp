@@ -406,6 +406,11 @@ namespace clover {
 				PrintValue(output, instruction.operands.begin()[1]);
 				output.OutFormat("\n");
 				break;
+			case Opcode::FNeg:
+				output.OutFormat("fneg %s ", TypeName(instruction.type));
+				PrintValue(output, instruction.operands.begin()[0]);
+				output.OutFormat("\n");
+				break;
 			case Opcode::FAdd:
 			case Opcode::FSub:
 			case Opcode::FMul:
@@ -468,6 +473,11 @@ namespace clover {
 				output.OutFormat("funcaddr @%s\n", instruction.name.reference());
 				break;
 			case Opcode::Call:
+				if ((!instruction.is_variadic_call && instruction.fixed_argument_count) ||
+					(instruction.is_variadic_call &&
+						instruction.fixed_argument_count > instruction.operands.Count()) ||
+					(instruction.call_arguments.Count() &&
+						instruction.call_arguments.Count() != instruction.operands.Count())) return false;
 				output.OutFormat("call ");
 				if (instruction.by_value_return) {
 					output.OutFormat("byval ");
@@ -481,6 +491,8 @@ namespace clover {
 				output.OutFormat("(");
 				for (stduint index = 0; index < instruction.operands.Count(); index++) {
 					if (index) output.OutFormat(", ");
+					if (instruction.is_variadic_call && index == instruction.fixed_argument_count)
+						output.OutFormat("..., ");
 					if (instruction.call_arguments.Count() &&
 						instruction.call_arguments.begin()[index].by_value) {
 						const CallArgument& argument = instruction.call_arguments.begin()[index];
@@ -495,6 +507,9 @@ namespace clover {
 						PrintValue(output, operand);
 					}
 				}
+				if (instruction.is_variadic_call &&
+					instruction.fixed_argument_count == instruction.operands.Count())
+					output.OutFormat(instruction.operands.Count() ? ", ..." : "...");
 				output.OutFormat(")\n");
 				break;
 			case Opcode::Jmp:
@@ -942,7 +957,13 @@ namespace clover {
 			bool ReadCallOperands(Instruction& instruction) {
 				if (!Expect("(")) return false;
 				while (!Is(")")) {
-					if (Is("byval")) {
+					if (Is("...")) {
+						if (instruction.is_variadic_call) return Error("duplicate variadic call boundary");
+						instruction.is_variadic_call = true;
+						instruction.fixed_argument_count = instruction.operands.Count();
+						Advance();
+					}
+					else if (Is("byval")) {
 						Advance();
 						CallArgument argument;
 						argument.by_value = true;
@@ -965,6 +986,7 @@ namespace clover {
 					}
 					if (Is(")")) break;
 					if (!Expect(",")) return false;
+					if (Is(")")) return Error("expected call argument or '...' after ','");
 				}
 				return Expect(")");
 			}
@@ -1162,6 +1184,15 @@ namespace clover {
 						(is_shift ? !IsIntegerType(instruction.operands.begin()[1].type) :
 							instruction.operands.begin()[1].type != instruction.type))
 						return Error("integer binary type mismatch");
+					instruction.result.type = instruction.type;
+				}
+				else if (!StrCompare(operation.reference(), "fneg")) {
+					instruction.opcode = Opcode::FNeg;
+					Value operand;
+					if (!has_result || !ReadType(instruction.type) || !IsFloatType(instruction.type) ||
+						!ReadValue(operand) || operand.type != instruction.type)
+						return Error("invalid fneg instruction");
+					instruction.operands.Append(operand);
 					instruction.result.type = instruction.type;
 				}
 				else if (!StrCompare(operation.reference(), "fadd") ||
@@ -2052,7 +2083,26 @@ namespace clover {
 							return false;
 					}
 				}
-				return !failed && ValidateTypeDefinitions(module);
+				return !failed && ValidateTypeDefinitions(module) && ValidateCallSites(module);
+			}
+
+			bool ValidateCallSites(const Module& module) {
+				for (const Function& function : module.functions)
+					for (const BasicBlock& block : function.blocks)
+						for (const Instruction& instruction : block.instructions) {
+							if (instruction.opcode != Opcode::Call || !instruction.is_variadic_call ||
+								instruction.has_callee_value) continue;
+							const Function* callee = nullptr;
+							for (const Function& candidate : module.functions)
+								if (!StrCompare(candidate.name.reference(), instruction.callee.reference())) {
+									callee = &candidate;
+									break;
+								}
+							if (!callee) return Error("variadic call references an undeclared function");
+							if (!callee->is_variadic || instruction.fixed_argument_count != callee->parameters.Count())
+								return Error("variadic call boundary does not match function declaration");
+						}
+				return true;
 			}
 
 			bool ValidateTypeDefinition(const Module& module, stduint index,

@@ -746,8 +746,8 @@ namespace clover::frontend_c_internal {
 			const FrontendCFunctionType* signature = FunctionType(
 				indirect.type, return_type);
 			if (!signature) return Error("called expression is not a function pointer", node);
-			if (signature->is_variadic || !signature->has_prototype)
-				return Error("variadic indirect calls are not supported yet", node);
+			if (!signature->has_prototype)
+				return Error("indirect calls without a prototype are not supported yet", node);
 			parameter_types = &signature->parameter_types;
 			has_prototype = signature->has_prototype;
 			is_variadic = signature->is_variadic;
@@ -763,6 +763,7 @@ namespace clover::frontend_c_internal {
 
 		Instruction instruction;
 		instruction.opcode = Opcode::Call;
+		instruction.is_variadic_call = has_prototype && is_variadic;
 		instruction.by_value_return = return_type.IsRecord() || return_type.IsComplex();
 		instruction.type = instruction.by_value_return ? Type::Ptr :
 			CloverType(return_type);
@@ -778,6 +779,8 @@ namespace clover::frontend_c_internal {
 			instruction.has_callee_value = true;
 		}
 		for (stduint index = 0; index < arguments.Count(); index++) {
+			if (instruction.is_variadic_call && index == parameter_types->Count())
+				instruction.fixed_argument_count = instruction.operands.Count();
 			uni::Nnode* argument_node = arguments.begin()[index];
 			LoweredValue argument = LowerExpression(argument_node);
 			if (!argument.valid) return argument;
@@ -870,6 +873,9 @@ namespace clover::frontend_c_internal {
 			call_argument.value = argument.value;
 			instruction.call_arguments.Append(call_argument);
 		}
+		// Count lowered IR arguments, including any flattened fixed record members.
+		if (instruction.is_variadic_call && arguments.Count() == parameter_types->Count())
+			instruction.fixed_argument_count = instruction.operands.Count();
 		instruction.has_result = !return_type.IsVoid();
 		if (instruction.has_result) instruction.result = NewValue(instruction.type);
 		CurrentBlock().instructions.Append(instruction);
@@ -1518,10 +1524,18 @@ namespace clover::frontend_c_internal {
 				PromoteType(operand.type) : operand.type;
 			operand = ConvertArithmetic(operand, arithmetic_type, left_node);
 			if (!operand.valid) return operand;
-			Value zero = arithmetic_type.IsFloating() ?
-				EmitFloatConst(0, arithmetic_type) : EmitConst(0, arithmetic_type);
-			Value value = EmitResult(arithmetic_type.IsFloating() ?
-				Opcode::FSub : Opcode::Sub, CloverType(arithmetic_type),
+			if (arithmetic_type.IsFloating()) {
+				Instruction instruction;
+				instruction.opcode = Opcode::FNeg;
+				instruction.type = CloverType(arithmetic_type);
+				instruction.has_result = true;
+				instruction.result = NewValue(instruction.type);
+				instruction.operands.Append(operand.value);
+				CurrentBlock().instructions.Append(instruction);
+				return { instruction.result, !failed, arithmetic_type, false };
+			}
+			Value zero = EmitConst(0, arithmetic_type);
+			Value value = EmitResult(Opcode::Sub, CloverType(arithmetic_type),
 				zero, operand.value);
 			return { value, !failed, arithmetic_type, false };
 		}

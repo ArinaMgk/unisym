@@ -221,23 +221,6 @@ namespace clover {
 			return true;
 		}
 
-		bool EncodeFloatingConstant(double value, const FrontendCType& destination,
-			stdsint& bits) {
-			if (destination.scalar_kind == FrontendCScalarKind::Float) {
-				union { float value; uint32 bits; } encoded;
-				encoded.value = (float)value;
-				bits = (stdsint)encoded.bits;
-				return true;
-			}
-			if (destination.scalar_kind == FrontendCScalarKind::Double) {
-				union { double value; uint64 bits; } encoded;
-				encoded.value = value;
-				bits = (stdsint)encoded.bits;
-				return true;
-			}
-			return false;
-		}
-
 		bool ParseGlobalFloatingConstant(uni::Nnode* node,
 			const FrontendCTargetInfo& target,
 			const FrontendCTypeInfo& type_info,
@@ -245,13 +228,14 @@ namespace clover {
 			stdsint& high_bits) {
 			if (!node) return false;
 			// Fold integer operators before conversion to float/double: -1U is unsigned arithmetic, not the floating-point negation of 1.
-			frontend_c_detail::NumericConstant integer_constant;
+			frontend_c_detail::NumericConstant numeric;
 			if (destination.scalar_kind != FrontendCScalarKind::LongDouble &&
 				frontend_c_detail::EvaluateNumericConstant(node, target, type_info,
-					integer_constant, nullptr, false) && integer_constant.type.IsInteger())
-				return EncodeFloatingConstant(integer_constant.type.is_signed ?
-					(double)frontend_c_detail::SignedConstantValue(integer_constant, target) :
-					(double)integer_constant.bits, destination, bits);
+					numeric, nullptr, false) &&
+				frontend_c_detail::ConvertNumericConstant(numeric, destination, target)) {
+				bits = (stdsint)numeric.bits;
+				return true;
+			}
 			while (node->type == tok_func && !node->addr && node->subf &&
 				!node->subf->next) node = node->subf;
 			if (node->type == tok_func && node->addr && node->subf &&
@@ -265,36 +249,11 @@ namespace clover {
 					(stdsint)UINT64_C(0x8000000000000000);
 				return true;
 			}
-			double value;
 			if (node->type == tok_number) {
 				if (destination.scalar_kind == FrontendCScalarKind::LongDouble)
 					return ParseLongDoubleConstant(node->addr, bits, high_bits);
-				FrontendCType source_type;
-				stdsint source_bits;
-				if (ParseFloatingLiteral(node->addr, source_bits, source_type)) {
-					if (source_type.scalar_kind == FrontendCScalarKind::Float) {
-						union { uint32 bits; float value; } decoded;
-						decoded.bits = (uint32)source_bits;
-						value = decoded.value;
-					}
-					else {
-						union { uint64 bits; double value; } decoded;
-						decoded.bits = (uint64)source_bits;
-						value = decoded.value;
-					}
-					return EncodeFloatingConstant(value, destination, bits);
-				}
-				stdsint integer;
-				if (!ParseIntegerLiteral(node->addr, target, integer, source_type)) return false;
-				value = source_type.is_signed ? (double)integer : (double)(uint64)integer;
-				return EncodeFloatingConstant(value, destination, bits);
 			}
-			frontend_c_detail::NumericConstant integer;
-			if (!frontend_c_detail::EvaluateNumericConstant(node, target, type_info,
-				integer, nullptr, false) || !integer.type.IsInteger()) return false;
-			return EncodeFloatingConstant(integer.type.is_signed ?
-				(double)frontend_c_detail::SignedConstantValue(integer, target) :
-				(double)integer.bits, destination, bits);
+			return false;
 		}
 
 		FrontendCGlobal* FindGlobal(uni::Vector<FrontendCGlobal>& globals,

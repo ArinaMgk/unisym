@@ -29,8 +29,6 @@
 #include "../../../../inc/cpp/MCU/_ADDRESS/ADDR-STM32.h"
 #include "../../../../inc/c/ustring.h"
 
-#define re(x) Reference(&localcfg.x)
-
 inline static stduint loc_getTimeout(stduint us) { // AKA ddr_timeout_init_us
 	return us * (SystemCoreClock / 2000000);
 }
@@ -54,7 +52,6 @@ inline static void loc_delayus(stduint us) { // AKA ddr_delay_us
 namespace uni {
 	DDR_t DDR;
 
-	extern DDRConfig localcfg;
 
 	Reference DDR_t::operator[](DDRControl idx) const {
 		return APB4_PERIPH_BASE + 0x3000 + _IMMx4(idx);
@@ -336,7 +333,7 @@ namespace uni {
 		//     frequency. This includes static and dynamic registers.
 		//     This includes both uMCTL2 registers and PHY registers.
 		// Change Bypass Mode Frequency Range (depends on DDRPHYC_CLK_RATE)
-		self[DDRPhyziks::DLLGCR].setof(23, localcfg.info.speed >= 100000U);// BPS200
+		self[DDRPhyziks::DLLGCR].setof(23, configuration->info.speed >= 100000U);// BPS200
 		//
 		self[DDRPhyziks::ACDLLCR].setof(31, true);// DLLDIS
 		self[DDRPhyziks::DX0DLLCR].setof(31, true);// DLLDIS
@@ -399,7 +396,7 @@ namespace uni {
 	impl(bool)::refresh_compensation(stduint start) {
 		stduint d_time = SysTick::getTickPhysical() - start;
 		stduint d_time_us = d_time / (__get_CNTFRQ() / 1000000U);
-		stduint d_tick_ps = 1000000000U / localcfg.info.speed;
+		stduint d_tick_ps = 1000000000U / configuration->info.speed;
 		if (!d_tick_ps) return true;
 		stduint&& tref = d_time_us * 1000000U / d_tick_ps;// refresh time in tck
 		stduint trefi = 32U * self[DDRControl::RFSHTMG].masof(16, 12);// T_RFC_NOM_X1_X32

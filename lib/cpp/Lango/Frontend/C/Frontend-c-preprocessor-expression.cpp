@@ -555,6 +555,9 @@ bool Preprocessor::EvaluateIfExpression(const uni::Vector<Token>& input,
 		if (token.kind == TokenKind::Newline) continue;
 		if (token.kind == TokenKind::Identifier &&
 			!StrCompare(token.spelling.reference(), "sizeof")) {
+			if (language_mode == LanguageMode::Cpp)
+				return Report("#if sizeof extension is not supported by the C++ frontend",
+					token);
 			normalized.Append(token);
 			if (index < expanded.Count() &&
 				IsToken(expanded.begin()[index], "(")) {
@@ -569,8 +572,10 @@ bool Preprocessor::EvaluateIfExpression(const uni::Vector<Token>& input,
 			continue;
 		}
 		if (token.kind == TokenKind::Identifier) {
+			bool is_true = language_mode == LanguageMode::Cpp &&
+				!StrCompare(token.spelling.reference(), "true");
 			token.kind = TokenKind::PPNumber;
-			token.spelling = "0";
+			token.spelling = is_true ? "1" : "0";
 		}
 		normalized.Append(token);
 	}

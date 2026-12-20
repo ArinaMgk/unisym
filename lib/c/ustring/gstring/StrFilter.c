@@ -42,3 +42,35 @@ void StrFilter(char* p, toktype tt)
 	*q = 0;
 }
 #endif
+
+void StrFilterString(char* p, const char* needs)
+{
+	char* q = p;
+	char c;
+	for (; (c = *p) != 0; p++)
+		if (StrIndexChar(needs, c))
+			*q++ = c;
+	*q = 0;
+}
+
+
+void StrFilterOut(char* p, char c)
+{
+	char* q = p, chr;
+	for (; (chr = *p) != 0; p++)
+		if (chr != c)
+			*q++ = chr;
+	*q = 0;
+}
+
+void StrFilterOutString(char* p, const char* neednot)
+{
+	char* q = p;
+	char c;
+	for (; (c = *p) != 0; p++)
+		if (!StrIndexChar(neednot, c))
+			*q++ = c;
+	*q = 0;
+}
+
+

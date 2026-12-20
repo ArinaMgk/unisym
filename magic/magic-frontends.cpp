@@ -32,7 +32,8 @@ namespace {
 			uni::lango::FrontendCLatestStandardName, "C99/C11 subset",
 			clover::IRClass::Soft, true },
 		{ MagicFrontend::Cpp, "cpp", nullptr, nullptr, ".cpp", nullptr,
-			nullptr, "C++", clover::IRClass::Soft, false },// .cpp .cc .C
+			uni::lango::FrontendCppLatestStandardName, "C++",
+			clover::IRClass::Soft, false },// .cpp .cc .C
 		{ MagicFrontend::Verilog, "verilog", "systemverilog", "sv", ".v", ".sv",
 			"systemverilog-subset", "(System)Verilog subset",
 			clover::IRClass::Hard, false },

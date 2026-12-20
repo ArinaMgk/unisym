@@ -165,25 +165,22 @@ bool Preprocessor::InitializePredefinedMacros() {
 		}
 		return macros.Append(macro);
 	};
-	struct Definition {
-		const char* name;
-		const char* value;
-	};
-	static const Definition definitions[] = {
-		{ "_DEV_MGC", "1" },
-		{ "__STDC__", "1" }
-	};
-	for (stduint index = 0;
-		index < sizeof(definitions) / sizeof(definitions[0]); index++) {
-		Macro macro;
-		macro.name = definitions[index].name;
-		Token value;
-		value.kind = TokenKind::PPNumber;
-		value.spelling = definitions[index].value;
-		if (!macro.replacement.Append(value) || !macros.Append(macro))
-			return false;
+	if (!add_macro("_DEV_MGC", "1", TokenKind::PPNumber)) return false;
+	Macro file_macro;
+	file_macro.name = "__FILE__";
+	file_macro.builtin = BuiltinMacroKind::File;
+	if (!macros.Append(file_macro)) return false;
+	Macro line_macro;
+	line_macro.name = "__LINE__";
+	line_macro.builtin = BuiltinMacroKind::Line;
+	if (!macros.Append(line_macro)) return false;
+	// Report the selected C++ language year without defining C standard or type macros.
+	if (language_mode == LanguageMode::Cpp) {
+		uni::String year = DecimalSpelling(cpp_standard_year);
+		return add_macro("_INC_CPP", year.reference(), TokenKind::PPNumber);
 	}
-	if (!add_macro("__STDC_VERSION__",
+	if (!add_macro("__STDC__", "1", TokenKind::PPNumber) ||
+		!add_macro("__STDC_VERSION__",
 		standard == FrontendCStandard::C11 ? "201112L" : "199901L",
 		TokenKind::PPNumber)) return false;
 	if (target) {
@@ -278,14 +275,6 @@ bool Preprocessor::InitializePredefinedMacros() {
 		if (architecture_code && !add_macro("__ARCH_CODE__", architecture_code,
 			TokenKind::PPNumber)) return false;
 	}
-	Macro file_macro;
-	file_macro.name = "__FILE__";
-	file_macro.builtin = BuiltinMacroKind::File;
-	if (!macros.Append(file_macro)) return false;
-	Macro line_macro;
-	line_macro.name = "__LINE__";
-	line_macro.builtin = BuiltinMacroKind::Line;
-	if (!macros.Append(line_macro)) return false;
 	return true;
 }
 
@@ -529,8 +518,12 @@ bool Preprocessor::HandleDirective(const uni::Vector<Token>& input,
 	if (!IsActive()) return true;
 	if (!StrCompare(name, "define")) return HandleDefine(input, begin, end, directive);
 	if (!StrCompare(name, "undef")) return HandleUndef(input, begin, end, directive);
-	if (!StrCompare(name, "include")) return HandleInclude(input, begin, end,
-		directive, output, source_name, include_depth);
+	if (!StrCompare(name, "include")) {
+		if (language_mode == LanguageMode::Cpp)
+			return Report("#include is not supported by the C++ frontend", directive);
+		return HandleInclude(input, begin, end,
+			directive, output, source_name, include_depth);
+	}
 	(void)marker;
 	return Report("unsupported preprocessor directive", directive);
 }
@@ -957,16 +950,24 @@ bool Preprocessor::ProcessSource(uni::IstreamTrait& input,
 }
 
 bool Preprocessor::Process(uni::IstreamTrait& input, uni::Dchain& output) {
-	if (!InitializePredefinedMacros()) return false;
 	uni::Vector<Token> selected;
+	return Process(input, selected) && Materialize(selected, output);
+}
+
+bool Preprocessor::Process(uni::IstreamTrait& input, uni::Vector<Token>& output) {
+	macros.Clear();
+	conditionals.Clear();
+	emitted_tokens = 0;
+	conditional_floor = 0;
+	output.Clear();
+	if (!InitializePredefinedMacros()) return false;
 	if (diagnostics.source_map) {
 		diagnostics.source_id = diagnostics.source_map->Add(
 			diagnostics.source_name ? diagnostics.source_name : "<input>");
 		if (!diagnostics.source_id) return false;
 	}
-	if (!ProcessSource(input, selected, diagnostics.source_name,
-		diagnostics.source_id, 0)) return false;
-	return Materialize(selected, output);
+	return ProcessSource(input, output, diagnostics.source_name,
+		diagnostics.source_id, 0);
 }
 
 }

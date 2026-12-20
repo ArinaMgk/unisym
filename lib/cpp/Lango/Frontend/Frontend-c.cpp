@@ -124,106 +124,113 @@ namespace uni::lango {
 					"unsupported C standard; supported standards: c99, c11");
 				return false;
 			}
-			target = FrontendCTargetInfo::FromTarget(options.target);
-			bool has_data_model = false;
-			bool has_abi_model = false;
-			CDataModel abi_model = target.data_model;
-			if (target.abi.getByteCount()) {
-				const char* abi = target.abi.reference();
-				if (!StrCompare(abi, "ilp32") || !StrCompare(abi, "ilp32f") ||
-					!StrCompare(abi, "ilp32d")) abi_model = CDataModel::ILP32;
-				else if (!StrCompare(abi, "lp64") || !StrCompare(abi, "lp64f") ||
-					!StrCompare(abi, "lp64d")) abi_model = CDataModel::LP64;
-				else if (!StrCompare(abi, "llp64")) abi_model = CDataModel::LLP64;
-				else {
-					diagnostics.Report(DiagnosticStage::Semantic,
-						"unsupported C target ABI");
-					return false;
-				}
-				if (options.target.machine_bits &&
-					((abi_model == CDataModel::ILP32 && options.target.machine_bits != 32) ||
-					(abi_model != CDataModel::ILP32 && options.target.machine_bits != 64))) {
-					diagnostics.Report(DiagnosticStage::Semantic,
-						"-mabi is incompatible with -mbits");
-					return false;
-				}
-				target = FrontendCTargetInfo::FromDataModel(abi_model);
-				target.architecture = options.target.architecture;
-				target.machine_bits = options.target.machine_bits ?
-					options.target.machine_bits : (abi_model == CDataModel::ILP32 ? 32 : 64);
-				target.instruction_set = options.target.instruction_set;
-				target.abi = options.target.abi;
-				target.char_bits = options.target.byte_bits;
-				target.char_align_bits = options.target.byte_bits;
-				has_abi_model = true;
-			}
-			if ((target.architecture == ArchitectureKind::ARM32 && target.machine_bits != 32) ||
-				(target.architecture == ArchitectureKind::ARM64 && target.machine_bits != 64)) {
-				diagnostics.Report(DiagnosticStage::Semantic,
-					"target ABI width is incompatible with -march");
-				return false;
-			}
-			for (const FrontendLanguageOption& option : options.language_options) {
-				if (StrCompare(option.name.reference(), "data-model")) {
-					diagnostics.Report(DiagnosticStage::Semantic,
-						"unsupported C frontend option");
-					return false;
-				}
-				if (has_data_model) {
-					diagnostics.Report(DiagnosticStage::Semantic,
-						"duplicate C frontend option: data-model");
-					return false;
-				}
-				if (!option.has_value || !option.value.getByteCount()) {
-					diagnostics.Report(DiagnosticStage::Semantic,
-						"C frontend option data-model requires a value");
-					return false;
-				}
-				CDataModel data_model;
-				if (!StrCompare(option.value.reference(), "ilp32"))
-					data_model = CDataModel::ILP32;
-				else if (!StrCompare(option.value.reference(), "lp64"))
-					data_model = CDataModel::LP64;
-				else if (!StrCompare(option.value.reference(), "llp64"))
-					data_model = CDataModel::LLP64;
-				else {
-					diagnostics.Report(DiagnosticStage::Semantic,
-						"unsupported C data model; supported values: ilp32, lp64, llp64");
-					return false;
-				}
-				if (options.target.machine_bits &&
-					((data_model == CDataModel::ILP32 && options.target.machine_bits != 32) ||
-					(data_model != CDataModel::ILP32 && options.target.machine_bits != 64))) {
-					diagnostics.Report(DiagnosticStage::Semantic,
-						"-Fdata-model is incompatible with -mbits");
-					return false;
-				}
-				if (has_abi_model && data_model != abi_model) {
-					diagnostics.Report(DiagnosticStage::Semantic,
-						"-Fdata-model conflicts with -mabi");
-					return false;
-				}
-				ArchitectureKind architecture = target.architecture;
-				unsigned machine_bits = target.machine_bits;
-				uni::String instruction_set = target.instruction_set;
-				uni::String abi = target.abi;
-				target = FrontendCTargetInfo::FromDataModel(data_model);
-				target.architecture = architecture;
-				target.machine_bits = machine_bits;
-				target.instruction_set = instruction_set;
-				target.abi = abi;
-				target.char_bits = options.target.byte_bits;
-				target.char_align_bits = options.target.byte_bits;
-				has_data_model = true;
-			}
-			if (target.int_bits != 32) {
-				diagnostics.Report(DiagnosticStage::Semantic,
-					"unsupported target int width; supported width: 32");
-				return false;
-			}
-			return true;
+			return frontend_c_detail::ResolveDataLayout(options, diagnostics, target);
 		}
+	}
 
+	bool frontend_c_detail::ResolveDataLayout(const FrontendOptions& options,
+		const FrontendCDiagnostics& diagnostics, FrontendCTargetInfo& target) {
+		target = FrontendCTargetInfo::FromTarget(options.target);
+		bool has_data_model = false;
+		bool has_abi_model = false;
+		CDataModel abi_model = target.data_model;
+		if (target.abi.getByteCount()) {
+			const char* abi = target.abi.reference();
+			if (!StrCompare(abi, "ilp32") || !StrCompare(abi, "ilp32f") ||
+				!StrCompare(abi, "ilp32d")) abi_model = CDataModel::ILP32;
+			else if (!StrCompare(abi, "lp64") || !StrCompare(abi, "lp64f") ||
+				!StrCompare(abi, "lp64d")) abi_model = CDataModel::LP64;
+			else if (!StrCompare(abi, "llp64")) abi_model = CDataModel::LLP64;
+			else {
+				diagnostics.Report(DiagnosticStage::Semantic,
+					"unsupported target ABI");
+				return false;
+			}
+			if (options.target.machine_bits &&
+				((abi_model == CDataModel::ILP32 && options.target.machine_bits != 32) ||
+				(abi_model != CDataModel::ILP32 && options.target.machine_bits != 64))) {
+				diagnostics.Report(DiagnosticStage::Semantic,
+					"-mabi is incompatible with -mbits");
+				return false;
+			}
+			target = FrontendCTargetInfo::FromDataModel(abi_model);
+			target.architecture = options.target.architecture;
+			target.machine_bits = options.target.machine_bits ?
+				options.target.machine_bits : (abi_model == CDataModel::ILP32 ? 32 : 64);
+			target.instruction_set = options.target.instruction_set;
+			target.abi = options.target.abi;
+			target.char_bits = options.target.byte_bits;
+			target.char_align_bits = options.target.byte_bits;
+			has_abi_model = true;
+		}
+		if ((target.architecture == ArchitectureKind::ARM32 && target.machine_bits != 32) ||
+			(target.architecture == ArchitectureKind::ARM64 && target.machine_bits != 64)) {
+			diagnostics.Report(DiagnosticStage::Semantic,
+				"target ABI width is incompatible with -march");
+			return false;
+		}
+		for (const FrontendLanguageOption& option : options.language_options) {
+			if (StrCompare(option.name.reference(), "data-model")) {
+				diagnostics.Report(DiagnosticStage::Semantic,
+					"unsupported frontend option");
+				return false;
+			}
+			if (has_data_model) {
+				diagnostics.Report(DiagnosticStage::Semantic,
+					"duplicate frontend option: data-model");
+				return false;
+			}
+			if (!option.has_value || !option.value.getByteCount()) {
+				diagnostics.Report(DiagnosticStage::Semantic,
+					"frontend option data-model requires a value");
+				return false;
+			}
+			CDataModel data_model;
+			if (!StrCompare(option.value.reference(), "ilp32"))
+				data_model = CDataModel::ILP32;
+			else if (!StrCompare(option.value.reference(), "lp64"))
+				data_model = CDataModel::LP64;
+			else if (!StrCompare(option.value.reference(), "llp64"))
+				data_model = CDataModel::LLP64;
+			else {
+				diagnostics.Report(DiagnosticStage::Semantic,
+					"unsupported data model; supported values: ilp32, lp64, llp64");
+				return false;
+			}
+			if (options.target.machine_bits &&
+				((data_model == CDataModel::ILP32 && options.target.machine_bits != 32) ||
+				(data_model != CDataModel::ILP32 && options.target.machine_bits != 64))) {
+				diagnostics.Report(DiagnosticStage::Semantic,
+					"-Fdata-model is incompatible with -mbits");
+				return false;
+			}
+			if (has_abi_model && data_model != abi_model) {
+				diagnostics.Report(DiagnosticStage::Semantic,
+					"-Fdata-model conflicts with -mabi");
+				return false;
+			}
+			ArchitectureKind architecture = target.architecture;
+			unsigned machine_bits = target.machine_bits;
+			uni::String instruction_set = target.instruction_set;
+			uni::String abi = target.abi;
+			target = FrontendCTargetInfo::FromDataModel(data_model);
+			target.architecture = architecture;
+			target.machine_bits = machine_bits;
+			target.instruction_set = instruction_set;
+			target.abi = abi;
+			target.char_bits = options.target.byte_bits;
+			target.char_align_bits = options.target.byte_bits;
+			has_data_model = true;
+		}
+		if (target.int_bits != 32) {
+			diagnostics.Report(DiagnosticStage::Semantic,
+				"unsupported target int width; supported width: 32");
+			return false;
+		}
+		return true;
+	}
+
+	namespace {
 		bool AnalyzeC(NestedParseUnit& parser, const FrontendCDiagnostics& diagnostics,
 			const FrontendCTargetInfo& target, FrontendCTypeInfo& type_info,
 			FrontendCDebugInfo* debug_info) {

@@ -26,6 +26,13 @@
 
 namespace uni::lango {
 
+enum class FrontendCppStandard {
+	Cpp17 = 2017 // C++17 language mode; the value is the year exposed by _INC_CPP.
+};
+
+constexpr FrontendCppStandard FrontendCppLatestStandard = FrontendCppStandard::Cpp17;
+constexpr const char* FrontendCppLatestStandardName = "c++17";
+
 class FrontendCpp : public FrontendInterface {
 public:
 	virtual bool Generate(uni::IstreamTrait& input, clover::Module& module,

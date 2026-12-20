@@ -573,6 +573,14 @@ namespace uni::lango {
 							return false;
 						}
 						if (instruction.opcode == clover::Opcode::Call) {
+							if ((!instruction.is_variadic_call && instruction.fixed_argument_count) ||
+								(instruction.is_variadic_call && instruction.fixed_argument_count >
+									instruction.operands.Count()) ||
+								(instruction.call_arguments.Count() && instruction.call_arguments.Count() !=
+									instruction.operands.Count())) {
+								plogerro("RISC-V backend: invalid call argument boundary or count");
+								return false;
+							}
 							if (instruction.has_callee_value) {
 								if (instruction.callee_value.type != clover::Type::Ptr) {
 									plogerro("RISC-V backend: indirect call target must be ptr");
@@ -583,6 +591,12 @@ namespace uni::lango {
 							const clover::Function* callee = FindFunction(module, instruction.callee);
 							if (!callee) {
 								plogerro("RISC-V backend: call to undefined function '%s'",
+									instruction.callee.reference());
+								return false;
+							}
+							if (instruction.is_variadic_call && (!callee->is_variadic ||
+								instruction.fixed_argument_count != callee->parameters.Count())) {
+								plogerro("RISC-V backend: variadic call boundary mismatch for '%s'",
 									instruction.callee.reference());
 								return false;
 							}
@@ -1412,8 +1426,8 @@ namespace uni::lango {
 					return false;
 				const char* pointer_load = layout.word_bytes == 4 ? "lw" : "ld";
 				const char* pointer_store = layout.word_bytes == 4 ? "sw" : "sd";
-				output.OutFormat("\t%s t3, %[u](t0)\n\tli t4, 0\n\tbeq t3, t4, .Lva_stack_%[u]\n",
-					pointer_load, layout.word_bytes * 2, private_label);
+				output.OutFormat("\t%s t3, %[u](t0)\n\tli t4, 0\n\tbeq t3, t4, .L%s_va_stack_%[u]\n",
+					pointer_load, layout.word_bytes * 2, function.name.reference(), private_label);
 				output.OutFormat("\t%s t1, 0(t0)\n", pointer_load);
 				const char* load = nullptr;
 				switch (instruction.type) {
@@ -1431,14 +1445,14 @@ namespace uni::lango {
 				}
 				output.OutFormat("\t%s t2, 0(t1)\n", load);
 				EmitAddressOffset("t1", "t1", layout.word_bytes, output);
-				output.OutFormat("\t%s t1, 0(t0)\n\taddi t3, t3, -1\n\t%s t3, %[u](t0)\n\tj .Lva_done_%[u]\n",
-					pointer_store, pointer_store, layout.word_bytes * 2, private_label);
-				output.OutFormat(".Lva_stack_%[u]:\n\t%s t1, %[u](t0)\n",
-					private_label, pointer_load, layout.word_bytes);
+				output.OutFormat("\t%s t1, 0(t0)\n\taddi t3, t3, -1\n\t%s t3, %[u](t0)\n\tj .L%s_va_done_%[u]\n",
+					pointer_store, pointer_store, layout.word_bytes * 2, function.name.reference(), private_label);
+				output.OutFormat(".L%s_va_stack_%[u]:\n\t%s t1, %[u](t0)\n",
+					function.name.reference(), private_label, pointer_load, layout.word_bytes);
 				output.OutFormat("\t%s t2, 0(t1)\n", load);
 				EmitAddressOffset("t1", "t1", layout.word_bytes, output);
-				output.OutFormat("\t%s t1, %[u](t0)\n.Lva_done_%[u]:\n",
-					pointer_store, layout.word_bytes, private_label);
+				output.OutFormat("\t%s t1, %[u](t0)\n.L%s_va_done_%[u]:\n",
+					pointer_store, layout.word_bytes, function.name.reference(), private_label);
 				private_label++;
 				return StoreResult(layout, instruction, "t2", output);
 			}
@@ -1601,6 +1615,18 @@ namespace uni::lango {
 				BinaryMnemonic(instruction, target, "sra", "sraw"), output);
 			case clover::Opcode::LShr: return EmitBinary(instruction, layout,
 				BinaryMnemonic(instruction, target, "srl", "srlw"), output);
+			case clover::Opcode::FNeg:
+				if (!RequireOperands(instruction, 1) ||
+					instruction.operands.begin()[0].type != instruction.type) return false;
+				if (instruction.type == clover::Type::F128) {
+					if (!LoadWideValue(layout, instruction.operands.begin()[0], "t0", "t1", output)) return false;
+					output.OutFormat("\tli t2, -9223372036854775808\n\txor t1, t1, t2\n");
+					return StoreWideResult(layout, instruction, "t0", "t1", output);
+				}
+				if (!LoadFloatValue(layout, instruction.operands.begin()[0], "ft0", output)) return false;
+				output.OutFormat("\tfsgnjn.%c ft1, ft0, ft0\n", instruction.type == clover::Type::F32 ? 's' : 'd');
+				return StoreFloatResult(layout, instruction, "ft1", output);
+
 			case clover::Opcode::FAdd:
 				if (instruction.type == clover::Type::F128)
 					return EmitWideBinary(instruction, layout, "__addtf3", module,
@@ -1880,6 +1906,9 @@ namespace uni::lango {
 				const clover::Function* callee = instruction.has_callee_value ? nullptr :
 					FindFunction(module, instruction.callee);
 				if (!instruction.has_callee_value && !callee) return false;
+				const bool variadic_call = instruction.is_variadic_call || (callee && callee->is_variadic);
+				const stduint fixed_count = instruction.is_variadic_call ? instruction.fixed_argument_count :
+					callee ? callee->parameters.Count() : instruction.operands.Count();
 				const bool aggregate_result = instruction.by_value_return;
 				const stdsint result_size = aggregate_result ?
 					TypeStorageBytes(module, instruction.object_type, target) : 0;
@@ -1908,8 +1937,7 @@ namespace uni::lango {
 					clover::Value argument = instruction.call_arguments.Count() ?
 						instruction.call_arguments.begin()[index].value :
 						instruction.operands.begin()[index];
-					bool variadic = callee && callee->is_variadic &&
-						index >= callee->parameters.Count();
+					bool variadic = variadic_call && index >= fixed_count;
 					RISCVABIArgumentLocation location;
 					bool allocated = by_value ? RISCVAllocateAggregateArgument(module,
 						instruction.call_arguments.begin()[index].object_type, target,
@@ -2102,6 +2130,9 @@ namespace uni::lango {
 				}
 				else if (!LoadValue(layout, instruction.operands.begin()[0], "a0", output))
 					return false;
+				// RISC-V psABI 2.1: RV64 returns 32-bit integers sign-extended, even for unsigned types.
+				if (instruction.type == clover::Type::I32 && target.bits == 64)
+					output.OutFormat("\taddiw a0, a0, 0\n");
 				EmitEpilogue(target.bits / 8, output);
 				return true;
 			}

@@ -41,6 +41,7 @@ static void __L1C_MaintainDCacheSetWay(uint32 level, uint32 maint) {
 	Dummy = level << 1U;
 	// set csselr, select ccsidr register
 	__set_CSSELR(Dummy);
+	__ISB();// ARM ARM DDI 0406C: synchronize cache selection before reading CCSIDR.
 	// get current ccsidr register
 	ccsidr = __get_CCSIDR();
 	num_sets = ((ccsidr & 0x0FFFE000U) >> 13U) + 1U;
@@ -59,7 +60,7 @@ static void __L1C_MaintainDCacheSetWay(uint32 level, uint32 maint) {
 		default: __set_DCCISW(Dummy); break;
 		}
 	}
-	__DMB();
+	__DSB();// Complete maintenance before another cache level or subsequent memory access.
 }
 
 namespace uni {
@@ -83,6 +84,13 @@ namespace uni {
 		__set_SCTLR(sctlr.w);
 		__ISB();
 		
+	}
+
+	void Cache_t::Initialize() {
+		__DSB();
+		L1C.enAble(true);
+		__DSB();
+		__ISB();
 	}
 
 	void Cache_t::enBTAC(bool ena) const {
@@ -126,6 +134,7 @@ namespace uni {
 	stduint Cache_t::getDCacheLineSize() const {
 		uint32 ccsidr;
 		__set_CSSELR(0);// select level 1 data cache
+		__ISB();
 		ccsidr = __get_CCSIDR();
 		return (stduint)1 << (((ccsidr & 0x00000007U) + 2U) + 2U);
 	}
@@ -133,6 +142,7 @@ namespace uni {
 	void Cache_t::CleanInvalidateCache(uint32 op) const {
 		uint32_t clidr;
 		uint32_t cache_type;
+		__DSB();
 		clidr = __get_CLIDR();
 		for0(i, 7) {
 			cache_type = (clidr >> i * 3U) & 0x7UL;

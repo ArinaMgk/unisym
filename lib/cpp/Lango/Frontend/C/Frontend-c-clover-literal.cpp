@@ -56,6 +56,14 @@ namespace clover::frontend_c_internal {
 			bool divide = exponent < 0;
 			unsigned magnitude = divide ? (unsigned)(-(exponent + 1)) + 1 :
 				(unsigned)exponent;
+			if (value == 0.0) return value;
+			if (divide && magnitude > 256) {
+				double chunk = 1.0;
+				for (unsigned index = 0; index < 256; index++) chunk *= base;
+				// Keep every divisor finite instead of erasing representable subnormals.
+				while (magnitude > 256 && value != 0.0) { value /= chunk; magnitude -= 256; }
+				if (value == 0.0) return value;
+			}
 			double scale = 1.0;
 			while (magnitude) {
 				if (magnitude & 1) scale *= base;

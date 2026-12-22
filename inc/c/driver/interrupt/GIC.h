@@ -139,7 +139,7 @@ namespace uni {
 
 		static stduint IRQ_ID0;
 
-		inline const RuptRequest& operator[](Request_t id) const { return treat<const RuptRequest>(this); }
+		inline const RuptRequest& operator[](Request_t id) const { return treat<const RuptRequest>(_IMM(id)); }
 		inline Reference operator[](GICReg trt) const { return _GIC_ADDR + _IMMx4(trt); }
 		inline Reference operator[](GICInterface trt) const { return _GIC_ADDR + 0x1000 + _IMMx4(trt); }
 

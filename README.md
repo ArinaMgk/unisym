@@ -101,6 +101,8 @@ C:/Program Files/Microsoft Visual Studio/2022/Enterprise/VC/Tools/MSVC/14.44.352
 
 Then we use `="C:/Program Files/Microsoft Visual Studio/2022/Enterprise/VC/Tools/MSVC/14.44.35207"`
 
+> Visual Studio 2026 maybe: "`C:/Program Files/Microsoft Visual Studio/18/Enterprise/VC/Tools/MSVC/14.52.37025`"
+
 **Covenants**
 
 - Binary Processor

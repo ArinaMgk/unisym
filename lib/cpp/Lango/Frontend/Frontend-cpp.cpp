@@ -57,7 +57,7 @@ namespace uni::lango {
 		uni::Vector<frontend_c_preprocessor::Token> tokens;
 		if (!preprocessor.Process(input, tokens)) return false;
 		frontend_cpp_internal::Parser parser(diagnostics, target, data_layout, tokens);
-		if (!parser.ParseTranslationUnit()) return false;
+		if (!parser.ParseTranslationUnit() || !parser.Lower()) return false;
 		clover::Module& generated = parser.Generated();
 		generated.ir_class = clover::IRClass::Soft;
 		generated.target_bits = target.machine_bits;

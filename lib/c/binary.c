@@ -26,7 +26,7 @@ uint64_t _CALL_CPL BitReflect64(size_t times, uint64_t val)
 {
 	uint64_t reflection = 0x0;
 	if (!times) return val;
-	for (int bit = 0; bit < times; bit++)
+	for0(bit, times)
 	{
 		if (val & 0x01)
 			reflection |= (1ULL << (times - 1 - bit));

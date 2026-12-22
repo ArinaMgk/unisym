@@ -615,6 +615,11 @@ check '../demo/test/clover/c/operators.c' 93
 
 # C++ translation unit
 check '../demo/test/clover/cpp/algorithm/develop.cpp' 9 '--lango=cpp' imfd lp64d
+check_fail 'int select_value(int);double select_value(double);int main(){return select_value(1L);}' \
+	'ambiguous function call' '--lango=cpp'
+check_fail 'constexpr int dangling(){int* p=0;{int x=3;p=&x;}return *p;}constexpr int value=dangling();' \
+	'object lifetime has ended' '--lango=cpp'
+check_fail 'constexpr double value=1.0/0.0;' 'division by zero' '--lango=cpp'
 
 # Statement
 check '../demo/test/clover/c/loop.c' 43

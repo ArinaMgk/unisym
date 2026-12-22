@@ -524,8 +524,7 @@ CX=$(PREF)g++ -c
 AR=$(PREF)ar
 OPATH=$(uobjpath)/$(IDEN)
 
-cplfile := $(wildcard lib/c/*.c) $(wildcard lib/c/**/*.c)
-cplfile += $(wildcard lib/c/data/**/*.c)
+cplfile := $(wildcard lib/c/*.c) $(wildcard lib/c/**/*.c) $(wildcard lib/c/**/**/*.c)
 
 cppfile := $(wildcard lib/cpp/*.cpp) $(wildcard lib/cpp/**/*.cpp) $(wildcard lib/cpp/**/**/*.cpp)
 cppfile += $(wildcard lib/cpp/Device/**/**/*.cpp) $(wildcard lib/cpp/Device/Bus/Serial/UART/*.cpp)

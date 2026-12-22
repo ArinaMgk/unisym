@@ -40,6 +40,8 @@ int variadic_head(int value, ...) {
 }
 
 int main() {
+	double subnormal = 0x3p-1074;
+	if (subnormal == 0.0 || subnormal != 3.0 * 0x1p-1074) return 1;
 	struct MixedValue mixed;
 	struct FloatPair pair;
 	float values[2] = {0x1.4p0f, 2.75f};

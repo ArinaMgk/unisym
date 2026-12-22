@@ -32,6 +32,8 @@ namespace uni {
 		// AKA L1C_EnableCaches
 		void enAble(bool ena = true) const;
 
+		static void Initialize();
+
 		// line size in bytes, from CCSIDR.LineSize
 		stduint getDCacheLineSize() const;
 

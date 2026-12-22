@@ -71,6 +71,13 @@ namespace {
 		bool qualified = type.layers.Count() ?
 			type.layers.begin()[type.layers.Count() - 1].is_const : type.is_const;
 		bool candidate = qualified || type.layers.Count() || type.kind == TypeKind::Record;
+		if (type.is_reference) {
+			Type referred = type;
+			referred.is_reference = false;
+			output << 'R';
+			return AppendItaniumType(referred, records, namespaces, function_types,
+				output, substitutions);
+		}
 		uni::String key;
 		if (substitutions && candidate) {
 			if (!AppendItaniumType(type, records, namespaces, function_types, key, nullptr)) return false;
@@ -232,6 +239,79 @@ namespace {
 
 }
 
+bool Parser::BuildTemplateLinkageName(const FunctionTemplateSymbol& function_template,
+	const uni::Vector<Type>& arguments, const FunctionType& signature,
+	uni::String& linkage_name) {
+	const FunctionType* pattern_signature =
+		FunctionSignature(function_template.declaration.type);
+	Type pattern_return;
+	if (!pattern_signature ||
+		!function_template.declaration.type.RemoveFunction(pattern_return) ||
+		pattern_signature->parameter_types.Count() != signature.parameter_types.Count() ||
+		arguments.Count() != function_template.parameters.Count()) return false;
+	uni::Vector<uni::String> namespace_path;
+	for (stduint namespace_id = function_template.namespace_id; namespace_id;
+		namespace_id = namespaces.begin()[namespace_id].parent)
+		if (!namespace_path.Append(namespaces.begin()[namespace_id].name)) return false;
+	linkage_name = "_Z";
+	if (namespace_path.Count()) linkage_name << 'N';
+	for (stduint index = namespace_path.Count(); index; index--)
+		AppendItaniumComponent(namespace_path.begin()[index - 1], linkage_name);
+	AppendItaniumComponent(function_template.source_name, linkage_name);
+	linkage_name << 'I';
+	uni::Vector<uni::String> substitutions;
+	for (stduint index = 0; index < namespace_path.Count(); index++) {
+		uni::String namespace_key = "namespace-prefix";
+		if (!substitutions.Append(namespace_key)) return false;
+	}
+	uni::String template_name_key = "template-name";
+	if (!substitutions.Append(template_name_key)) return false;
+	for (const Type& argument : arguments)
+		if (!AppendItaniumType(argument, records, namespaces, function_types,
+			linkage_name, &substitutions)) return false;
+	linkage_name << 'E';
+	if (namespace_path.Count()) linkage_name << 'E';
+	auto append_pattern = [&](const Type& pattern) -> bool {
+		if (pattern.kind != TypeKind::TemplateParameter)
+			return AppendItaniumType(pattern, records, namespaces, function_types,
+				linkage_name, nullptr);
+		if (!pattern.template_parameter_id ||
+			pattern.template_parameter_id > arguments.Count()) return false;
+		uni::String encoded;
+		for (const TypeLayer& layer : pattern.layers) {
+			if (layer.kind == TypeLayerKind::Pointer) encoded << 'P';
+			else if (layer.kind == TypeLayerKind::Array) {
+				encoded << 'A';
+				AppendUnsigned(encoded, layer.array_count);
+				encoded << '_';
+			}
+			else return false;
+		}
+		encoded << 'T';
+		stduint parameter_index = pattern.template_parameter_id - 1;
+		if (parameter_index) {
+			stduint value = parameter_index - 1;
+			char digits[32];
+			stduint count = 0;
+			do {
+				stduint digit = value % 36;
+				digits[count++] = digit < 10 ? '0' + digit : 'A' + digit - 10;
+				value /= 36;
+			} while (value);
+			while (count) encoded << digits[--count];
+		}
+		encoded << '_';
+		if (AppendItaniumSubstitution(encoded, &substitutions, linkage_name)) return true;
+		linkage_name += encoded;
+		return substitutions.Append(encoded);
+	};
+	if (!append_pattern(pattern_return)) return false;
+	for (const Type& parameter : pattern_signature->parameter_types)
+		if (!append_pattern(parameter)) return false;
+	if (pattern_signature->is_variadic) linkage_name << 'z';
+	return true;
+}
+
 void Parser::SkipNewlines() {
 	while (position < tokens.Count() &&
 		tokens.begin()[position].kind == frontend_c_preprocessor::TokenKind::Newline)
@@ -256,6 +336,28 @@ bool Parser::Match(const char* spelling) {
 
 bool Parser::Require(const char* spelling, const char* message) {
 	return Match(spelling) ? true : Error(message);
+}
+
+bool Parser::ParseDeclarationSpecifiers(DeclarationSpecifiers& specifiers) {
+	specifiers = DeclarationSpecifiers();
+	while (Is("static") || Is("inline") || Is("constexpr")) {
+		if (Match("static")) {
+			if (specifiers.is_static)
+				return Error("duplicate static specifier", DiagnosticStage::Semantic);
+			specifiers.is_static = true;
+		}
+		else if (Match("inline")) {
+			if (specifiers.is_inline)
+				return Error("duplicate inline specifier", DiagnosticStage::Semantic);
+			specifiers.is_inline = true;
+		}
+		else if (Match("constexpr")) {
+			if (specifiers.is_constexpr)
+				return Error("duplicate constexpr specifier", DiagnosticStage::Semantic);
+			specifiers.is_constexpr = true;
+		}
+	}
+	return true;
 }
 
 bool Parser::ReadIdentifier(uni::String& name, const char* message) {
@@ -304,8 +406,26 @@ bool Parser::ReadQualifiedName(QualifiedName& name) {
 	name.explicitly_qualified = true;
 	NameLookup qualifier = global ? LookupName(component.reference(), 0) :
 		LookupName(component.reference());
-	if (qualifier.kind != NameKind::Namespace)
-		return Error("unknown namespace", DiagnosticStage::Semantic);
+	if (qualifier.kind == NameKind::Ambiguous)
+		return Error("ambiguous namespace or record name", DiagnosticStage::Semantic);
+	if (qualifier.kind == NameKind::LookupFailure)
+		return Error("not enough memory while looking up qualified name", DiagnosticStage::Semantic);
+	if (qualifier.kind == NameKind::TypeAlias && type_aliases[qualifier.index].type.IsRecord() &&
+		!type_aliases[qualifier.index].type.IsReference()) {
+		qualifier.index = type_aliases[qualifier.index].type.record_id - 1;
+		qualifier.kind = NameKind::Record;
+	}
+	if (qualifier.kind != NameKind::Namespace) {
+		if (qualifier.kind != NameKind::Record)
+			return Error("unknown namespace or record", DiagnosticStage::Semantic);
+		if (!ReadIdentifier(name.source_name, "expected member name after '::'"))
+			return false;
+		if (MatchScopeResolution())
+			return Error("nested record qualification is not supported",
+				DiagnosticStage::Semantic);
+		name.owner_record_id = qualifier.index + 1;
+		return true;
+	}
 	stduint namespace_id = qualifier.index;
 	for (;;) {
 		if (!ReadIdentifier(component, "expected identifier after '::'"))
@@ -315,27 +435,203 @@ bool Parser::ReadQualifiedName(QualifiedName& name) {
 			name.namespace_id = namespace_id;
 			return true;
 		}
-		qualifier = LookupName(component.reference(), namespace_id);
-		if (qualifier.kind != NameKind::Namespace)
-			return Error("unknown namespace", DiagnosticStage::Semantic);
-		namespace_id = qualifier.index;
+		NameLookup nested = LookupName(component.reference(), namespace_id);
+		if (nested.kind == NameKind::Ambiguous)
+			return Error("ambiguous namespace or record name", DiagnosticStage::Semantic);
+		if (nested.kind == NameKind::LookupFailure)
+			return Error("not enough memory while looking up qualified name", DiagnosticStage::Semantic);
+		if (nested.kind == NameKind::TypeAlias && type_aliases[nested.index].type.IsRecord() &&
+			!type_aliases[nested.index].type.IsReference()) {
+			nested.index = type_aliases[nested.index].type.record_id - 1;
+			nested.kind = NameKind::Record;
+		}
+		if (nested.kind == NameKind::Namespace) {
+			namespace_id = nested.index;
+			continue;
+		}
+		if (nested.kind != NameKind::Record)
+			return Error("unknown namespace or record", DiagnosticStage::Semantic);
+		if (!ReadIdentifier(name.source_name, "expected member name after '::'"))
+			return false;
+		if (MatchScopeResolution())
+			return Error("nested record qualification is not supported",
+				DiagnosticStage::Semantic);
+		name.namespace_id = namespace_id;
+		name.owner_record_id = nested.index + 1;
+		return true;
 	}
 }
 
 NameLookup Parser::LookupName(const char* name, stduint namespace_id) const {
-	for (stduint index = type_aliases.Count(); index; index--) {
+	return LookupNamespaceName(name, namespace_id, true);
+}
+
+NameLookup Parser::LookupDirectName(const char* name, stduint namespace_id,
+	bool namespace_only) const {
+	if (namespace_only) {
+		stdint index = FindNamespace(name, namespace_id);
+		return index >= 0 ? NameLookup{ NameKind::Namespace, (stduint)index } : NameLookup();
+	}
+	stduint alias_count = restrict_template_lookup && active_alias_lookup_limit < type_aliases.Count() ?
+		active_alias_lookup_limit : type_aliases.Count();
+	for (stduint index = alias_count; index; index--) {
 		const TypeAliasSymbol& alias = type_aliases.begin()[index - 1];
 		if (!alias.scope_depth && alias.namespace_id == namespace_id &&
 			!StrCompare(alias.name.reference(), name)) return { NameKind::TypeAlias, index - 1 };
 	}
 	stdint index = FindObject(name, namespace_id);
 	if (index >= 0) return { NameKind::Object, (stduint)index };
-	index = FindFunction(name, namespace_id);
-	if (index >= 0) return { NameKind::Function, (stduint)index };
+	NameLookup functions;
+	stduint symbol_count = restrict_template_lookup ? active_symbol_lookup_limit : symbols.Count();
+	for (stduint symbol_index = 0; symbol_index < symbol_count; symbol_index++) {
+		const FunctionSymbol& symbol = symbols.begin()[symbol_index];
+		if (symbol.owner_record_id || symbol.is_template_instance || !symbol.namespace_visible ||
+			symbol.namespace_id != namespace_id || StrCompare(symbol.source_name.reference(), name)) continue;
+		functions.kind = NameKind::Function;
+		functions.index = symbol_index;
+		if (!functions.function_candidates.Append(symbol_index)) return { NameKind::LookupFailure, 0 };
+	}
+	stduint template_count = restrict_template_lookup ? active_template_lookup_limit : function_templates.Count();
+	for (stduint template_index = 0; template_index < template_count; template_index++) {
+		const FunctionTemplateSymbol& symbol = function_templates.begin()[template_index];
+		if (symbol.namespace_id != namespace_id || StrCompare(symbol.source_name.reference(), name)) continue;
+		if (functions.kind == NameKind::None) {
+			functions.kind = NameKind::FunctionTemplate;
+			functions.index = template_index;
+		}
+		if (!functions.template_candidates.Append(template_index)) return { NameKind::LookupFailure, 0 };
+	}
+	if (functions.kind != NameKind::None) return functions;
 	index = FindNamespace(name, namespace_id);
 	if (index >= 0) return { NameKind::Namespace, (stduint)index };
 	index = FindRecord(name, namespace_id);
 	return index >= 0 ? NameLookup{ NameKind::Record, (stduint)index } : NameLookup();
+}
+
+bool Parser::MergeNameLookup(NameLookup& result, const NameLookup& candidate) const {
+	if (candidate.kind == NameKind::None) return true;
+	if (candidate.kind == NameKind::LookupFailure || result.kind == NameKind::LookupFailure) {
+		result.kind = NameKind::LookupFailure;
+		return false;
+	}
+	if (result.kind == NameKind::None) {
+		result = candidate;
+		if (result.function_candidates.Count() != candidate.function_candidates.Count() ||
+			result.template_candidates.Count() != candidate.template_candidates.Count()) {
+			result.kind = NameKind::LookupFailure;
+			return false;
+		}
+		return true;
+	}
+	bool result_function = result.kind == NameKind::Function || result.kind == NameKind::FunctionTemplate;
+	bool candidate_function = candidate.kind == NameKind::Function || candidate.kind == NameKind::FunctionTemplate;
+	if (result_function && candidate_function) {
+		for (stduint index : candidate.function_candidates) {
+			bool duplicate = false;
+			for (stduint previous : result.function_candidates) if (previous == index) duplicate = true;
+			if (!duplicate && !result.function_candidates.Append(index)) {
+				result.kind = NameKind::LookupFailure;
+				return false;
+			}
+		}
+		for (stduint index : candidate.template_candidates) {
+			bool duplicate = false;
+			for (stduint previous : result.template_candidates) if (previous == index) duplicate = true;
+			if (!duplicate && !result.template_candidates.Append(index)) {
+				result.kind = NameKind::LookupFailure;
+				return false;
+			}
+		}
+		return true;
+	}
+	if (result.kind == candidate.kind && result.index == candidate.index) return true;
+	if (result.kind == NameKind::TypeAlias && candidate.kind == NameKind::TypeAlias &&
+		type_aliases.begin()[result.index].type.IsSame(type_aliases.begin()[candidate.index].type)) return true;
+	if ((result.kind == NameKind::TypeAlias && candidate.kind == NameKind::Record) ||
+		(result.kind == NameKind::Record && candidate.kind == NameKind::TypeAlias)) {
+		stduint alias_index = result.kind == NameKind::TypeAlias ? result.index : candidate.index;
+		stduint record_index = result.kind == NameKind::Record ? result.index : candidate.index;
+		Type record_type;
+		record_type.kind = TypeKind::Record;
+		record_type.record_id = record_index + 1;
+		if (type_aliases.begin()[alias_index].type.IsSame(record_type)) return true;
+	}
+	result.kind = NameKind::Ambiguous;
+	return true;
+}
+
+bool Parser::CollectNamespaceNames(const char* name, stduint namespace_id,
+	NameLookup& result, uni::Vector<stduint>& visited, bool qualified,
+	stduint origin_namespace, stduint lookup_namespace, bool namespace_only) const {
+	uni::Vector<stduint> pending;
+	if (!pending.Append(namespace_id)) return false;
+	while (pending.Count()) {
+		stduint current = pending[pending.Count() - 1];
+		pending.Remove(pending.Count() - 1);
+		bool duplicate = false;
+		for (stduint previous : visited) if (previous == current) duplicate = true;
+		if (duplicate) continue;
+		if (current >= namespaces.Count() || !visited.Append(current)) return false;
+		bool collect = qualified;
+		if (!qualified) {
+			// C++17 [namespace.udir]: inject at the nearest common ancestor, not at the directive's block.
+			stduint common = origin_namespace;
+			for (;;) {
+				stduint ancestor = current;
+				while (ancestor && ancestor != common) ancestor = namespaces.begin()[ancestor].parent;
+				if (ancestor == common || !common) break;
+				common = namespaces.begin()[common].parent;
+			}
+			collect = common == lookup_namespace;
+		}
+		if (collect) {
+			NameLookup direct = LookupDirectName(name, current, namespace_only);
+			if (!MergeNameLookup(result, direct)) return false;
+			// Qualified namespace lookup only follows directives if direct lookup found nothing.
+			if (qualified && direct.kind != NameKind::None) continue;
+		}
+		for (stduint index = 0; index < using_directives.Count(); index++) {
+			const UsingDirective& directive = using_directives.begin()[index];
+			if (directive.scope_depth || directive.namespace_id != current ||
+				(restrict_template_lookup && index >= active_using_lookup_limit)) continue;
+			if (!pending.Append(directive.target_namespace)) return false;
+		}
+	}
+	return true;
+}
+
+NameLookup Parser::LookupNamespaceName(const char* name, stduint namespace_id,
+	bool qualified, bool namespace_only) const {
+	if (qualified) {
+		NameLookup result;
+		uni::Vector<stduint> visited;
+		if (!CollectNamespaceNames(name, namespace_id, result, visited, true, 0, 0, namespace_only))
+			result.kind = NameKind::LookupFailure;
+		return result;
+	}
+	stduint lookup_namespace = namespace_id;
+	for (;;) {
+		NameLookup result = LookupDirectName(name, lookup_namespace, namespace_only);
+		for (stduint index = 0; index < using_directives.Count(); index++) {
+			const UsingDirective& directive = using_directives.begin()[index];
+			if (!directive.scope_depth && restrict_template_lookup && index >= active_using_lookup_limit)
+				continue;
+			bool active = directive.scope_depth != 0;
+			for (stduint enclosing = namespace_id;; enclosing = namespaces.begin()[enclosing].parent) {
+				if (enclosing == directive.namespace_id) active = true;
+				if (!enclosing) break;
+			}
+			if (!active) continue;
+			uni::Vector<stduint> visited;
+			if (!CollectNamespaceNames(name, directive.target_namespace, result, visited,
+				false, directive.namespace_id, lookup_namespace, namespace_only)) {
+				result.kind = NameKind::LookupFailure;
+				return result;
+			}
+		}
+		if (result.kind != NameKind::None || !lookup_namespace) return result;
+		lookup_namespace = namespaces.begin()[lookup_namespace].parent;
+	}
 }
 
 NameLookup Parser::LookupName(const char* name) const {
@@ -358,12 +654,7 @@ NameLookup Parser::LookupName(const char* name) const {
 			for (stduint index = record.members.Count(); index; index--)
 				if (!StrCompare(record.members.begin()[index - 1].name.reference(), name))
 					return { NameKind::Member, index - 1 };
-	stduint namespace_id = CurrentNamespace();
-	for (;;) {
-		NameLookup found = LookupName(name, namespace_id);
-		if (found.kind != NameKind::None || !namespace_id) return found;
-		namespace_id = namespaces.begin()[namespace_id].parent;
-	}
+	return LookupNamespaceName(name, CurrentNamespace(), false);
 }
 
 bool Parser::AddTypeAlias(const uni::String& name, const Type& type,
@@ -372,12 +663,12 @@ bool Parser::AddTypeAlias(const uni::String& name, const Type& type,
 	bool same_scope = false;
 	if (scope_begins.Count()) {
 		const ScopeFrame& frame = scope_begins[scope_begins.Count() - 1];
-		same_scope = (previous.kind == NameKind::Local && previous.index >= frame.local_begin) ||
+		same_scope = (previous.kind == NameKind::Local && previous.index >= frame.declaration_begin) ||
 			(previous.kind == NameKind::TypeAlias &&
-				type_aliases[previous.index].scope_depth == scope_begins.Count());
+				type_aliases[previous.index].scope_depth >= frame.declaration_depth);
 	}
 	else {
-		previous = LookupName(name.reference(), CurrentNamespace());
+		previous = LookupDirectName(name.reference(), CurrentNamespace());
 		same_scope = previous.kind != NameKind::None;
 		if (FindFunction(name.reference(), CurrentNamespace(), true) >= 0)
 			return Error("typedef name conflicts with function declaration", DiagnosticStage::Semantic);
@@ -428,6 +719,58 @@ bool Parser::ParseTypedef() {
 	return Require(";", "expected ';' after typedef declaration");
 }
 
+bool Parser::ParseUsing() {
+	stduint declaration_token = position;
+	if (!Require("using", "expected using declaration")) return false;
+	if (Match("namespace")) {
+		bool qualified = MatchScopeResolution();
+		stduint namespace_id = qualified ? 0 : CurrentNamespace();
+		for (;;) {
+			uni::String component;
+			if (!ReadIdentifier(component, "expected namespace name after using namespace")) return false;
+			NameLookup target_namespace = LookupNamespaceName(component.reference(), namespace_id,
+				qualified, true);
+			if (target_namespace.kind == NameKind::Ambiguous)
+				return Error("ambiguous namespace name", DiagnosticStage::Semantic);
+			if (target_namespace.kind == NameKind::LookupFailure)
+				return Error("not enough memory while looking up namespace", DiagnosticStage::Semantic);
+			if (target_namespace.kind != NameKind::Namespace)
+				return Error("using namespace requires a declared namespace", DiagnosticStage::Semantic);
+			namespace_id = target_namespace.index;
+			if (!MatchScopeResolution()) break;
+			qualified = true;
+		}
+		if (!Require(";", "expected ';' after using namespace")) return false;
+		UsingDirective directive;
+		directive.target_namespace = namespace_id;
+		directive.namespace_id = CurrentNamespace();
+		directive.scope_depth = scope_begins.Count();
+		directive.declaration_token = declaration_token;
+		return using_directives.Append(directive) ? true :
+			Error("not enough memory while recording using namespace", DiagnosticStage::Semantic);
+	}
+	uni::String alias_name;
+	if (!ReadIdentifier(alias_name, "expected type alias name after using")) return false;
+	if (!Match("="))
+		return Error("using-declarations are not supported; expected '=' in type alias", DiagnosticStage::Parser);
+	Type base_type;
+	Declarator declaration;
+	if (!ParseType(base_type) || !ParseDeclarator(base_type, declaration, true)) return false;
+	if (declaration.name.getByteCount())
+		return Error("type alias requires a type-id without a declarator name", DiagnosticStage::Parser);
+	bool pointer_seen = false;
+	for (const TypeLayer& layer : declaration.type.layers) {
+		if (layer.kind == TypeLayerKind::Pointer) pointer_seen = true;
+		else if (layer.kind == TypeLayerKind::Array && !pointer_seen &&
+			(declaration.type.IsVoid() || (declaration.type.kind == TypeKind::Record &&
+			!records[declaration.type.record_id - 1].complete)))
+			return Error("array alias requires a complete element type", DiagnosticStage::Semantic);
+	}
+	if (!Require(";", "expected ';' after type alias")) return false;
+	// C++17 [dcl.typedef]: the alias enters scope only after its defining type-id.
+	return AddTypeAlias(alias_name, declaration.type, declaration_token);
+}
+
 bool Parser::Error(const char* message, DiagnosticStage stage) {
 	if (failed) return false;
 	const frontend_c_preprocessor::Token* token = Current();
@@ -438,7 +781,9 @@ bool Parser::Error(const char* message, DiagnosticStage stage) {
 }
 
 stdint Parser::FindNamespace(const char* name, stduint parent) const {
-	for (stduint index = namespaces.Count(); index; index--) {
+	stduint count = restrict_template_lookup && active_namespace_lookup_limit < namespaces.Count() ?
+		active_namespace_lookup_limit : namespaces.Count();
+	for (stduint index = count; index; index--) {
 		const NamespaceSymbol& symbol = namespaces.begin()[index - 1];
 		if (symbol.parent == parent &&
 			!StrCompare(symbol.name.reference(), name)) return (stdint)(index - 1);
@@ -452,7 +797,7 @@ stduint Parser::CurrentNamespace() const {
 }
 
 bool Parser::EnterNamespace(const uni::String& name) {
-	NameLookup previous = LookupName(name.reference(), CurrentNamespace());
+	NameLookup previous = LookupDirectName(name.reference(), CurrentNamespace());
 	if ((previous.kind != NameKind::None && previous.kind != NameKind::Namespace) ||
 		FindFunction(name.reference(), CurrentNamespace(), true) >= 0)
 		return Error("namespace conflicts with another declaration", DiagnosticStage::Semantic);
@@ -476,8 +821,11 @@ void Parser::LeaveNamespace() {
 }
 
 stdint Parser::FindFunction(const char* name, stduint namespace_id, bool include_hidden) const {
-	for (stduint index = symbols.Count(); index; index--)
+	stduint count = restrict_template_lookup && active_symbol_lookup_limit < symbols.Count() ?
+		active_symbol_lookup_limit : symbols.Count();
+	for (stduint index = count; index; index--)
 		if (!symbols.begin()[index - 1].owner_record_id &&
+			!symbols.begin()[index - 1].is_template_instance &&
 			(symbols.begin()[index - 1].namespace_visible || include_hidden) &&
 			symbols.begin()[index - 1].namespace_id == namespace_id &&
 			!StrCompare(symbols.begin()[index - 1].source_name.reference(), name))
@@ -490,8 +838,22 @@ stdint Parser::FindFunction(const char* name) const {
 	return found.kind == NameKind::Function ? (stdint)found.index : -1;
 }
 
+stdint Parser::FindFunctionTemplate(const char* name, stduint namespace_id) const {
+	stduint count = restrict_template_lookup && active_template_lookup_limit < function_templates.Count() ?
+		active_template_lookup_limit : function_templates.Count();
+	for (stduint index = count; index; index--) {
+		const FunctionTemplateSymbol& function_template = function_templates.begin()[index - 1];
+		if (function_template.namespace_id == namespace_id &&
+			!StrCompare(function_template.source_name.reference(), name))
+			return (stdint)(index - 1);
+	}
+	return -1;
+}
+
 stdint Parser::FindObject(const char* name, stduint namespace_id) const {
-	for (stduint index = objects.Count(); index; index--)
+	stduint count = restrict_template_lookup && active_object_lookup_limit < objects.Count() ?
+		active_object_lookup_limit : objects.Count();
+	for (stduint index = count; index; index--)
 		if (objects.begin()[index - 1].namespace_id == namespace_id &&
 			!StrCompare(objects.begin()[index - 1].source_name.reference(), name))
 			return (stdint)(index - 1);
@@ -512,6 +874,9 @@ bool Parser::EnterScope() {
 	ScopeFrame frame;
 	frame.local_begin = locals.Count();
 	frame.alias_begin = type_aliases.Count();
+	frame.using_begin = using_directives.Count();
+	frame.declaration_begin = frame.local_begin;
+	frame.declaration_depth = scope_begins.Count() + 1;
 	return scope_begins.Append(frame) ? true :
 		Error("not enough memory while entering scope", DiagnosticStage::Semantic);
 }
@@ -523,34 +888,38 @@ void Parser::LeaveScope() {
 		locals.Remove(frame.local_begin, locals.Count() - frame.local_begin);
 	if (type_aliases.Count() > frame.alias_begin)
 		type_aliases.Remove(frame.alias_begin, type_aliases.Count() - frame.alias_begin);
+	if (using_directives.Count() > frame.using_begin)
+		using_directives.Remove(frame.using_begin, using_directives.Count() - frame.using_begin);
 	scope_begins.Remove(scope_begins.Count() - 1);
 }
 
 bool Parser::DeclareLocal(const uni::String& name, const Type& type,
-	clover::Value& address) {
+	ExpressionReference& address) {
 	if (!CheckObjectType(type)) return false;
 	stduint scope_begin = scope_begins.Count() ?
-		scope_begins[scope_begins.Count() - 1].local_begin : 0;
+		scope_begins[scope_begins.Count() - 1].declaration_begin : 0;
 	NameLookup previous = LookupName(name.reference());
 	if (previous.kind == NameKind::TypeAlias &&
-		type_aliases[previous.index].scope_depth == scope_begins.Count())
+		scope_begins.Count() && type_aliases[previous.index].scope_depth >=
+			scope_begins[scope_begins.Count() - 1].declaration_depth)
 		return Error("local variable conflicts with typedef name", DiagnosticStage::Semantic);
 	for (stduint index = scope_begin; index < locals.Count(); index++)
 		if (!StrCompare(locals[index].name.reference(), name.reference()))
 			return Error("redefinition of local variable", DiagnosticStage::Semantic);
 
-	clover::Instruction instruction;
-	instruction.opcode = clover::Opcode::Local;
-	instruction.object_type = CloverObjectType(type);
-	instruction.type = instruction.object_type.IsScalar() ?
-		instruction.object_type.scalar : clover::Type::I8;
+	AnalyzedNode instruction;
+	instruction.source_token = position;
+	instruction.kind = SyntaxKind::Local;
+	instruction.source_type = type;
+	instruction.type = type.IsArray() || type.IsRecord() ?
+		clover::Type::I8 : ValueType(type);
 	instruction.has_object_type = true;
 	instruction.has_result = true;
 	instruction.result = NewValue(clover::Type::Ptr);
 	instruction.immediate = 1;
 	instruction.alignment = TypeAlignmentBytes(type);
 	instruction.name = name;
-	if (!CurrentBlock().instructions.Append(instruction))
+	if (!CurrentBlock().nodes.Append(instruction))
 		return Error("not enough memory while declaring local variable",
 			DiagnosticStage::Lowering);
 
@@ -564,62 +933,15 @@ bool Parser::DeclareLocal(const uni::String& name, const Type& type,
 			DiagnosticStage::Lowering);
 }
 
-clover::BasicBlock& Parser::CurrentBlock() {
+AnalyzedBlock& Parser::CurrentBlock() {
 	return function.blocks[current_block];
 }
 
-bool Parser::BlockTerminated() const {
-	const clover::BasicBlock& block = function.blocks.begin()[current_block];
-	if (!block.instructions.Count()) return false;
-	clover::Opcode opcode =
-		block.instructions.begin()[block.instructions.Count() - 1].opcode;
-	return opcode == clover::Opcode::Jmp || opcode == clover::Opcode::Ret;
-}
-
-stduint Parser::NewBlock(const char* prefix) {
-	clover::BasicBlock block;
-	block.name = prefix;
-	block.name << '.';
-	char digits[16];
-	stduint count = 0;
-	unsigned value = next_block++;
-	do {
-		digits[count++] = (char)('0' + value % 10);
-		value /= 10;
-	} while (value);
-	while (count) block.name << digits[--count];
-	function.blocks.Append(block);
-	return function.blocks.Count() - 1;
-}
-
-clover::Value Parser::NewValue(clover::Type type) {
-	clover::Value value;
+ExpressionReference Parser::NewValue(clover::Type type) {
+	ExpressionReference value;
 	value.type = type;
 	value.id = next_value++;
 	return value;
-}
-
-bool Parser::EmitJump(stduint target) {
-	clover::Instruction instruction;
-	instruction.opcode = clover::Opcode::Jmp;
-	instruction.target = function.blocks[target].name;
-	return CurrentBlock().instructions.Append(instruction) ? true :
-		Error("not enough memory while building jump",
-			DiagnosticStage::Lowering);
-}
-
-bool Parser::EmitJump(clover::Value condition,
-	stduint true_target, stduint false_target) {
-	clover::Instruction instruction;
-	instruction.opcode = clover::Opcode::Jmp;
-	instruction.type = clover::Type::I1;
-	instruction.target = function.blocks[true_target].name;
-	instruction.target_false = function.blocks[false_target].name;
-	if (!instruction.operands.Append(condition) ||
-		!CurrentBlock().instructions.Append(instruction))
-		return Error("not enough memory while building conditional jump",
-			DiagnosticStage::Lowering);
-	return true;
 }
 
 bool Parser::ParseType(Type& type) {
@@ -681,11 +1003,33 @@ bool Parser::ParseType(Type& type) {
 		type.is_const = is_const || trailing_const;
 		return true;
 	}
+	const frontend_c_preprocessor::Token* token = Current();
+	if (token && token->kind == frontend_c_preprocessor::TokenKind::Identifier)
+		for (stduint index = 0; index < active_template_parameters.Count(); index++) {
+			const TemplateParameterSymbol& parameter = active_template_parameters.begin()[index];
+			if (StrCompare(parameter.name.reference(), token->spelling.reference())) continue;
+			bool prefix_const = type.is_const;
+			position++;
+			bool trailing_const = Match("const");
+			if (prefix_const && trailing_const) return Error("duplicate const qualifier");
+			if (active_template_arguments.Count() == active_template_parameters.Count())
+				type = active_template_arguments.begin()[index];
+			else {
+				type.kind = TypeKind::TemplateParameter;
+				type.template_parameter_id = parameter.id;
+			}
+			if (prefix_const || trailing_const) type.AddConst();
+			return true;
+		}
 	QualifiedName name;
 	if (!ReadQualifiedName(name)) return false;
 	NameLookup found = name.explicitly_qualified ?
 		LookupName(name.source_name.reference(), name.namespace_id) :
 		LookupName(name.source_name.reference());
+	if (found.kind == NameKind::Ambiguous)
+		return Error("ambiguous type name", DiagnosticStage::Semantic);
+	if (found.kind == NameKind::LookupFailure)
+		return Error("not enough memory while looking up type", DiagnosticStage::Semantic);
 	bool is_const = type.is_const;
 	if (found.kind == NameKind::TypeAlias) {
 		type = type_aliases[found.index].type;
@@ -708,6 +1052,7 @@ bool Parser::ParseType(Type& type) {
 stduint Parser::InternFunctionType(const FunctionType& signature) {
 	FunctionType normalized = signature;
 	for (Type& parameter : normalized.parameter_types) {
+		if (parameter.IsReference()) continue;
 		if (parameter.IsPointer()) parameter.layers[parameter.layers.Count() - 1].is_const = false;
 		else parameter.is_const = false;
 	}
@@ -737,7 +1082,7 @@ const FunctionType* Parser::FunctionSignature(const Type& type) const {
 }
 
 bool Parser::ParseDeclaratorLayers(uni::Vector<DeclaratorLayer>& layers,
-	uni::String& name, bool allow_unnamed, unsigned depth) {
+	uni::String& name, bool allow_unnamed, bool& reference, unsigned depth) {
 	if (depth >= 128) return Error("declarator nesting is too deep");
 	uni::Vector<DeclaratorLayer> pointers;
 	while (Match("*")) {
@@ -748,8 +1093,12 @@ bool Parser::ParseDeclaratorLayers(uni::Vector<DeclaratorLayer>& layers,
 			return Error("not enough memory while parsing pointer type",
 				DiagnosticStage::Semantic);
 	}
-	if (Is("&") || Is("&&"))
-		return Error("reference declarators are not supported", DiagnosticStage::Semantic);
+	if (Match("&&"))
+		return Error("rvalue reference declarators are not supported", DiagnosticStage::Semantic);
+	if (Match("&")) {
+		if (reference) return Error("duplicate reference declarator", DiagnosticStage::Semantic);
+		reference = true;
+	}
 	bool grouped = false;
 	if (Is("(")) {
 		stduint opening = position;
@@ -757,7 +1106,7 @@ bool Parser::ParseDeclaratorLayers(uni::Vector<DeclaratorLayer>& layers,
 		grouped = !allow_unnamed || Is("*") || Is("(") || Is("&") ||
 			(Current() && Current()->kind == frontend_c_preprocessor::TokenKind::Identifier && !IsTypeStart());
 		if (grouped) {
-			if (!ParseDeclaratorLayers(layers, name, allow_unnamed, depth + 1) ||
+			if (!ParseDeclaratorLayers(layers, name, allow_unnamed, reference, depth + 1) ||
 				!Require(")", "expected ')' after parenthesized declarator")) return false;
 		}
 		else position = opening;
@@ -772,22 +1121,10 @@ bool Parser::ParseDeclaratorLayers(uni::Vector<DeclaratorLayer>& layers,
 		if (Match("[")) {
 			suffix.type.kind = TypeLayerKind::Array;
 			if (!Is("]")) {
-				const frontend_c_preprocessor::Token* bound = Current();
-				if (!bound || bound->kind != frontend_c_preprocessor::TokenKind::PPNumber)
-					return Error("array bound must be a positive integer constant", DiagnosticStage::Semantic);
-				const char* text = bound->spelling.reference();
-				stduint count = 0;
-				for (; *text; text++) {
-					if (!ascii_isdigit((unsigned char)*text))
-						return Error("array bound must be a decimal integer constant", DiagnosticStage::Semantic);
-					unsigned digit = (unsigned)(*text - '0');
-					if (count > (stduint(-1) - digit) / 10)
-						return Error("array bound is too large", DiagnosticStage::Semantic);
-					count = count * 10 + digit;
-				}
-				position++;
-				if (!count) return Error("array bound must be greater than zero", DiagnosticStage::Semantic);
-				suffix.type.array_count = count;
+				Value bound;
+				ConstantValue count;
+				if (!ParseConstantInitializer(Type(), bound, count, true, true)) return false;
+				suffix.type.array_count = (stduint)count.bits;
 			}
 			else if (!allow_unnamed)
 				return Error("unspecified array bounds are only supported in parameters", DiagnosticStage::Semantic);
@@ -813,12 +1150,17 @@ bool Parser::ParseDeclarator(const Type& base_type, Declarator& declaration,
 	declaration = Declarator();
 	// Collect layers from the declared name outward, then apply them to the base in reverse.
 	uni::Vector<DeclaratorLayer> layers;
-	if (!ParseDeclaratorLayers(layers, declaration.name, allow_unnamed, depth)) return false;
+	bool reference = false;
+	if (!ParseDeclaratorLayers(layers, declaration.name, allow_unnamed, reference, depth)) return false;
 	if (layers.Count() > 128 || base_type.layers.Count() > 128 - layers.Count())
 		return Error("declared type has too many derived layers", DiagnosticStage::Semantic);
 	declaration.type = base_type;
 	for (stduint index = layers.Count(); index; index--) {
 		const DeclaratorLayer& layer = layers[index - 1];
+		if (declaration.type.IsReference())
+			return Error(layer.type.kind == TypeLayerKind::Function ?
+				"reference return types are not supported" : "cannot form a pointer or array to a reference",
+				DiagnosticStage::Semantic);
 		if (layer.type.kind == TypeLayerKind::Function &&
 			(declaration.type.IsArray() || declaration.type.IsFunction()))
 			return Error("function cannot return an array or function type", DiagnosticStage::Semantic);
@@ -834,6 +1176,12 @@ bool Parser::ParseDeclarator(const Type& base_type, Declarator& declaration,
 		}
 		if (!declaration.type.layers.Append(layer.type)) return Error("not enough memory while forming declared type");
 	}
+	declaration.type.is_reference = reference || base_type.is_reference;
+	if (declaration.type.IsReference() && declaration.type.IsVoid())
+		return Error("cannot form a reference to void", DiagnosticStage::Semantic);
+	if (declaration.type.IsReference() && (declaration.type.IsArray() || declaration.type.IsFunction()))
+		return Error("references to arrays and functions are not supported",
+			DiagnosticStage::Semantic);
 	if (declaration.type.IsFunction() && layers.Count() && layers[0].type.kind == TypeLayerKind::Function) {
 		declaration.has_parameter_list = true;
 		declaration.parameter_names = layers[0].parameter_names;
@@ -866,6 +1214,12 @@ bool Parser::ParseParameters(uni::Vector<uni::String>& names,
 					return Error("void must be the only parameter");
 				return Require(")", "expected ')' after void parameter");
 			}
+			if (type.IsReference()) {
+				Type referred;
+				if (!type.RemoveReference(referred) || !CheckObjectType(referred))
+					return Error("reference parameter requires a complete object type",
+						DiagnosticStage::Semantic);
+			}
 			// C++17 [dcl.fct]: array and function parameters adjust to pointers.
 			if (type.IsArray()) {
 				Type element;
@@ -897,7 +1251,8 @@ bool Parser::ParseParameters(uni::Vector<uni::String>& names,
 }
 
 bool Parser::AddSymbol(const uni::String& name, const Type& type,
-	stduint& symbol_index, bool namespace_visible) {
+	stduint& symbol_index, bool namespace_visible,
+	const DeclarationSpecifiers& specifiers) {
 	Type return_type;
 	const FunctionType* signature = FunctionSignature(type);
 	if (!signature || !type.RemoveFunction(return_type)) return Error("invalid function type", DiagnosticStage::Semantic);
@@ -909,31 +1264,45 @@ bool Parser::AddSymbol(const uni::String& name, const Type& type,
 			return Error("record parameters are not supported", DiagnosticStage::Semantic);
 	stduint namespace_id = CurrentNamespace();
 	if (!current_method_owner &&
-		LookupName(name.reference(), namespace_id).kind == NameKind::TypeAlias)
+		LookupDirectName(name.reference(), namespace_id).kind == NameKind::TypeAlias)
 		return Error("function conflicts with typedef name", DiagnosticStage::Semantic);
 	if (!current_method_owner && (FindObject(name.reference(), namespace_id) >= 0 ||
 		FindNamespace(name.reference(), namespace_id) >= 0))
 		return Error("function conflicts with another declaration", DiagnosticStage::Semantic);
-	stdint previous = -1;
-	for (stduint index = symbols.Count(); index; index--)
-		if (symbols.begin()[index - 1].namespace_id == namespace_id &&
-			symbols.begin()[index - 1].owner_record_id == current_method_owner &&
-			!StrCompare(symbols.begin()[index - 1].source_name.reference(),
-				name.reference())) {
-			previous = (stdint)(index - 1);
-			break;
-		}
-	if (previous >= 0) {
-		FunctionSymbol& symbol = symbols[(stduint)previous];
-		if (symbol.language_linkage != (current_method_owner ?
+	for (stduint index = symbols.Count(); index; index--) {
+		FunctionSymbol& previous = symbols[index - 1];
+		if (previous.is_template_instance) continue;
+		if (previous.namespace_id != namespace_id ||
+			previous.owner_record_id != current_method_owner ||
+			StrCompare(previous.source_name.reference(), name.reference())) continue;
+		if (previous.language_linkage != (current_method_owner ?
 			LanguageLinkage::Cpp : current_linkage))
 			return Error("conflicting language linkage for function declaration",
 				DiagnosticStage::Semantic);
-		if (!symbol.type.IsSame(type))
+		if (!current_method_owner && !previous.is_static && specifiers.is_static)
+			return Error("conflicting static function declaration",
+				DiagnosticStage::Semantic);
+		if (current_method_owner && specifiers.is_static &&
+			!previous.is_static_member)
+			return Error("conflicting static member function declaration",
+				DiagnosticStage::Semantic);
+		if (current_method_owner &&
+			records[current_method_owner - 1].being_defined &&
+			previous.is_static_member != specifiers.is_static)
+			return Error("conflicting static member function declaration",
+				DiagnosticStage::Semantic);
+		if (previous.type.IsSame(type)) {
+			// C++17 [dcl.constexpr]: every declaration must carry the same constexpr specifier.
+			if (previous.is_constexpr != specifiers.is_constexpr)
+				return Error("conflicting constexpr function declaration", DiagnosticStage::Semantic);
+			if (namespace_visible) previous.namespace_visible = true;
+			previous.is_inline = previous.is_inline || specifiers.is_inline || specifiers.is_constexpr;
+			symbol_index = index - 1;
+			return true;
+		}
+		if (current_method_owner || current_linkage == LanguageLinkage::C ||
+			previous.language_linkage == LanguageLinkage::C)
 			return Error("conflicting function declaration", DiagnosticStage::Semantic);
-		if (namespace_visible) symbol.namespace_visible = true;
-		symbol_index = (stduint)previous;
-		return true;
 	}
 
 	FunctionSymbol symbol;
@@ -946,6 +1315,13 @@ bool Parser::AddSymbol(const uni::String& name, const Type& type,
 		NameMangleStyle::None : NameMangleStyle::Itanium;
 	symbol.type = type;
 	symbol.namespace_id = namespace_id;
+	symbol.is_static = specifiers.is_static && !current_method_owner;
+	symbol.is_static_member = specifiers.is_static && current_method_owner;
+	symbol.is_inline = specifiers.is_inline || specifiers.is_constexpr;
+	symbol.is_constexpr = specifiers.is_constexpr;
+	if (symbol.is_constexpr && !namespace_id && !current_method_owner &&
+		!StrCompare(name.reference(), "main"))
+		return Error("main cannot be constexpr", DiagnosticStage::Semantic);
 	symbol.owner_record_id = current_method_owner;
 	if (current_method_owner)
 		symbol.access = records.begin()[current_method_owner - 1].kind == RecordKind::Class ?
@@ -968,32 +1344,6 @@ bool Parser::AddSymbol(const uni::String& name, const Type& type,
 			return Error("function linkage name conflicts with an object",
 				DiagnosticStage::Semantic);
 
-	clover::Function declaration;
-	declaration.name = symbol.linkage_name;
-	declaration.return_type = ValueType(ABIType(return_type));
-	declaration.is_variadic = signature->is_variadic;
-	declaration.is_declaration = true;
-	if (symbol.owner_record_id) {
-		clover::Parameter parameter;
-		parameter.name = "this";
-		parameter.value.type = clover::Type::Ptr;
-		parameter.value.id = 0;
-		if (!declaration.parameters.Append(parameter))
-			return Error("not enough memory while declaring this parameter",
-				DiagnosticStage::Lowering);
-	}
-	for (stduint index = 0; index < parameter_types.Count(); index++) {
-		clover::Parameter parameter;
-		parameter.value.type = ValueType(ABIType(parameter_types.begin()[index]));
-		parameter.value.id = (unsigned)(index + (symbol.owner_record_id ? 1 : 0));
-		if (!declaration.parameters.Append(parameter))
-			return Error("not enough memory while declaring function",
-				DiagnosticStage::Lowering);
-	}
-	if (!generated.functions.Append(declaration))
-		return Error("not enough memory while declaring function",
-			DiagnosticStage::Lowering);
-	symbol.module_index = generated.functions.Count() - 1;
 	if (!symbols.Append(symbol))
 		return Error("not enough memory while recording function",
 			DiagnosticStage::Semantic);
@@ -1003,14 +1353,19 @@ bool Parser::AddSymbol(const uni::String& name, const Type& type,
 
 bool Parser::AddObject(const uni::String& name, const Type& type,
 	stdsint initializer, const uni::String& initializer_symbol,
-	stduint& object_index, stdsint initializer_high) {
+	stduint& object_index, stdsint initializer_high,
+	const DeclarationSpecifiers& specifiers) {
 	if (!CheckObjectType(type)) return false;
+	if (type.IsReference())
+		return Error("namespace-scope references are not supported",
+			DiagnosticStage::Semantic);
 	stduint namespace_id = CurrentNamespace();
-	if (LookupName(name.reference(), namespace_id).kind == NameKind::TypeAlias)
+	if (LookupDirectName(name.reference(), namespace_id).kind == NameKind::TypeAlias)
 		return Error("object conflicts with typedef name", DiagnosticStage::Semantic);
 	if (FindObject(name.reference(), namespace_id) >= 0)
 		return Error("redefinition of global object", DiagnosticStage::Semantic);
 	if (FindFunction(name.reference(), namespace_id, true) >= 0 ||
+		FindFunctionTemplate(name.reference(), namespace_id) >= 0 ||
 		FindNamespace(name.reference(), namespace_id) >= 0)
 		return Error("object conflicts with another declaration", DiagnosticStage::Semantic);
 	ObjectSymbol symbol;
@@ -1020,6 +1375,9 @@ bool Parser::AddObject(const uni::String& name, const Type& type,
 		NameMangleStyle::None : NameMangleStyle::Itanium;
 	symbol.type = type;
 	symbol.namespace_id = namespace_id;
+	// Namespace constexpr objects have internal linkage unless explicitly made external.
+	symbol.is_static = specifiers.is_static || specifiers.is_constexpr;
+	symbol.is_constexpr = specifiers.is_constexpr;
 	if (!BuildObjectLinkageName(symbol.source_name, symbol.name_mangle_style,
 		namespaces, symbol.namespace_id, symbol.linkage_name))
 		return Error("unsupported object name mangling", DiagnosticStage::Semantic);
@@ -1033,18 +1391,13 @@ bool Parser::AddObject(const uni::String& name, const Type& type,
 			symbol.linkage_name.reference()))
 			return Error("duplicate object linkage name",
 				DiagnosticStage::Semantic);
-	clover::Global global;
-	global.name = symbol.linkage_name;
-	global.type = CloverObjectType(type);
-	global.alignment = TypeAlignmentBytes(type);
+	AnalyzedGlobal global;
 	global.initializer = initializer;
 	global.initializer_high = initializer_high;
 	global.initializer_symbol = initializer_symbol;
-	global.element_count = 1;
-	if (!generated.globals.Append(global))
-		return Error("not enough memory while declaring global object",
-			DiagnosticStage::Lowering);
-	symbol.module_index = generated.globals.Count() - 1;
+	if (!analyzed_globals.Append(global))
+		return Error("not enough memory while recording global object",
+			DiagnosticStage::Semantic);
 	symbol.is_defined = true;
 	if (!objects.Append(symbol))
 		return Error("not enough memory while recording global object",
@@ -1055,17 +1408,33 @@ bool Parser::AddObject(const uni::String& name, const Type& type,
 
 bool Parser::BindParameters(const uni::Vector<uni::String>& names,
 	const uni::Vector<Type>& types) {
-	stduint parameter_offset = active_method_owner ? 1 : 0;
+	stduint parameter_offset = active_method_owner && !active_method_is_static ? 1 : 0;
 	for (stduint index = 0; index < names.Count(); index++) {
-		clover::Parameter parameter;
+		AnalyzedParameter parameter;
 		parameter.name = names.begin()[index];
+		parameter.source_type = types.begin()[index];
 		parameter.value = NewValue(ValueType(ABIType(types.begin()[index])));
 		if (!function.parameters.Append(parameter))
 			return Error("not enough memory while binding function parameters",
 				DiagnosticStage::Lowering);
+		if (types.begin()[index].IsReference()) {
+			Type referred;
+			if (!types.begin()[index].RemoveReference(referred))
+				return Error("invalid reference parameter type", DiagnosticStage::Lowering);
+			Local local;
+			local.name = names.begin()[index];
+			local.type = referred;
+			local.address = parameter.value;
+			local.alignment = TypeAlignmentBytes(referred);
+			if (!locals.Append(local))
+				return Error("not enough memory while recording reference parameter",
+					DiagnosticStage::Lowering);
+			continue;
+		}
 	}
 	for (stduint index = 0; index < names.Count(); index++) {
-		clover::Value address;
+		if (types.begin()[index].IsReference()) continue;
+		ExpressionReference address;
 		if (!DeclareLocal(names.begin()[index], types.begin()[index], address))
 			return false;
 		Value source;
@@ -1088,7 +1457,6 @@ bool Parser::ParseFunction(const Declarator& declaration) {
 	const uni::String& name = declaration.name;
 	Type return_type;
 	if (!type.RemoveFunction(return_type)) return Error("expected a function type");
-	FunctionType signature = *FunctionSignature(type);
 	bool definition = Is("{");
 	if (!definition && !Is(";") && !Is(",")) return Error("expected ';', ',' or function body");
 	if (definition) {
@@ -1098,32 +1466,33 @@ bool Parser::ParseFunction(const Declarator& declaration) {
 			if (!parameter.getByteCount()) return Error("function definition requires parameter names");
 	}
 	stduint symbol_index;
-	if (!AddSymbol(name, type, symbol_index)) return false;
+	if (active_template_instance_symbol != stduint(-1))
+		symbol_index = active_template_instance_symbol;
+	else if (!AddSymbol(name, type, symbol_index, true,
+		declaration.specifiers)) return false;
+	if (symbol_index >= symbols.Count() || !symbols[symbol_index].type.IsSame(type))
+		return Error("invalid instantiated function signature", DiagnosticStage::Semantic);
 	if (!definition) return true;
 	if (symbols[symbol_index].is_defined)
 		return Error("redefinition of function", DiagnosticStage::Semantic);
 	symbols[symbol_index].is_defined = true;
-	stduint module_index = symbols[symbol_index].module_index;
-
-	function = clover::Function();
-	function.name = symbols[symbol_index].linkage_name;
-	function.return_type = ValueType(ABIType(return_type));
-	function.is_variadic = signature.is_variadic;
+	function = AnalyzedFunction();
+	function.symbol_index = symbol_index;
+	loop_depth = 0;
 	current_return_type = return_type;
 	active_method_owner = symbols[symbol_index].owner_record_id;
+	active_method_is_static = symbols[symbol_index].is_static_member;
 	locals.Clear();
 	scope_begins.Clear();
 	next_value = 0;
-	next_block = 0;
-	clover::BasicBlock entry;
-	entry.name = "entry";
+	AnalyzedBlock entry;
 	if (!function.blocks.Append(entry))
 		return Error("not enough memory while starting function",
 			DiagnosticStage::Lowering);
 	current_block = 0;
 	if (!EnterScope()) return false;
-	if (active_method_owner) {
-		clover::Parameter parameter;
+	if (active_method_owner && !active_method_is_static) {
+		AnalyzedParameter parameter;
 		parameter.name = "this";
 		parameter.value = NewValue(clover::Type::Ptr);
 		parameter.value.id = 0;
@@ -1133,8 +1502,9 @@ bool Parser::ParseFunction(const Declarator& declaration) {
 		this_type.kind = TypeKind::Record;
 		this_type.record_id = active_method_owner;
 		if (!this_type.AddPointer()) return Error("not enough memory while forming this type");
+		function.parameters[0].source_type = this_type;
 		uni::String this_name = "this";
-		clover::Value this_address;
+		ExpressionReference this_address;
 		if (!DeclareLocal(this_name, this_type, this_address)) return false;
 		Value source;
 		source.type = this_type;
@@ -1151,23 +1521,77 @@ bool Parser::ParseFunction(const Declarator& declaration) {
 	if (!BindParameters(declaration.parameter_names, declaration.parameter_types) ||
 		!ParseBlock(false)) return false;
 	LeaveScope();
-	generated.functions[module_index] = function;
+	function.value_count = next_value;
+	if (!analyzed_functions.Append(function))
+		return Error("not enough memory while recording analyzed function",
+			DiagnosticStage::Semantic);
 	active_method_owner = 0;
+	active_method_is_static = false;
 	return true;
 }
 
 bool Parser::ParseGlobalObject(const Declarator& declaration) {
-	const Type& type = declaration.type;
+	Type type = declaration.type;
+	if (!ApplyConstexprObject(type, declaration.specifiers)) return false;
 	const uni::String& current_name = declaration.name;
 	stdsint initializer = 0, initializer_high = 0;
 	uni::String initializer_symbol;
+	uni::Vector<clover::GlobalInitializerFragment> initializer_fragments;
+	ConstantValue constexpr_value;
 	bool has_initializer = Match("=");
 	if (type.IsArray() && has_initializer)
 		return Error("array initialization is not supported yet",
 			DiagnosticStage::Semantic);
 	if (type.IsRecord()) {
-		if (has_initializer || Is("{"))
-			return Error("record global initializers are not supported", DiagnosticStage::Semantic);
+		bool list_initializer = Is("{");
+		if (has_initializer && !list_initializer)
+			return Error("record copy initialization is not supported",
+				DiagnosticStage::Semantic);
+		if (list_initializer) {
+			const RecordSymbol& record = records[type.record_id - 1];
+			if (record.kind == RecordKind::Union)
+				return Error("union aggregate initialization is not supported",
+					DiagnosticStage::Semantic);
+			for (const RecordMember& member : record.members)
+				if (member.access != MemberAccess::Public ||
+					(!member.type.IsArithmetic() && !member.type.IsPointer()))
+					return Error("aggregate initialization requires public scalar members",
+						DiagnosticStage::Semantic);
+			if (!Require("{", "expected '{' for record aggregate initialization")) return false;
+			stduint member_index = 0;
+			while (!Is("}")) {
+				if (!Current()) return Error("expected '}' after record initializer");
+				if (member_index >= record.members.Count())
+					return Error("too many record initializer elements",
+						DiagnosticStage::Semantic);
+				const RecordMember& member = record.members.begin()[member_index++];
+				Value value;
+				ConstantValue constant;
+				if (!ParseConstantInitializer(member.type, value, constant, true)) return false;
+				clover::GlobalInitializerFragment fragment;
+				fragment.offset = member.offset_bits / target.byte_bits;
+				fragment.type = ValueType(member.type);
+				fragment.initializer = (stdsint)constant.bits;
+				fragment.initializer_high = (stdsint)constant.high_bits;
+				fragment.initializer_symbol = constant.symbol;
+				fragment.initializer_addend = constant.addend;
+				if (!initializer_fragments.Append(fragment))
+					return Error("not enough memory while recording record initializer",
+						DiagnosticStage::Semantic);
+				if (!Match(",")) break;
+				if (Is("}")) break;
+			}
+			if (!Require("}", "expected '}' after record initializer")) return false;
+		}
+		else if (type.IsConst())
+			return Error("const object requires an initializer", DiagnosticStage::Semantic);
+	}
+	else if (has_initializer && declaration.specifiers.is_constexpr) {
+		Value value;
+		if (!ParseConstantInitializer(type, value, constexpr_value, true)) return false;
+		initializer = (stdsint)constexpr_value.bits;
+		initializer_high = (stdsint)constexpr_value.high_bits;
+		initializer_symbol = constexpr_value.symbol;
 	}
 	else if (has_initializer && type.IsPointer()) {
 		bool address_of = Match("&");
@@ -1177,6 +1601,13 @@ bool Parser::ParseGlobalObject(const Declarator& declaration) {
 			NameLookup found = symbol_name.explicitly_qualified ?
 				LookupName(symbol_name.source_name.reference(), symbol_name.namespace_id) :
 				LookupName(symbol_name.source_name.reference());
+			if (found.kind == NameKind::Ambiguous)
+				return Error("ambiguous name in global initializer", DiagnosticStage::Semantic);
+			if (found.kind == NameKind::LookupFailure)
+				return Error("not enough memory while looking up global initializer", DiagnosticStage::Semantic);
+			if (found.function_candidates.Count() > 1 || found.template_candidates.Count())
+				return Error("overloaded function address in global initializer is not supported",
+					DiagnosticStage::Semantic);
 			Type expected;
 			if (found.kind == NameKind::Function) {
 				expected = symbols[found.index].type;
@@ -1243,7 +1674,19 @@ bool Parser::ParseGlobalObject(const Declarator& declaration) {
 		return Error("const object requires an initializer", DiagnosticStage::Semantic);
 	stduint object_index;
 	if (!AddObject(current_name, type, initializer, initializer_symbol,
-		object_index, initializer_high)) return false;
+		object_index, initializer_high, declaration.specifiers)) return false;
+	for (const clover::GlobalInitializerFragment& fragment : initializer_fragments)
+		if (!analyzed_globals[object_index].initializer_fragments.Append(fragment))
+			return Error("not enough memory while recording global record initializer",
+				DiagnosticStage::Semantic);
+	if (declaration.specifiers.is_constexpr) {
+		objects[object_index].constant = constexpr_value;
+		analyzed_globals[object_index].initializer_addend = constexpr_value.addend;
+	}
+	if (type.IsInteger() && type.IsConst() && has_initializer) {
+		objects[object_index].constant.available = true;
+		objects[object_index].constant.bits = (uint64)initializer;
+	}
 	return true;
 }
 
@@ -1268,8 +1711,97 @@ bool Parser::ParseNamespace() {
 	return true;
 }
 
+bool Parser::ParseFunctionTemplate() {
+	if (current_linkage != LanguageLinkage::Cpp || current_method_owner)
+		return Error("function templates require C++ namespace scope",
+			DiagnosticStage::Semantic);
+	if (!Require("template", "expected function template") ||
+		!Require("<", "expected '<' after template")) return false;
+	active_template_parameters.Clear();
+	active_template_arguments.Clear();
+	for (;;) {
+		if (!Match("class") && !Match("typename"))
+			return Error("function template parameters must be types",
+				DiagnosticStage::Semantic);
+		TemplateParameterSymbol parameter;
+		if (!ReadIdentifier(parameter.name, "expected template parameter name")) return false;
+		for (const TemplateParameterSymbol& previous : active_template_parameters)
+			if (!StrCompare(previous.name.reference(), parameter.name.reference()))
+				return Error("duplicate function template parameter",
+					DiagnosticStage::Semantic);
+		parameter.id = active_template_parameters.Count() + 1;
+		if (!active_template_parameters.Append(parameter))
+			return Error("not enough memory while declaring template parameter",
+				DiagnosticStage::Semantic);
+		if (!Match(",")) break;
+	}
+	if (!Require(">", "expected '>' after function template parameters")) return false;
+	if (Is("using")) return Error("alias templates are not supported", DiagnosticStage::Semantic);
+	DeclarationSpecifiers specifiers;
+	if (!ParseDeclarationSpecifiers(specifiers)) return false;
+	Type base_type;
+	Declarator declaration;
+	if (!ParseType(base_type) || !ParseDeclarator(base_type, declaration) ||
+		!declaration.name.getByteCount()) return false;
+	declaration.specifiers = specifiers;
+	if (specifiers.is_static || specifiers.is_inline) {
+		if (!declaration.type.IsFunction())
+			return Error("inline or static template declaration requires a function",
+				DiagnosticStage::Semantic);
+	}
+	NameLookup previous = LookupDirectName(declaration.name.reference(), CurrentNamespace());
+	if (previous.kind == NameKind::TypeAlias || previous.kind == NameKind::Object ||
+		previous.kind == NameKind::Namespace || FindObject(declaration.name.reference(),
+		CurrentNamespace()) >= 0)
+		return Error("function template conflicts with another declaration",
+			DiagnosticStage::Semantic);
+	if (!declaration.type.IsFunction() || !declaration.has_parameter_list || !Is("{"))
+		return Error("function template requires a function definition",
+			DiagnosticStage::Semantic);
+	for (const uni::String& parameter_name : declaration.parameter_names)
+		if (!parameter_name.getByteCount())
+			return Error("function template definition requires parameter names",
+				DiagnosticStage::Semantic);
+	stduint body_token = position, depth = 0, closing_token = position;
+	for (; closing_token < tokens.Count(); closing_token++) {
+		const char* spelling = tokens.begin()[closing_token].spelling.reference();
+		if (!StrCompare(spelling, "{")) depth++;
+		else if (!StrCompare(spelling, "}")) {
+			if (!depth) return Error("invalid function template body", DiagnosticStage::Parser);
+			if (!--depth) break;
+		}
+	}
+	if (closing_token >= tokens.Count())
+		return Error("expected '}' after function template body", DiagnosticStage::Parser);
+	FunctionTemplateSymbol function_template;
+	function_template.source_name = declaration.name;
+	function_template.namespace_id = CurrentNamespace();
+	function_template.declaration = declaration;
+	function_template.body_token = body_token;
+	function_template.visible_symbol_count = symbols.Count();
+	function_template.visible_object_count = objects.Count();
+	function_template.visible_template_count = function_templates.Count();
+	function_template.visible_alias_count = type_aliases.Count();
+	function_template.visible_record_count = records.Count();
+	function_template.visible_namespace_count = namespaces.Count();
+	function_template.visible_using_count = using_directives.Count();
+	for (const TemplateParameterSymbol& parameter : active_template_parameters)
+		if (!function_template.parameters.Append(parameter))
+			return Error("not enough memory while recording template parameters",
+				DiagnosticStage::Semantic);
+	if (!function_templates.Append(function_template))
+		return Error("not enough memory while recording function template",
+			DiagnosticStage::Semantic);
+	function_templates[function_templates.Count() - 1].visible_template_count =
+		function_templates.Count();
+	active_template_parameters.Clear();
+	position = closing_token + 1;
+	return true;
+}
+
 bool Parser::ParseExternalDeclaration() {
 	if (Match(";")) return true;
+	if (Is("template")) return ParseFunctionTemplate();
 	if (Is("extern")) {
 		stduint extern_position = position;
 		position++;
@@ -1309,6 +1841,9 @@ bool Parser::ParseExternalDeclaration() {
 	}
 	if (Is("namespace")) return ParseNamespace();
 	if (Is("typedef")) return ParseTypedef();
+	if (Is("using")) return ParseUsing();
+	DeclarationSpecifiers specifiers;
+	if (!ParseDeclarationSpecifiers(specifiers)) return false;
 	Type type;
 	if (!ParseType(type)) return false;
 	if (Current() && Current()->kind == frontend_c_preprocessor::TokenKind::Identifier &&
@@ -1327,6 +1862,7 @@ bool Parser::ParseExternalDeclaration() {
 		current_method_owner = (stduint)owner + 1;
 		Declarator declaration;
 		bool parsed = ParseDeclarator(type, declaration);
+		declaration.specifiers = specifiers;
 		if (parsed && (!declaration.type.IsFunction() || !Is("{")))
 			parsed = Error("out-of-class member declaration requires a function definition",
 				DiagnosticStage::Semantic);
@@ -1334,11 +1870,17 @@ bool Parser::ParseExternalDeclaration() {
 		current_method_owner = previous_owner;
 		return parsed;
 	}
-	if (type.IsRecord() && Match(";")) return true;
+	if (type.IsRecord() && Match(";")) {
+		if (specifiers.is_static || specifiers.is_inline || specifiers.is_constexpr)
+			return Error("declaration specifier requires a function or object declarator",
+				DiagnosticStage::Semantic);
+		return true;
+	}
 	bool first = true;
 	for (;;) {
 		Declarator declaration;
 		if (!ParseDeclarator(type, declaration)) return false;
+		declaration.specifiers = specifiers;
 		if (!declaration.name.getByteCount()) return Error("expected function or object name");
 		if (declaration.type.IsFunction()) {
 			bool definition = Is("{");
@@ -1346,7 +1888,12 @@ bool Parser::ParseExternalDeclaration() {
 			if (!ParseFunction(declaration)) return false;
 			if (definition) return true;
 		}
-		else if (!ParseGlobalObject(declaration)) return false;
+		else {
+			if (specifiers.is_inline)
+				return Error("inline specifier requires a function declarator",
+					DiagnosticStage::Semantic);
+			if (!ParseGlobalObject(declaration)) return false;
+		}
 		if (!Match(",")) break;
 		first = false;
 	}
@@ -1363,6 +1910,136 @@ bool Parser::ParseTranslationUnit() {
 	if (!namespaces.Append(global) || !namespace_stack.Append(0))
 		return Error("not enough memory while starting translation unit", DiagnosticStage::Semantic);
 	while (Current()) if (!ParseExternalDeclaration()) return false;
+	analysis_complete = !failed;
+	return analysis_complete;
+}
+
+bool Parser::Lower() {
+	if (!analysis_complete || failed)
+		return Error("C++ translation unit must be analyzed before lowering",
+			DiagnosticStage::Lowering);
+	generated = clover::Module();
+	for (stduint index = 0; index < records.Count(); index++)
+		if (records.begin()[index].complete &&
+			!AppendCloverTypeDefinition(index + 1)) return false;
+	for (stduint index = 0; index < analyzed_globals.Count(); index++) {
+		ObjectSymbol& symbol = objects[index];
+		const AnalyzedGlobal& initializer = analyzed_globals.begin()[index];
+		clover::Global global;
+		global.name = symbol.linkage_name;
+		global.type = CloverObjectType(symbol.type);
+		global.alignment = TypeAlignmentBytes(symbol.type);
+		global.is_read_only = symbol.type.IsConst();
+		global.linkage = symbol.is_static ? clover::Linkage::Internal :
+			clover::Linkage::External;
+		global.initializer = initializer.initializer;
+		global.initializer_high = initializer.initializer_high;
+		global.initializer_symbol = initializer.initializer_symbol;
+		global.initializer_addend = initializer.initializer_addend;
+		for (const clover::GlobalInitializerFragment& fragment : initializer.initializer_fragments)
+			if (!global.initializer_fragments.Append(fragment))
+				return Error("not enough memory while lowering global record initializer",
+					DiagnosticStage::Lowering);
+		if (!generated.globals.Append(global))
+			return Error("not enough memory while lowering global object",
+				DiagnosticStage::Lowering);
+		symbol.module_index = generated.globals.Count() - 1;
+	}
+	for (const StaticLocalObject& source : static_locals) {
+		clover::Global global;
+		global.name = source.name;
+		global.type = CloverObjectType(source.type);
+		global.alignment = TypeAlignmentBytes(source.type);
+		global.initializer = source.initializer;
+		global.initializer_high = source.initializer_high;
+		global.initializer_symbol = source.initializer_symbol;
+		global.initializer_addend = source.initializer_addend;
+		global.is_read_only = source.type.IsConst();
+		global.linkage = clover::Linkage::Internal;
+		if (!generated.globals.Append(global))
+			return Error("not enough memory while lowering static local",
+				DiagnosticStage::Lowering);
+	}
+	for (stduint index = 0; index < symbols.Count(); index++) {
+		const FunctionSymbol& symbol = symbols.begin()[index];
+		if (symbol.is_template_instance && !symbol.is_defined) {
+			symbols[index].module_index = stduint(-1);
+			continue;
+		}
+		Type return_type;
+		if (!symbol.type.RemoveFunction(return_type))
+			return Error("invalid analyzed function type", DiagnosticStage::Lowering);
+		const FunctionType* signature = FunctionSignature(symbol.type);
+		if (!signature) return Error("missing analyzed function signature", DiagnosticStage::Lowering);
+		clover::Function declaration;
+		declaration.name = symbol.linkage_name;
+		declaration.return_type = ValueType(ABIType(return_type));
+		declaration.is_variadic = signature->is_variadic;
+		declaration.is_declaration = !symbol.is_defined;
+		declaration.linkage = symbol.is_static ? clover::Linkage::Internal :
+			clover::Linkage::External;
+		if (symbol.is_template_instance || (symbol.is_inline && !symbol.is_static))
+			declaration.binding = clover::SymbolBinding::Weak;
+		if (symbol.owner_record_id && !symbol.is_static_member) {
+			clover::Parameter parameter;
+			parameter.name = "this";
+			parameter.value.type = clover::Type::Ptr;
+			parameter.value.id = 0;
+			if (!declaration.parameters.Append(parameter))
+				return Error("not enough memory while lowering method declaration",
+					DiagnosticStage::Lowering);
+		}
+		for (stduint parameter_index = 0;
+			parameter_index < signature->parameter_types.Count(); parameter_index++) {
+			clover::Parameter parameter;
+			parameter.value.type = ValueType(ABIType(
+				signature->parameter_types.begin()[parameter_index]));
+			parameter.value.id = (unsigned)(parameter_index +
+				(symbol.owner_record_id && !symbol.is_static_member ? 1 : 0));
+			if (!declaration.parameters.Append(parameter))
+				return Error("not enough memory while lowering function declaration",
+					DiagnosticStage::Lowering);
+		}
+		if (!generated.functions.Append(declaration))
+			return Error("not enough memory while lowering function declaration",
+				DiagnosticStage::Lowering);
+		symbols[index].module_index = generated.functions.Count() - 1;
+	}
+	for (const AnalyzedFunction& analyzed : analyzed_functions) {
+		if (analyzed.symbol_index >= symbols.Count())
+			return Error("invalid analyzed function symbol", DiagnosticStage::Lowering);
+		clover::Function& destination = generated.functions[
+			symbols.begin()[analyzed.symbol_index].module_index];
+		uni::Vector<clover::Value> lowered_values;
+		for (unsigned index = 0; index < analyzed.value_count; index++) {
+			clover::Value unused;
+			unused.type = clover::Type::Void;
+			if (!lowered_values.Append(unused))
+				return Error("not enough memory while mapping analyzed values", DiagnosticStage::Lowering);
+		}
+		unsigned next_ir_value = 0;
+		destination.parameters.Clear();
+		for (const AnalyzedParameter& source : analyzed.parameters) {
+			clover::Parameter parameter;
+			parameter.name = source.name;
+			parameter.value.type = source.value.type;
+			parameter.value.id = next_ir_value++;
+			if (source.value.id >= lowered_values.Count())
+				return Error("invalid analyzed parameter value", DiagnosticStage::Lowering);
+			lowered_values[source.value.id] = parameter.value;
+			if (!destination.parameters.Append(parameter))
+				return Error("not enough memory while lowering function parameters",
+					DiagnosticStage::Lowering);
+		}
+		clover::BasicBlock entry;
+		entry.name = "entry";
+		if (!destination.blocks.Append(entry))
+			return Error("not enough memory while lowering function entry",
+				DiagnosticStage::Lowering);
+		stduint destination_block = 0;
+		if (!LowerBlock(analyzed, 0, destination, destination_block,
+			lowered_values, next_ir_value)) return false;
+	}
 	return !failed;
 }
 

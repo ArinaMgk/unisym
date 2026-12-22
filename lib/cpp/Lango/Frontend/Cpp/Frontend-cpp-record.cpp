@@ -100,7 +100,9 @@ bool Type::CanConvertPointerTo(const Type& destination) const {
 }
 
 stdint Parser::FindRecord(const char* name, stduint namespace_id) const {
-	for (stduint index = records.Count(); index; index--) {
+	stduint count = restrict_template_lookup && active_record_lookup_limit < records.Count() ?
+		active_record_lookup_limit : records.Count();
+	for (stduint index = count; index; index--) {
 		const RecordSymbol& record = records.begin()[index - 1];
 		if (record.namespace_id == namespace_id &&
 			!StrCompare(record.source_name.reference(), name)) return (stdint)(index - 1);
@@ -119,6 +121,10 @@ bool Parser::IsTypeStart() {
 		Is("float") || Is("double") || Is("struct") ||
 		Is("class") || Is("union"))
 		return true;
+	if (Current() && Current()->kind == frontend_c_preprocessor::TokenKind::Identifier)
+		for (const TemplateParameterSymbol& parameter : active_template_parameters)
+			if (!StrCompare(parameter.name.reference(), Current()->spelling.reference()))
+				return true;
 	stduint saved_position = position;
 	bool qualified = MatchScopeResolution();
 	stduint namespace_id = qualified ? 0 : CurrentNamespace();
@@ -133,10 +139,15 @@ bool Parser::IsTypeStart() {
 			NameLookup result = qualified ? LookupName(component.reference(), namespace_id) :
 				LookupName(component.reference());
 			found = result.kind == NameKind::TypeAlias || result.kind == NameKind::Record;
+			if (result.kind == NameKind::Ambiguous || result.kind == NameKind::LookupFailure) found = true;
 			break;
 		}
 		NameLookup qualifier = first && !qualified ? LookupName(component.reference()) :
 			LookupName(component.reference(), namespace_id);
+		if (qualifier.kind == NameKind::Ambiguous || qualifier.kind == NameKind::LookupFailure) {
+			found = true;
+			break;
+		}
 		if (qualifier.kind != NameKind::Namespace) break;
 		namespace_id = qualifier.index;
 		qualified = true;
@@ -201,6 +212,7 @@ clover::TypeReference Parser::CloverObjectType(const Type& type) const {
 }
 
 stduint Parser::TypeSizeBits(const Type& type) const {
+	if (type.IsReference()) return target.pointer_bits;
 	stduint size = 0;
 	if (type.kind == TypeKind::Int)
 		size = frontend_c_detail::IntegerTypeBits(type.CArithmeticType(), data_layout);
@@ -229,6 +241,7 @@ stduint Parser::TypeSizeBits(const Type& type) const {
 }
 
 stduint Parser::TypeAlignmentBytes(const Type& type) const {
+	if (type.IsReference()) return target.pointer_bits / target.byte_bits;
 	stduint alignment = 0;
 	if (type.kind == TypeKind::Int) {
 		switch (type.integer_rank) {
@@ -257,6 +270,7 @@ stduint Parser::TypeAlignmentBytes(const Type& type) const {
 }
 
 clover::Type Parser::ValueType(const Type& type) const {
+	if (type.IsReference()) return clover::Type::Ptr;
 	if (type.IsPointer()) return clover::Type::Ptr;
 	if (type.layers.Count()) return clover::Type::Void;
 	if (type.kind == TypeKind::Int) {
@@ -275,6 +289,11 @@ clover::Type Parser::ValueType(const Type& type) const {
 }
 
 Type Parser::ABIType(const Type& type) const {
+	if (type.IsReference()) {
+		Type referred;
+		if (!type.RemoveReference(referred) || !referred.AddPointer()) return Type();
+		return referred;
+	}
 	if (!type.IsInteger() ||
 		frontend_c_detail::IntegerTypeBits(type.CArithmeticType(), data_layout) >= data_layout.int_bits)
 		return type;
@@ -297,7 +316,12 @@ bool Parser::ParseRecordDefinition(Type& type) {
 	if (!ReadQualifiedName(name)) return false;
 	NameLookup visible = name.explicitly_qualified ?
 		LookupName(name.source_name.reference(), name.namespace_id) :
-		LookupName(name.source_name.reference());
+		(Is("{") || Is(";") ? LookupDirectName(name.source_name.reference(), CurrentNamespace()) :
+		LookupName(name.source_name.reference()));
+	if (visible.kind == NameKind::Ambiguous)
+		return Error("ambiguous record name", DiagnosticStage::Semantic);
+	if (visible.kind == NameKind::LookupFailure)
+		return Error("not enough memory while looking up record", DiagnosticStage::Semantic);
 	if (visible.kind == NameKind::TypeAlias) {
 		const TypeAliasSymbol& alias = type_aliases[visible.index];
 		const Type& alias_type = alias.type;
@@ -310,6 +334,8 @@ bool Parser::ParseRecordDefinition(Type& type) {
 	stdint previous = name.explicitly_qualified ?
 		FindRecord(name.source_name.reference(), name.namespace_id) :
 		FindRecord(name.source_name.reference(), CurrentNamespace());
+	if (!Is("{") && !Is(";") && visible.kind == NameKind::Record)
+		previous = (stdint)visible.index;
 	// An elaborated type specifier can find a class hidden by an ordinary name.
 	if (!name.explicitly_qualified && !Is("{") && !Is(";")) {
 		stduint enclosing = CurrentNamespace();
@@ -353,7 +379,7 @@ bool Parser::ParseRecordDefinition(Type& type) {
 	records[record_id - 1].being_defined = true;
 	if (!ParseRecordMembers(record_id) || !LayoutRecord(record_id)) return false;
 	records[record_id - 1].being_defined = false;
-	return AppendCloverTypeDefinition(record_id);
+	return true;
 }
 
 bool Parser::ParseRecordMembers(stduint record_id) {
@@ -369,23 +395,28 @@ bool Parser::ParseRecordMembers(stduint record_id) {
 			if (!Require(":", "expected ':' after access specifier")) return false;
 			continue;
 		}
-		if (Is("static"))
-			return Error("static data members are not supported", DiagnosticStage::Semantic);
+		DeclarationSpecifiers specifiers;
+		if (!ParseDeclarationSpecifiers(specifiers)) return false;
 		if (Is("virtual"))
 			return Error("virtual member functions are not supported", DiagnosticStage::Semantic);
 		if (Is("typedef"))
 			return Error("class-scope typedef declarations are not supported", DiagnosticStage::Semantic);
+		if (Is("using"))
+			return Error("class-scope using declarations are not supported", DiagnosticStage::Semantic);
 		Type base_type;
 		if (!ParseType(base_type)) return false;
 		bool method_declaration = false;
+		bool method_definition = false;
 		for (;;) {
 			RecordMember member;
 			member.access = access;
 			Declarator declaration;
 			if (!ParseDeclarator(base_type, declaration)) return false;
+			declaration.specifiers = specifiers;
 			member.type = declaration.type;
 			member.name = declaration.name;
 			if (member.type.IsFunction()) {
+				if (Is("{")) declaration.specifiers.is_inline = true;
 				if (!member.name.getByteCount())
 					return Error("member function requires a name", DiagnosticStage::Semantic);
 				if (Is("const") || Is("volatile") || Is("&") || Is("&&"))
@@ -395,16 +426,35 @@ bool Parser::ParseRecordMembers(stduint record_id) {
 				stduint previous_owner = current_method_owner;
 				current_method_owner = record_id;
 				stduint symbol_index;
-				bool added = AddSymbol(member.name, member.type, symbol_index);
+				bool added = AddSymbol(member.name, member.type, symbol_index,
+					true, declaration.specifiers);
 				current_method_owner = previous_owner;
 				if (!added) return false;
 				symbols[symbol_index].access = access;
+				if (Is("{")) {
+					stduint previous_owner = current_method_owner;
+					current_method_owner = record_id;
+					bool defined = ParseFunction(declaration);
+					current_method_owner = previous_owner;
+					if (!defined) return false;
+					method_definition = true;
+				}
 				if (Match(","))
 					return Error("multiple member functions in one declaration are not supported",
 						DiagnosticStage::Semantic);
 				method_declaration = true;
 				break;
 			}
+			if (specifiers.is_static)
+				return Error("static data members are not supported", DiagnosticStage::Semantic);
+			if (specifiers.is_constexpr)
+				return Error("constexpr requires a function or a supported constant object",
+					DiagnosticStage::Semantic);
+			if (member.type.IsReference())
+				return Error("reference data members are not supported", DiagnosticStage::Semantic);
+			if (specifiers.is_inline)
+				return Error("inline specifier requires a member function",
+					DiagnosticStage::Semantic);
 			if (!CheckObjectType(member.type)) return false;
 			for (const uni::String& alias : records[record_id - 1].referenced_aliases)
 				if (!StrCompare(alias.reference(), member.name.reference()))
@@ -419,7 +469,8 @@ bool Parser::ParseRecordMembers(stduint record_id) {
 			if (!Match(",")) break;
 		}
 		if (method_declaration) {
-			if (!Require(";", "expected ';' after member function declaration")) return false;
+			if (!method_definition &&
+				!Require(";", "expected ';' after member function declaration")) return false;
 			continue;
 		}
 		if (!Require(";", "expected ';' after data member declaration")) return false;

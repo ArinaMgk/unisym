@@ -25,6 +25,8 @@
 #if defined(_ARC_x86) || defined(_ARC_x64)
 #include "../../../../inc/c/proctrl/IAx86_64.msr.h"
 #include "../../../../inc/c/proctrl/IAx86_64.h"
+#elif defined(_ARC_ARM_32)
+#include "../../../../inc/c/proctrl/ARM/cortex_a7.h"
 #endif
 // a32 (unchk)
 
@@ -273,7 +275,18 @@ namespace uni {
 		}
 		#endif
 
-		if (root_level_page) MemSet(root_level_page, 0, root_size);
+		if (root_level_page) {
+			MemSet(root_level_page, 0, root_size);
+			#if defined(_ARC_ARM_32)
+			// ARM ARM DDI 0406C: publish even invalid descriptors before installing a new root.
+			stduint ctr;
+			__get_CP(15, 0, ctr, 0, 0, 1);
+			const stduint line_size = stduint(4) << ((ctr >> 16) & 15u);
+			for (stduint offset = 0; offset < root_size; offset += line_size)
+				__set_DCCMVAC(uint32(_IMM(root_level_page) + offset));
+			__DSB();
+			#endif
+		}
 	}
 
 	auto Paging::Map(stduint ln_address, stduint ph_address, stduint length, PageSizeShift pgsize, stduint pgporp) -> bool {
@@ -802,10 +815,18 @@ namespace uni {
 			#if defined(_ARC_ARM_32) || defined(_ARC_ARM_64)
 			if (target->isPresent()) {
 				target->raw = 0;
+				#if defined(_ARC_ARM_32)
+				// ARM ARM DDI 0406C: make the invalid descriptor visible before break-before-make TLBI.
+				__set_DCCMVAC(uint32(_IMM(target)));
+				#endif
 				RefreshVirtualAddress(virtual_address);
 			}
 			#endif
 			target->raw = value.raw;
+			#if defined(_ARC_ARM_32)
+			// RefreshVirtualAddress supplies the DSB that completes this clean before TLBI.
+			__set_DCCMVAC(uint32(_IMM(target)));
+			#endif
 			RefreshVirtualAddress(virtual_address);
 			return true;
 		}
@@ -1197,6 +1218,19 @@ namespace uni {
 				return false;
 			}
 		}
+		#if defined(_ARC_ARM_32)
+		if (transaction.table_count) {
+			// Publish every new child table before any parent descriptor can expose it to a walker.
+			stduint ctr;
+			__get_CP(15, 0, ctr, 0, 0, 1);
+			const stduint line_size = stduint(4) << ((ctr >> 16) & 15u);
+			for (stduint index = 0; index < transaction.table_count; index++) {
+				for (stduint offset = 0; offset < 0x1000; offset += line_size)
+					__set_DCCMVAC(uint32(_IMM(transaction.tables[index]) + offset));
+			}
+			__DSB();
+		}
+		#endif
 		for (stduint index = 0; index < transaction.write_count; index++) {
 			PageMapWrite& write = transaction.writes[index];
 			#if defined(_ARC_ARM_32) || defined(_ARC_ARM_64)
@@ -1204,10 +1238,17 @@ namespace uni {
 			existing.raw = write.expected_raw;
 			if (existing.isPresent()) {
 				write.target->raw = 0;
+				#if defined(_ARC_ARM_32)
+				// Match the direct-write path: publish the break before invalidating old translations.
+				__set_DCCMVAC(uint32(_IMM(write.target)));
+				#endif
 				RefreshVirtualAddress(write.virtual_address);
 			}
 			#endif
 			write.target->raw = write.value.raw;
+			#if defined(_ARC_ARM_32)
+			__set_DCCMVAC(uint32(_IMM(write.target)));
+			#endif
 			RefreshVirtualAddress(write.virtual_address);
 		}
 

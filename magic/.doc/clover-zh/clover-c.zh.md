@@ -35,6 +35,7 @@ mgc --lango=c --std=c11 -Fdata-model=lp64 -Iinclude --emit-ir source.c
 | 宏 | 对象式、函数式、可变参数宏；支持 `#` 字符串化、`##` 拼接和递归展开 |
 | 头文件搜索 | 引号形式：当前文件目录 → `-I` → 若设置则 `$uincpath/c/ISO_IEC_STD`；尖括号形式：`-I` → 若设置则该标准目录 |
 | `defined` | 支持 `defined NAME` 与 `defined(NAME)` |
+| `__has_include` | `#if/#elif` 中支持 `__has_include("file")`、`__has_include(<file>)` 及宏生成的文件名；搜索顺序与 `#include` 相同，找到返回 `1`，未找到返回 `0`，不处理文件内容；支持 `defined(__has_include)` |
 | `#if/#elif` 尺寸判断 | Magice 扩展 `sizeof(内建标量类型或指针类型)`，尺寸取自当前 C 数据模型；不是标准 C 语法 |
 
 预定义宏包括 `_DEV_MGC=1`、`__STDC__=1`、`__FILE__` 和 `__LINE__`；`__STDC_VERSION__` 在 C99 模式为 `199901L`，在 C11 模式为 `201112L`。显式指定目标信息时，另提供 `__BITS__`、`__ARCH__`、

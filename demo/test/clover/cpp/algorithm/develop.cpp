@@ -1,3 +1,16 @@
+#define CPP_CHECK_HEADER "../../../../../inc/c/system/alice.h"
+#if !defined(__has_include) || !__has_include(CPP_CHECK_HEADER)
+missing_header_query_support
+#elif __has_include(<clover-missing-header.h>) || __has_include("clover-missing-header.h")
+unexpected_header_query_result
+#elif !__has_include("develop.cpp")
+missing_source_relative_header_query
+#endif
+#undef CPP_CHECK_HEADER
+
+#include "../../../../../inc/cpp/unisym"
+#include "../../../../../inc/c/ISO_IEC_STD/stdarg.h"
+
 #define CPP_CHECK_VALUE 1
 #undef CPP_CHECK_VALUE
 #ifdef CPP_CHECK_VALUE
@@ -17,6 +30,30 @@ ignored C++ syntax
 	(right))
 #else
 unexpected_conditional_branch
+#endif
+
+#define CPP_CHECK_TYPE unsigned long long
+#if !defined(_INC_CPP) || sizeof(const volatile int) != 4 || sizeof(bool) != 1
+unexpected_preprocessor_type_size
+#elif sizeof(CPP_CHECK_TYPE) != 8 || sizeof(void* const*) != sizeof(int*)
+unexpected_preprocessor_pointer_size
+#elif sizeof(float) != 4 || sizeof(double) != 8 || sizeof(long double) != 16
+unexpected_preprocessor_floating_size
+#else
+#if (sizeof(long) != 4 && sizeof(long) != 8) || sizeof(char) != 1 || sizeof(short) != 2
+unexpected_preprocessor_integer_size
+#endif
+#endif
+#undef CPP_CHECK_TYPE
+
+#if sizeof(__INT8_TYPE__) != 1 || sizeof(__UINT8_TYPE__) != 1 || sizeof(__INT16_TYPE__) != 2 || sizeof(__UINT16_TYPE__) != 2
+unexpected_predefined_small_integer_types
+#elif sizeof(__INT32_TYPE__) != 4 || sizeof(__UINT32_TYPE__) != 4 || sizeof(__INT64_TYPE__) != 8 || sizeof(__UINT64_TYPE__) != 8
+unexpected_predefined_large_integer_types
+#elif sizeof(__SIZE_TYPE__) != sizeof(void*) || sizeof(__PTRDIFF_TYPE__) != sizeof(void*) || sizeof(__INTPTR_TYPE__) != sizeof(void*) || sizeof(__UINTPTR_TYPE__) != sizeof(void*)
+unexpected_predefined_pointer_types
+#elif sizeof(__INTMAX_TYPE__) != sizeof(long long) || sizeof(__UINTMAX_TYPE__) != sizeof(unsigned long long)
+unexpected_predefined_maximum_integer_types
 #endif
 
 typedef int CppInteger, *CppIntegerPointer;
@@ -81,6 +118,41 @@ T template_select(T value) {
 	return value + 10;
 }
 
+template<class T>
+struct TemplateBox {
+	using value_type = T;
+	T value;
+	T get() { return value; }
+};
+
+template<class T>
+struct TemplatePointerBox {
+	int kind;
+	T value;
+};
+
+template<class T>
+struct TemplatePointerBox<T*> {
+	int kind;
+	T* value;
+	T get() { return *value; }
+};
+
+template<class T>
+struct TemplateCvChoice {
+	int selected;
+};
+
+template<class T>
+struct TemplateCvChoice<T*> {
+	short selected;
+};
+
+template<class T>
+struct TemplateCvChoice<const T*> {
+	long selected;
+};
+
 int template_select(double value) {
 	return value + 20;
 }
@@ -94,6 +166,51 @@ extern "C" {
 }
 extern "C++" int linkage_cpp_explicit(int value) {
 	return value;
+}
+
+extern "C" {
+	extern int extern_c_value;
+	extern const int extern_c_constant;
+	extern int extern_c_values[];
+	extern "C++" { extern int extern_cpp_value; }
+	extern int extern_c_after_nested;
+}
+extern int extern_c_value;
+int extern_c_value = 4;
+const int extern_c_constant = 5;
+extern "C" {
+	int extern_c_values[2] = {6, 7};
+	int extern_c_after_nested = 8;
+}
+extern "C++" { int extern_cpp_value = 9; }
+extern "C" int extern_single_value;
+extern "C" int extern_single_value = 10;
+
+namespace extern_checks {
+	extern int unknown_array[];
+	struct Opaque;
+	extern Opaque opaque;
+	extern int value;
+	int ReadBeforeDefinition() { return value; }
+	int value = 11;
+	extern int value;
+	static int internal = 12;
+	extern int internal;
+	int ReadBlockObject() {
+		extern int block_value;
+		extern int block_value;
+		return block_value;
+	}
+	int block_value = 13;
+	int Shadow() {
+		int block_value = 3;
+		{ extern int block_value; block_value++; }
+		return block_value;
+	}
+	struct Incomplete;
+	extern Incomplete object;
+	struct Incomplete { int value; };
+	Incomplete object{14};
 }
 
 namespace using_checks {
@@ -200,6 +317,33 @@ namespace dev {
 	int CallbackVariadicOnly(...) {
 		return 7;
 	}
+	int SumVariadic(int count, ...) {
+		va_list values;
+		va_start(values, count);
+		int total = 0;
+		while (count--) total += va_arg(values, int);
+		va_end(values);
+		return total;
+	}
+	int ReadVariadicCursor(para_list values, int marker, ...) {
+		return para_next(values, int);
+	}
+	int ForwardVariadic(int marker, ...) {
+		para_list values;
+		para_ento(values, marker);
+		int first = ReadVariadicCursor(values, 0);
+		int second = para_next(values, int);
+		para_endo(values);
+		return first + second;
+	}
+	unsigned long VariadicPointer(int marker, ...) {
+		para_list values;
+		para_ento(values, marker);
+		int* object = para_next(values, int*);
+		unsigned long number = para_next(values, unsigned long);
+		para_endo(values);
+		return *object + number;
+	}
 	float global_single = 1.25f;
 	double global_double = 3;
 	float rounded_single = 16777217;
@@ -257,6 +401,13 @@ namespace dev {
 		int x, y;
 	};
 	Point initialized_origin{true ? 3 : 5, 4};
+	struct Aggregate {
+		Point point;
+		int values[2][2];
+		int* pointer;
+		int tail;
+	};
+	Aggregate initialized_aggregate{{1, 2}, {{3, 4}, {5, 6}}};
 	class Box {
 		int hidden;
 	protected:
@@ -281,6 +432,45 @@ namespace dev {
 	union Number {
 		int value, other;
 	};
+	union PointPayload {
+		Point point;
+		double other;
+	};
+	union ArrayPayload {
+		int values[2];
+		double other;
+	};
+	union EmptyPayload {};
+	union PointerPayload {
+		int* pointer;
+		double other;
+	};
+	union FloatingPayload {
+		long double value;
+		int other;
+	};
+	struct Payloads {
+		Number number;
+		PointPayload point;
+		ArrayPayload array;
+		int tail;
+	};
+	Number initialized_number{17};
+	Number zero_number{};
+	Payloads initialized_payloads{{13}, {{14, 15}}, {{16, 17}}};
+	Payloads zero_payloads{};
+	EmptyPayload empty_payload{};
+	PointerPayload initialized_pointer{&alias_global};
+	FloatingPayload initialized_floating{1.25L};
+	struct ListScalars {
+		unsigned char byte;
+		signed char negative;
+		bool truth;
+		float single;
+		double precise;
+		long double extended;
+	};
+	ListScalars initialized_scalars{255, -128, 1, 0.1, 9007199254740992ULL, 18446744073709551615ULL};
 	struct Empty {};
 	struct Frame {
 		Empty tag;
@@ -380,6 +570,12 @@ namespace dev {
 			if (only_variadic() != 7) return 169;
 			if (only_variadic(1, 1.25f, callback) != 7) return 170;
 			if (CallbackVariadicOnly() != 7) return 171;
+			if (SumVariadic(9, 1, 2, 3, 4, 5, 6, 7, 8, 9) != 45 || SumVariadic(0) != 0) return 186;
+			if (SumVariadic(3, (char)1, (short)2, true) != 4 || ForwardVariadic(0, 7, 9) != 16) return 186;
+			int pointed = 3;
+			if (VariadicPointer(0, &pointed, 0x80000000UL) != 0x80000003UL) return 186;
+			int (*variadic_sum)(int, ...) = SumVariadic;
+			if (variadic_sum(3, 4, 5, 6) != 15 || sizeof(para_list) != 3 * sizeof(void*)) return 186;
 			if (variadic != 0) return 161;
 			long double (*extended)(float, double, unsigned long long, long double) = MixedValue;
 			Node* (*identity)(Node*) = Identity;
@@ -715,6 +911,19 @@ namespace dev {
 		}
 		int CheckRecords() {
 			Point point{3, 4}, second = {};
+			Aggregate nested{{7, 8}, {{9, 10}, {11}}, 0, 12};
+			int matrix[2][3] = {{1, 2, 3}, {4, 5}};
+			Payloads payloads{{3}, {{4, 5}}, {{6, 7}}, 8};
+			Payloads zeros{};
+			Number empty_number{};
+			EmptyPayload empty{};
+			PointerPayload pointer{};
+			FloatingPayload floating{0.5f};
+			const int exact = 255;
+			unsigned char bytes[2]{exact, 0};
+			ListScalars scalars{255, -128, 1, 0.1, 9007199254740992ULL, 18446744073709551615ULL};
+			int order = 0;
+			int ordered[3]{++order, ++order, ++order};
 			class Box local_box;
 			union Number local_number;
 			Frame local_frame;
@@ -723,6 +932,27 @@ namespace dev {
 			if (origin.y != 0) return 102;
 			if (initialized_origin.x != 3 || initialized_origin.y != 4) return 112;
 			if (second.x != 0 || second.y != 0) return 113;
+			if (initialized_aggregate.point.x != 1 || initialized_aggregate.point.y != 2 ||
+				initialized_aggregate.values[0][1] != 4 ||
+				initialized_aggregate.values[1][1] != 6 ||
+				initialized_aggregate.pointer != 0 || initialized_aggregate.tail != 0) return 115;
+			if (nested.point.x != 7 || nested.point.y != 8 || nested.values[1][0] != 11 ||
+				nested.values[1][1] != 0 || nested.tail != 12) return 116;
+			if (matrix[0][2] != 3 || matrix[1][0] != 4 || matrix[1][1] != 5 ||
+				matrix[1][2] != 0) return 117;
+			if (initialized_number.value != 17 || zero_number.value != 0 ||
+				initialized_payloads.point.point.y != 15 || initialized_payloads.array.values[1] != 17 ||
+				initialized_payloads.tail != 0 || zero_payloads.array.values[1] != 0) return 118;
+			if (payloads.number.value != 3 || payloads.point.point.x != 4 ||
+				payloads.array.values[1] != 7 || payloads.tail != 8 || empty_number.value != 0 ||
+				zeros.point.point.y != 0 || zeros.array.values[1] != 0) return 119;
+			if (initialized_scalars.byte != 255 || initialized_scalars.negative != -128 ||
+				!initialized_scalars.truth || initialized_scalars.single != 0.1f ||
+				scalars.precise != 9007199254740992.0 ||
+				scalars.extended != 18446744073709551615.0L || bytes[0] != 255) return 120;
+			if (order != 3 || ordered[0] != 1 || ordered[1] != 2 || ordered[2] != 3) return 121;
+			if (initialized_pointer.pointer != &alias_global || pointer.pointer != 0 ||
+				initialized_floating.value != 1.25L || floating.value != 0.5L) return 122;
 			int untouched = 0;
 			int selected = true ? point.x + point.y : ++untouched;
 			if (selected != 7 || untouched != 0) return 114;
@@ -1003,6 +1233,43 @@ namespace constexpr_checks {
 	using RowAlias = int[2 * 2];
 	int global_grid[Next(2)][Factorial(3)];
 	struct Grid { int values[Next(2)][2 + 2]; };
+	struct ConstantRecord {
+		dev::Point point;
+		int values[2][2];
+		dev::PointPayload payload;
+		const int* pointer;
+		long double wide;
+	};
+	constexpr ConstantRecord record{{1, 2}, {{3, 4}, {5, 6}}, {{7, 8}}, &seed, 1.25L};
+	constexpr ConstantRecord zero_record{};
+	constexpr dev::Number choices[2]{{11}, {12}};
+	constexpr const int* chosen_member = &record.payload.point.y;
+	constexpr int member_sum = record.point.x + record.values[1][0] + *chosen_member;
+	constexpr int member_values[2]{record.point.x, record.point.y};
+	int member_bound[record.point.y];
+	struct ConstantLink {
+		const ConstantLink* next;
+	};
+	constexpr ConstantLink self_link{&self_link};
+	constexpr bool linked = self_link.next == &self_link;
+	struct Sequential {
+		int first, second;
+	};
+	constexpr Sequential sequential{3, sequential.first + 1};
+	constexpr int ReadRecord(const ConstantRecord& value) {
+		return value.point.x + value.values[1][1] + value.payload.point.y + *value.pointer;
+	}
+	constexpr void ChangePoint(dev::Point& value, int amount) {
+		value.x += amount;
+	}
+	constexpr int RecordFunction(int input) {
+		ConstantRecord value{{input, 2}, {{3, 4}, {5, 6}}, {{7, 8}}, &seed, 0.5L};
+		ChangePoint(value.point, 2);
+		value.values[1][1]++;
+		value.payload.point.y += input;
+		return ReadRecord(value);
+	}
+	constexpr int record_result = ReadRecord(record), changed_record = RecordFunction(3);
 	int BoundParameters(int values[Next(2)][4]) { return values[1][2]; }
 	constexpr double FloatingSum(double value) {
 		float current = (float)value;
@@ -1081,11 +1348,683 @@ namespace constexpr_checks {
 		if (local_floating != 7.75 || pointer_result != 10 || FollowPointers(runtime) != 10) return 14;
 		if (indirect_local != 15 || local_address != &global_grid[2][5] || *local_address != 10) return 15;
 		if (conditional_result != 7 || (false ? 1 : true ? 2 : 3) != 2) return 16;
+		constexpr ConstantRecord local_record{{2, 3}, {{4, 5}, {6, 7}}, {{8, 9}}, chosen_member, 0.5L};
+		constexpr ConstantRecord local_zero{};
+		const dev::Point& local_reference = local_record.point;
+		const int& local_element = local_record.values[1][1];
+		const dev::Point& global_reference_record = record.point;
+		const int& global_reference_element = record.values[1][1];
+		const dev::Point& reference_chain = global_reference_record;
+		constexpr int from_reference = reference_chain.y + global_reference_element;
+		constexpr int local_result = ReadRecord(local_record);
+		constexpr Sequential local_sequence{4, local_sequence.first + 1};
+		constexpr dev::Number local_choices[2]{{13}, {14}};
+		int local_bound[local_record.point.y];
+		local_bound[2] = 9;
+		member_bound[1] = 10;
+		if (member_sum != 14 || record_result != 21 || changed_record != 29) return 17;
+		if (RecordFunction(runtime) != changed_record || ReadRecord(record) != record_result) return 17;
+		if (local_result != 26 || from_reference != 8 || local_record.wide != 0.5L) return 18;
+		if (local_reference.y + local_element != 10) return 18;
+		if (zero_record.point.y || zero_record.values[1][1] || zero_record.payload.point.x) return 18;
+		if (zero_record.pointer || zero_record.wide != 0.0L || local_zero.pointer) return 19;
+		if (local_zero.payload.point.y || local_zero.values[1][0] || record.wide != 1.25L) return 19;
+		if (choices[0].value != 11 || choices[1].value != 12 || local_choices[1].value != 14) return 20;
+		if (member_values[1] != 2 || !linked || self_link.next != &self_link) return 20;
+		if (sequential.second != 4 || local_sequence.second != 5 || local_bound[2] != 9 || member_bound[1] != 10) return 21;
+		return 0;
+	}
+}
+
+namespace record_initialization_checks {
+	struct Link {
+		int value;
+		const int* pointer;
+	};
+	constexpr Link original{7, &original.value};
+	constexpr Link copied = original;
+	constexpr dev::Point point{3, 4};
+	constexpr dev::Point point_copy{point};
+	constexpr constexpr_checks::ConstantRecord aggregate_copy = constexpr_checks::record;
+	struct Fixed {
+		const int value;
+		dev::Point point;
+		int cells[2];
+	};
+	constexpr Fixed fixed{5, {6, 7}, {8, 9}};
+	constexpr Fixed fixed_copy = {fixed};
+	constexpr int CopyFunction(int input) {
+		Fixed first{input, {2, 3}, {4, 5}};
+		Fixed second = first;
+		second.point.x++;
+		second.cells[1] += 2;
+		return second.value + second.point.x + second.cells[1] + first.point.x;
+	}
+	constexpr int copy_result = CopyFunction(3);
+	class Counter {
+	public:
+		Counter() : value(4) {}
+		Counter(int initial) : value(initial) { value++; }
+		int read() { return value; }
+	private:
+		int value;
+	};
+	struct Pair {
+		constexpr Pair() : first(1), second(2) {}
+		constexpr Pair(int left, int right) : second(right), first(left) { first++; }
+		int first, second;
+	};
+	struct Composite {
+		const int value;
+		int cells[2];
+		Pair pair;
+		constexpr Composite(int input) : pair(input, input + 1), cells{input + 2, input + 3}, value(input) {}
+	};
+	struct Defaults {
+		Pair pairs[2];
+		constexpr Defaults() : pairs{} {}
+	};
+	union Choice {
+		int first, second;
+		constexpr Choice(int value) : second(value) {}
+	};
+	constexpr Pair pair(3, 4);
+	constexpr Composite composite{5};
+	constexpr Composite composite_copy = composite;
+	constexpr Defaults defaults{};
+	constexpr Choice choice{9};
+	constexpr Choice choice_copy = choice;
+	constexpr int chosen = choice_copy.second;
+	struct Outside {
+		int value;
+		Outside(int input);
+	};
+	Outside::Outside(int input) : value(input) {}
+	struct Ordered {
+		int first, second;
+		Ordered(int& index) : second(++index), first(++index) {}
+	};
+	int Check() {
+		dev::Point first{1, 2};
+		dev::Point second = first;
+		dev::Point third{second};
+		dev::Point fourth(third);
+		second.x = 8;
+		int count = 0;
+		dev::Point once = (++count, first);
+		if (first.x != 1 || third.x != 1 || fourth.y != 2 || count != 1 || once.y != 2) return 1;
+		if (point_copy.y != 4 || fixed_copy.cells[1] != 9 || aggregate_copy.values[1][1] != 6) return 2;
+		if (copied.pointer != &original.value || copied.pointer == &copied.value || *copied.pointer != 7) return 3;
+		if (copy_result != 15 || CopyFunction(4) != 16) return 4;
+		Counter counter(3), implicit = 6;
+		Counter private_copy = counter;
+		Counter default_counter;
+		if (counter.read() != 4 || private_copy.read() != 4 || default_counter.read() != 4 || implicit.read() != 7) return 5;
+		Pair runtime_pair{4, 5};
+		Pair pair_copy = runtime_pair;
+		Composite runtime_composite(6);
+		Composite local_copy{runtime_composite};
+		Pair default_pairs[2];
+		if (pair.first != 4 || runtime_pair.first != 5 || pair_copy.second != 5) return 6;
+		if (composite_copy.value != 5 || composite_copy.pair.first != 6 || composite_copy.cells[1] != 8) return 7;
+		if (local_copy.value != 6 || local_copy.pair.second != 7 || local_copy.cells[0] != 8) return 7;
+		if (defaults.pairs[1].second != 2 || default_pairs[1].first != 1 || chosen != 9) return 8;
+		dev::Number number{3};
+		number.other = 11;
+		dev::Number number_copy = number;
+		if (number_copy.other != 11) return 9;
+		Outside outside(12);
+		int index = 0;
+		Ordered ordered(index);
+		if (outside.value != 12 || ordered.first != 1 || ordered.second != 2 || index != 2) return 10;
+		int sequence = 1;
+		Pair sequenced{sequence, sequence++};
+		if (sequenced.first != 2 || sequenced.second != 1 || sequence != 2) return 11;
+		return 0;
+	}
+}
+
+namespace reference_return_checks {
+	constexpr int& Identity(int& value) { return value; }
+	constexpr const int& Read(const int& value) { return value; }
+	constexpr int& Select(bool condition, int& left, int& right) {
+		return condition ? left : right;
+	}
+	template<class T> constexpr T& Keep(T& value) { return value; }
+	template<class T> constexpr const T& View(const T& value) { return value; }
+	using IntReference = int&;
+	IntReference Alias(IntReference value) { return value; }
+	int*& Pointer(int*& value) { return value; }
+	char& Character(char& value) { return value; }
+	bool& Boolean(bool& value) { return value; }
+	double& Floating(double& value) { return value; }
+	struct Box {
+		int value;
+		constexpr int& Value() { return value; }
+		constexpr Box& Self() { return *this; }
+		constexpr int& Other(Box& object) { return object.Value(); }
+		int& Outside();
+	};
+	int& Box::Outside() { return value; }
+	constexpr Box& Record(Box& object) { return object; }
+	constexpr int Calculate() {
+		int first = 2, second = 3;
+		Identity(first) = 4;
+		++Keep(first);
+		Select(false, first, second) += Read(first);
+		Box box{7};
+		Record(box).Self().Value()++;
+		Box copied = Record(box);
+		box.Other(copied) += 2;
+		return first + second + View(box.value) + copied.value;
+	}
+	constexpr int calculated = Calculate();
+	constexpr int constant = 11;
+	constexpr int constant_read = View(constant);
+	int Check() {
+		constexpr const int& constant_alias = View(constant);
+		int first = 1, second = 2;
+		int& alias = Identity(first);
+		int& (*function)(int&) = Identity;
+		function(first) = 4;
+		Alias(alias)++;
+		if (&Identity(first) != &first || alias != 5) return 1;
+		int effects = 0;
+		Select(true, (++effects, first), second) += 2;
+		if (first != 7 || second != 2 || effects != 1) return 2;
+		int* pointer = &first;
+		Pointer(pointer) = &second;
+		if (*pointer != 2 || &Pointer(pointer) != &pointer) return 3;
+		char character = 3;
+		bool boolean = false;
+		double floating = 1.5;
+		Character(character)++;
+		Boolean(boolean) = true;
+		Floating(floating) += 2.0;
+		if (character != 4 || !boolean || floating != 3.5) return 4;
+		Box box{6};
+		Box copy = Record(box);
+		Record(box).Value()++;
+		if (box.value != 7 || copy.value != 6 || &box.Self() != &box || &box.Outside() != &box.value) return 5;
+		if (calculated != 31 || Calculate() != 31 || constant_alias != 11 || constant_read != 11) return 6;
+		return 0;
+	}
+}
+
+namespace layout_qualifier_checks {
+	packed struct Packet { char tag; int length; short tail; double measure; };
+	alignb(8) packed struct AlignedPacket { char tag; int length; };
+	struct Envelope { char prefix; Packet packet; int suffix; };
+	packed struct Samples { char tag; int values[2]; };
+	alignb(16) int global_bytes = sizeof(Packet);
+	volatile int observed = 2;
+
+	int Select(int* pointer) { return 1; }
+	int Select(volatile int* pointer) { return 2; }
+	template<class T> int Read(T volatile* pointer) { return *pointer; }
+	template<class T> constexpr unsigned long ObjectSize(T& object) { return sizeof(object); }
+
+	constexpr int PointerConstant() {
+		int values[2][3] = {{1,2,3},{4,5,6}};
+		return (values + 2 - values) + (&values[1][3] - &values[1][0]) +
+			(values < values + 2) + (values + 1 <= values + 2);
+	}
+	constexpr int pointer_constant = PointerConstant();
+	constexpr unsigned long packet_size = sizeof(Packet);
+
+	int Check() {
+		int value = 1;
+		if (sizeof(value++) != 4 || value != 1 || sizeof(int[2][3]) != 24) return 1;
+		if (packet_size != 15 || sizeof(AlignedPacket) != 8 || sizeof(Envelope) != 20 || global_bytes != 15) return 2;
+		alignb(16) Packet packets[2] = {{1,3,4,2.5},{2,5,6,3.5}};
+		if (sizeof(packets) != 30 || ObjectSize(packets) != 30 || packets[1].length != 5) return 3;
+		packets[0].length += 4;
+		if (packets[0].length != 7 || packets[1].measure != 3.5) return 4;
+		Samples samples{1,{3,4}};
+		samples.values[1]++;
+		if (sizeof(samples) != 9 || samples.values[1] != 5) return 5;
+		int matrix[2][3] = {{1,2,3},{4,5,6}};
+		int (*row)[3] = 1 + matrix;
+		if (row - matrix != 1 || row[-1][2] != 3 || *(2 + matrix[1]) != 6) return 6;
+		if (!(matrix < row && row <= matrix + 2 && row > matrix && row >= matrix + 1)) return 7;
+		if (pointer_constant != 7 || PointerConstant() != 7) return 8;
+		volatile int local = 3;
+		int* volatile pointer = &value;
+		volatile int* pointee = &local;
+		local;
+		(void)local;
+		local += 2;
+		++local;
+		if (*pointer != 1 || Read(pointee) != 6 || Select(pointee) != 2 || Select(&value) != 1) return 9;
+		if (sizeof(local++) != 4 || local != 6 || sizeof(pointer) != sizeof(void*)) return 10;
+		volatile Packet packet{1,2,3,4.5};
+		packet.length++;
+		if (packet.length != 3 || packet.measure != 4.5) return 11;
+		observed++;
+		alignb(16) static int static_bytes = sizeof(Packet);
+		if (observed != 3 || static_bytes != 15) return 12;
+		return 0;
+	}
+}
+
+namespace class_alias_checks {
+	int Increment(int value) { return value + 1; }
+	struct Traits {
+		using Integer = int;
+		typedef Integer Row[3], *Pointer;
+		using Callback = Integer (*)(Integer);
+		using Self = Traits;
+		Integer value;
+		Row samples;
+		Callback callback;
+		Self* next;
+		Integer Read(Integer offset) { Integer copy = value; return callback(copy + offset); }
+		static Integer Width() { return sizeof(Row); }
+		int Later() { LaterType result = 4; return result; }
+		using LaterType = int;
+	};
+	struct Relay { using Source = Traits; };
+	using Record = Relay::Source;
+	typedef Record::Integer Integer;
+	Integer global = sizeof(Record::Row);
+	struct Empty { using Type = long; typedef void Nothing; };
+	union Number { using Integer = int; Integer value; double other; };
+	class Secret {
+		using Integer = int;
+		Integer value;
+	public:
+		using Public = Integer;
+		Secret(Integer initial) : value(initial) {}
+		Integer Add(Integer offset);
+		int Shadow() { using Integer = long; Integer local = 1; return sizeof(local); }
+	};
+	Secret::Integer Secret::Add(Integer offset) { Integer copy = value; return copy + offset; }
+	template<class T> Traits::Integer Convert(T value) { Traits::Integer result = value; return result; }
+
+	int Check() {
+		Record record{2,{3,4,5},&Increment,0};
+		Relay::Source::Pointer pointer = &record.value;
+		const Record::Pointer fixed = pointer;
+		if (record.Read(2) != 5 || Record::Width() != 12 || record.Later() != 4) return 1;
+		if (global != 12 || sizeof(Empty) != 1 || record.samples[2] != 5 || *fixed != 2) return 2;
+		{
+			using Integer = short;
+			Integer local = 3;
+			if (sizeof(local) != 2) return 3;
+		}
+		Secret secret{4};
+		Secret::Public value = secret.Add(3);
+		Number number{8};
+		if (value != 7 || secret.Shadow() != sizeof(long) || number.value != 8 || Convert(6.0) != 6) return 4;
+		return 0;
+	}
+}
+
+namespace enum_checks {
+	enum class Mode;
+	enum class Mode { Read, Write = Read + 3, Both = Write + 1 };
+	enum struct Byte : unsigned char { Zero, Maximum = 255 };
+	enum class Wide : unsigned long long { High = 0x8000000000000000ULL };
+	enum Plain { Negative = -2, Next, Positive = 5, Successor = Positive + 1 };
+	enum Large { LargeValue = 0x100000000ULL };
+	using Alias = Mode;
+	constexpr Mode selected = Mode::Both;
+	Byte global = Byte::Maximum;
+	struct State { Mode mode; Byte byte; };
+	State state{Mode::Write, Byte::Maximum};
+	constexpr Mode Echo(Mode value) { return value; }
+	constexpr Byte EchoByte(Byte value) { return value; }
+	int Select(Mode value) { return value == Mode::Both ? 4 : 0; }
+	int Select(int value) { return value; }
+}
+
+namespace nested_record_checks {
+	struct Outer {
+		typedef int Integer;
+		struct Node;
+		struct Node { Integer value; Node* next; constexpr int Read() { return value + 1; } };
+		class Box { public: int value; };
+		union Choice { int integer; unsigned raw; };
+		Node node;
+		Box box;
+		Choice choice;
+		struct { int value; unsigned bits : 3; } unnamed;
+		int Read() { return value + node.Read(); }
+		int value;
+	};
+	Outer object{{3, 0}, {4}, {5}, {6, 3}, 7};
+	constexpr Outer constant{{8, 0}, {9}, {10}, {11, 5}, 12};
+	constexpr int selected = constant.node.value + constant.unnamed.bits;
+	struct Other { struct Node { double value; }; Node node; };
+	Other other{{2.5}};
+	int Read(Outer::Node* node) { return node->value; }
+	int Read(Other::Node* node) { return (int)node->value; }
+	struct Packet {
+		int tag;
+		union { int integer; unsigned raw; };
+		int tail;
+		int Read() { return tag + integer + tail; }
+	};
+	Packet packet{1, {2}, 3};
+	constexpr Packet constant_packet{4, {5}, 6};
+	constexpr Packet copied_packet = constant_packet;
+	constexpr int packet_value = copied_packet.integer + copied_packet.tail;
+	struct Deep {
+		union { struct { int x, y; }; unsigned long long raw; };
+		int tail;
+	};
+	Deep deep{{{7, 8}}, 9};
+	constexpr Deep constant_deep{{{10, 11}}, 12};
+	constexpr Deep copied_deep = constant_deep;
+	packed struct Wire { char tag; union { int value; unsigned raw; }; };
+	Wire wire{1, {1234}};
+	struct Built {
+		struct Node { int value; constexpr Node(int x) : value(x) {} };
+		Node node;
+		constexpr Built(int x) : node{x} {}
+	};
+	constexpr Built built{13};
+	struct Constructed {
+		union { struct { int x, y; }; unsigned long long raw; };
+		int tail;
+		constexpr Constructed(int v) : y(v + 1), tail(v + 2), x(v) {}
+	};
+	constexpr Constructed constructed{14};
+	Packet flat_packet{15, 16, 17};
+	template<class T> struct Container {
+		struct Item { T value; T Read() { return value; } };
+		Item item;
+	};
+	Container<int> container{{18}};
+	Container<double> floating_container{{19.0}};
+}
+
+namespace unnamed_record_checks {
+	typedef struct {
+		unsigned ret, ebx, esi, edi, ebp, esp;
+	} Retpoint;
+	Retpoint point{1, 2, 3, 4, 5, 6};
+	int Read(Retpoint* pointer) { return pointer->ret + pointer->esp; }
+	typedef struct { int value; } *Pointer, Value, Same;
+	Value value{7};
+	Same same{8};
+	Pointer pointer = &value;
+	typedef const struct { int value; } Qualified;
+	Qualified qualified{9};
+	typedef union { int integer; unsigned raw; } Choice;
+	Choice choice{10};
+	typedef class { public: int value; } ClassValue;
+	ClassValue class_value{11};
+	struct { int value; unsigned : 0; unsigned field : 3; } object{12, 5}, second{13, 6}, *object_pointer = &object;
+	struct { int value; } array[2]{{14}, {15}};
+	class {
+		int hidden;
+	public:
+		int value;
+		int Read() { return value + hidden; }
+	} instance;
+	union { int integer; unsigned raw; } number{16};
+	struct { int value; } distinct_one{17};
+	struct { double value; } distinct_two{18.0};
+	typedef struct {
+		int value;
+		int Read() { return Next(); }
+		int Next() { return value + 1; }
+	} Methods;
+	Methods methods{19};
+	struct {} empty_struct;
+	class {} empty_class;
+	union {} empty_union;
+}
+
+namespace deletion_checks {
+	int Select(int value) { return value + 1; }
+	int Select(double) = delete;
+	int Select(double);
+	void Unused() = delete;
+	extern "C" void CFunction() = delete;
+	template<class T> inline static bool Odd(T value) { return value & 1; }
+	bool Odd(double) = delete;
+	template<class T> int Restricted(T) = delete;
+	int Restricted(int value) { return value + 2; }
+	struct Object {
+		int value;
+		Object() = delete;
+		Object(int initial) : value(initial) {}
+		void Disabled() = delete;
+		static void StaticDisabled() = delete;
+		int Read() { return value; }
+	};
+	template<class T> struct Box {
+		Box() = delete;
+		constexpr Box(int initial) : value(initial) {}
+		int value;
+		void Disabled() = delete;
+	};
+	Box<int> box{8};
+	struct Aggregate { Aggregate() = delete; int value; };
+	Aggregate aggregate{9};
+}
+
+namespace static_pointer_checks {
+	static void* const none = (void*)~(__SIZE_TYPE__)0;
+	void* sign_extended = (void*)(signed char)-1;
+	void* widened_unsigned = (void*)(unsigned char)255;
+	void* truncated = (void*)0x100000001ULL;
+	void* zero = (void*)(1 - 1);
+	int values[3]{4, 6, 8};
+	int* element = &values[1] + 1;
+	struct Addresses { void* invalid; int* element; int (*callback)(int, int); };
+	Addresses aggregate{(void*)~(__SIZE_TYPE__)0, &values[1], &add};
+	void* array[2]{(void*)1, (void*)0x1234};
+	union Address { void* pointer; __UINTPTR_TYPE__ bits; };
+	Address alternative{(void*)255};
+	constexpr int (*constant_callback)(int, int) = &add;
+}
+
+namespace bitfield_checks {
+	constexpr int width = 3;
+	struct Fields {
+		unsigned char carry : 1, mode : width > 2 ? width : 2;
+		unsigned char : 2;
+		signed char delta : 2;
+		unsigned : 0;
+		unsigned value : 12, guard : 4;
+	};
+	Fields global{1, 5, -1, 1234, 7};
+	constexpr Fields constant{1, 3, -2, 15, 9};
+	constexpr Fields copy = constant;
+	packed struct Packet { unsigned char prefix : 7; unsigned long long value : 64; bool ready : 1; };
+	enum class Mode : unsigned char { Idle, Busy = 3 };
+	struct State { unsigned : 3; Mode mode : 2; bool ready : 1; };
+	union Choice { unsigned : 1; unsigned value : 5; unsigned char raw; };
+	constexpr Choice choice{23};
+	struct Counter {
+		unsigned : 2;
+		unsigned value : 3;
+		constexpr Counter(unsigned initial) : value(initial) {}
+		constexpr unsigned Next() { return ++value; }
+	};
+	constexpr Counter counter{11};
+}
+
+namespace default_argument_checks {
+	int value = 3;
+	int calls = 0;
+	int Next() { return ++calls; }
+	int Read(int number = value) { return number; }
+	int Sequence(int number = Next()) { return number; }
+	int Combined(int left, int right = 4);
+	int Combined(int left = 2, int right);
+	int Combined(int left, int right) { return left + right; }
+	int Choice(int number = (value ? Next() : 20) + (false && Next())) { return number; }
+	int& Reference(int& number = value) { return number; }
+	int Invoke(int (*callback)() = Next) { return callback(); }
+	int Template(int number = template_add(2, 3)) { return number; }
+	double Floating(float number = 0.25f, long double scale = 2.0L) { return number * scale; }
+	int Size(int number = sizeof(number)) { return number; }
+	void Error(const char* message = 0) {}
+	constexpr int Constant(int number = 7) { return number; }
+	constexpr int constant = Constant();
+	struct Item {
+		int number;
+		constexpr Item(int initial = 8) : number(initial) {}
+		int Read(int amount = sizeof(number)) { return number + amount; }
+		int Complete(int amount = Later()) { return amount; }
+		int Width(int amount = sizeof(Item)) { return amount; }
+		static int Later() { return 11; }
+	};
+	constexpr Item item{};
+	int Check() {
+		int value = 99;
+		if (Read() != 3 || Read(value) != 99 || Combined() != 6 || constant != 7) return 185;
+		if (Template() != 5 || Floating() != 0.5 || Size() != 4) return 185;
+		if (Sequence() != 1 || Sequence() != 2 || Sequence(30) != 30 || calls != 2) return 185;
+		if (Choice() != 3 || calls != 3 || Invoke() != 4) return 185;
+		::default_argument_checks::value = 0;
+		if (Choice() != 20 || calls != 4) return 185;
+		Reference() = 9;
+		if (Read() != 9 || item.number != 8) return 185;
+		Item local;
+		Item braced{};
+		if (local.number != 8 || braced.Read() != 12 || local.Complete() != 11 || local.Width() != 4) return 185;
+		{
+			int Read(int number = 21);
+			if (Read() != 21 || ::default_argument_checks::Read() != 9) return 185;
+			{
+				int Read(int number = 22);
+				if (Read() != 22) return 185;
+			}
+			if (Read() != 21) return 185;
+		}
+		if (Read() != 9) return 185;
+		Error();
 		return 0;
 	}
 }
 
 int main() {
+	if (default_argument_checks::Check() != 0) return 185;
+	if (nested_record_checks::object.Read() != 11 || nested_record_checks::selected != 13 ||
+		nested_record_checks::Read(&nested_record_checks::object.node) != 3 ||
+		nested_record_checks::Read(&nested_record_checks::other.node) != 2) return 184;
+	if (nested_record_checks::packet.Read() != 6 || nested_record_checks::packet_value != 11 ||
+		nested_record_checks::copied_deep.x != 10 || nested_record_checks::copied_deep.y != 11) return 184;
+	if (nested_record_checks::constructed.x != 14 || nested_record_checks::constructed.y != 15 ||
+		nested_record_checks::constructed.tail != 16 || nested_record_checks::flat_packet.Read() != 48) return 184;
+	if (nested_record_checks::container.item.Read() != 18 ||
+		nested_record_checks::floating_container.item.Read() != 19.0) return 184;
+	nested_record_checks::Packet nested_packet = nested_record_checks::packet;
+	nested_packet.integer = 20;
+	if (nested_packet.Read() != 24 || nested_record_checks::packet.integer != 2) return 184;
+	nested_record_checks::Deep deep = nested_record_checks::deep;
+	deep.y++;
+	if (deep.x != 7 || deep.y != 9 || deep.tail != 9 || nested_record_checks::deep.y != 8) return 184;
+	nested_record_checks::Wire* wire = &nested_record_checks::wire;
+	wire->value += 1;
+	if (sizeof(*wire) != 5 || wire->value != 1235 || nested_record_checks::built.node.value != 13) return 184;
+	if (unnamed_record_checks::Read(&unnamed_record_checks::point) != 7 ||
+		sizeof(unnamed_record_checks::Retpoint) != 24) return 183;
+	unnamed_record_checks::Value unnamed_value{21};
+	unnamed_record_checks::Same unnamed_copy = unnamed_value;
+	unnamed_record_checks::Pointer unnamed_pointer = &unnamed_copy;
+	if (unnamed_pointer->value != 21 || unnamed_record_checks::pointer->value != 7 ||
+		unnamed_record_checks::same.value != 8 || unnamed_record_checks::qualified.value != 9) return 183;
+	if (unnamed_record_checks::choice.integer != 10 || unnamed_record_checks::class_value.value != 11 ||
+		unnamed_record_checks::object_pointer->field != 5 || unnamed_record_checks::second.value != 13) return 183;
+	if (unnamed_record_checks::array[0].value != 14 || unnamed_record_checks::array[1].value != 15 ||
+		unnamed_record_checks::number.integer != 16) return 183;
+	unnamed_record_checks::instance.value = 22;
+	if (unnamed_record_checks::instance.Read() != 22 || unnamed_record_checks::methods.Read() != 20 ||
+		unnamed_record_checks::distinct_one.value != 17 || unnamed_record_checks::distinct_two.value != 18.0) return 183;
+	if (sizeof(unnamed_record_checks::empty_struct) != 1 || sizeof(unnamed_record_checks::empty_class) != 1 ||
+		sizeof(unnamed_record_checks::empty_union) != 1) return 183;
+	if (deletion_checks::Select(4) != 5 || !deletion_checks::Odd(3) ||
+		deletion_checks::Odd(4) || deletion_checks::Restricted(3) != 5) return 182;
+	deletion_checks::Object deletion_object{7};
+	if (deletion_object.Read() != 7 || deletion_checks::box.value != 8) return 182;
+	deletion_checks::Aggregate deletion_aggregate{};
+	if (deletion_aggregate.value != 0 || deletion_checks::aggregate.value != 9) return 182;
+	if ((__UINTPTR_TYPE__)static_pointer_checks::none != ~(__SIZE_TYPE__)0 ||
+		(__UINTPTR_TYPE__)static_pointer_checks::sign_extended != ~(__SIZE_TYPE__)0 ||
+		(__UINTPTR_TYPE__)static_pointer_checks::widened_unsigned != 255) return 181;
+	if ((__UINTPTR_TYPE__)static_pointer_checks::truncated != (__UINTPTR_TYPE__)0x100000001ULL ||
+		static_pointer_checks::zero != 0 || *static_pointer_checks::element != 8) return 181;
+	if (static_pointer_checks::aggregate.invalid != static_pointer_checks::none ||
+		*static_pointer_checks::aggregate.element != 6 || static_pointer_checks::aggregate.callback(1, 3) != 7) return 181;
+	if ((__UINTPTR_TYPE__)static_pointer_checks::array[0] != 1 ||
+		(__UINTPTR_TYPE__)static_pointer_checks::array[1] != 0x1234 ||
+		(__UINTPTR_TYPE__)static_pointer_checks::alternative.pointer != 255) return 181;
+	static void* const static_none = (void*)~(__SIZE_TYPE__)0;
+	static int* static_element = &static_pointer_checks::values[1];
+	static int (*static_callback)(int, int) = &add;
+	static __UINTPTR_TYPE__ static_bits = (__UINTPTR_TYPE__)(void*)0x1234;
+	if (static_none != static_pointer_checks::none || *static_element != 6 ||
+		static_callback(1, 3) != 7 || static_pointer_checks::constant_callback(1, 3) != 7 ||
+		static_bits != 0x1234) return 181;
+	_aflag_t flags{};
+	flags.carry = 1;
+	flags.io_privilege_level = 3;
+	flags.identification = 1;
+	if (sizeof(flags) != 4 || flags.carry != 1 || flags.parity != 0 ||
+		flags.io_privilege_level != 3 || flags.identification != 1) return 180;
+	if (bitfield_checks::global.mode != 5 || bitfield_checks::global.delta != -1 ||
+		bitfield_checks::global.value != 1234 || bitfield_checks::global.guard != 7) return 180;
+	constexpr int bitfield_constant = bitfield_checks::copy.delta + bitfield_checks::copy.guard;
+	if (bitfield_constant != 7 || bitfield_checks::choice.value != 23 || bitfield_checks::counter.value != 3) return 180;
+	bitfield_checks::Fields fields{1, 7, -1, 4095, 6};
+	if (sizeof(fields) != 8 || fields.value - 4096 >= 0) return 180;
+	if (fields.mode++ != 7 || fields.mode != 0) return 180;
+	if (sizeof(fields.mode++) != sizeof(unsigned char) || fields.mode != 0) return 180;
+	fields.mode |= 5;
+	fields.delta = -2;
+	if (++fields.delta != -1 || fields.mode != 5 || fields.carry != 1) return 180;
+	fields.value += 2;
+	bitfield_checks::Fields fields_copy = fields;
+	if (fields.value != 1 || fields.guard != 6 || fields_copy.delta != -1 || fields_copy.mode != 5) return 180;
+	if (template_add(fields_copy.mode, (unsigned char)8) != 13) return 180;
+	if (select_overload(fields_copy.value) != 11) return 180;
+	bitfield_checks::Packet packet{83, 0xFEDCBA9876543210ULL, true};
+	if (sizeof(packet) != 9 || packet.value != 0xFEDCBA9876543210ULL || !packet.ready || packet.prefix != 83) return 180;
+	packet.value ^= 0xFF;
+	if (packet.value != 0xFEDCBA98765432EFULL || packet.prefix != 83 || !packet.ready) return 180;
+	bitfield_checks::State state{bitfield_checks::Mode::Busy, true};
+	if (state.mode != bitfield_checks::Mode::Busy || !state.ready) return 180;
+	bitfield_checks::Counter counter{7};
+	if (counter.Next() != 0 || counter.value != 0) return 180;
+	if (extern_c_value != 4 || extern_c_constant != 5 || extern_c_values[1] != 7) return 179;
+	if (extern_cpp_value != 9 || extern_c_after_nested != 8 || extern_single_value != 10) return 179;
+	if (extern_checks::ReadBeforeDefinition() != 11 || extern_checks::internal != 12) return 179;
+	if (extern_checks::ReadBlockObject() != 13 || extern_checks::Shadow() != 3) return 179;
+	if (extern_checks::block_value != 14 || extern_checks::object.value != 14) return 179;
+	uni::IOMethod method = uni::IOMethod::DMA;
+	if ((int)method != 2 || sizeof(uni::IOMethod) != sizeof(int)) return 178;
+	enum_checks::Alias mode = enum_checks::Echo(enum_checks::selected);
+	if (enum_checks::Select(mode) != 4 || enum_checks::Select(6) != 6) return 178;
+	if ((int)(true ? enum_checks::Mode::Read : enum_checks::Mode::Write) != 0) return 178;
+	if (sizeof(enum_checks::Byte) != 1 || (int)enum_checks::global != 255) return 178;
+	if ((int)enum_checks::EchoByte(enum_checks::Byte::Maximum) != 255) return 178;
+	if (enum_checks::state.mode != enum_checks::Mode::Write || (int)enum_checks::state.byte != 255) return 178;
+	if ((unsigned long long)enum_checks::Wide::High != 0x8000000000000000ULL) return 178;
+	if (enum_checks::Next != -1 || enum_checks::Successor != 6 || sizeof(enum_checks::Large) != 8) return 178;
+	constexpr enum_checks::Mode constant_mode = enum_checks::Echo(enum_checks::Mode::Both);
+	if (constant_mode != enum_checks::Mode::Both) return 178;
+	const int enum_seed = 6;
+	enum class Local { First = 1 + enum_seed, Second };
+	Local local_mode = Local::Second;
+	{
+		enum class Local : unsigned short { Other = 9 };
+		if ((int)Local::Other != 9 || sizeof(Local) != 2) return 178;
+		enum { LocalConstant = 11 };
+		if (LocalConstant != 11) return 178;
+	}
+	if ((int)local_mode != 8 || sizeof(Local) != sizeof(int)) return 178;
+	Letvar(alias_value, const int, 32);
+	if (alias_value != 32) return 177;
+	if (class_alias_checks::Check()) return 125;
+	if (layout_qualifier_checks::Check()) return 126;
+	if (reference_return_checks::Check()) return 127;
+	if (record_initialization_checks::Check()) return 129;
 	if (constexpr_checks::Check()) return 128;
 	StaticMethods static_methods;
 	if (cpp_inline_add(2) != 3) return 107;
@@ -1230,6 +2169,22 @@ int main() {
 	if (template_nested(4) != 10) return 100;
 	if (template_select(2) != 12) return 102;
 	if (template_select(2.0) != 22) return 103;
+	TemplateBox<int> template_box;
+	template_box.value = 13;
+	if (template_box.get() != 13) return 171;
+	TemplateBox<int>::value_type template_box_value = template_box.value;
+	if (template_box_value != 13) return 172;
+	int template_pointed = 23;
+	TemplatePointerBox<int*> template_pointer_box;
+	template_pointer_box.value = &template_pointed;
+	if (*template_pointer_box.value != 23) return 173;
+	if (template_pointer_box.get() != 23) return 176;
+	TemplatePointerBox<int> template_plain_box;
+	template_plain_box.value = 19;
+	if (template_plain_box.value != 19) return 174;
+	const int* template_const_pointer = &template_pointed;
+	TemplateCvChoice<const int*> template_cv_choice;
+	if (sizeof(template_cv_choice.selected) != sizeof(long)) return 175;
 	if (linkage_c_add(4) != 5) return 91;
 	if (linkage_c_object != 7) return 92;
 	if (linkage_cpp_explicit(6) != 6) return 93;

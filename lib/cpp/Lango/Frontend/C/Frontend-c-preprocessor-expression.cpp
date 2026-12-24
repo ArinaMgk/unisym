@@ -46,6 +46,7 @@ namespace {
 		const uni::Vector<Token>* tokens = nullptr;
 		const FrontendCDiagnostics* diagnostics = nullptr;
 		const FrontendCTargetInfo* target = nullptr;
+		LanguageMode language_mode = LanguageMode::C;
 		stduint index = 0;
 		bool valid = true;
 
@@ -169,7 +170,8 @@ namespace {
 					}
 					has_double = true;
 				}
-				else if (IsToken(*token, "_Bool")) {
+				else if (IsToken(*token, "_Bool") ||
+					(language_mode == LanguageMode::Cpp && IsToken(*token, "bool"))) {
 					if (has_bool) {
 						Error("duplicate type specifier in Magice #if sizeof type", token);
 						return {};
@@ -493,9 +495,9 @@ namespace {
 	public:
 		ExpressionParser(const uni::Vector<Token>& expression,
 			const FrontendCDiagnostics& diagnostic_output,
-			const FrontendCTargetInfo& target_information) :
+			const FrontendCTargetInfo& target_information, LanguageMode mode) :
 			tokens(&expression), diagnostics(&diagnostic_output),
-			target(&target_information) {}
+			target(&target_information), language_mode(mode) {}
 
 		bool Parse(Value& value) {
 			if (!tokens->Count()) return Error("#if requires an expression");
@@ -510,6 +512,12 @@ namespace {
 
 bool Preprocessor::EvaluateIfExpression(const uni::Vector<Token>& input,
 	stduint begin, stduint end, Value& value) {
+	struct ConditionalExpansionScope {
+		bool& active;
+		bool previous;
+		ConditionalExpansionScope(bool& state) : active(state), previous(state) { active = true; }
+		~ConditionalExpansionScope() { active = previous; }
+	} conditional_expansion_scope(evaluating_if_expression);
 	uni::Vector<Token> protected_expression;
 	for (stduint index = begin; index < end;) {
 		const Token& token = input.begin()[index];
@@ -555,9 +563,6 @@ bool Preprocessor::EvaluateIfExpression(const uni::Vector<Token>& input,
 		if (token.kind == TokenKind::Newline) continue;
 		if (token.kind == TokenKind::Identifier &&
 			!StrCompare(token.spelling.reference(), "sizeof")) {
-			if (language_mode == LanguageMode::Cpp)
-				return Report("#if sizeof extension is not supported by the C++ frontend",
-					token);
 			normalized.Append(token);
 			if (index < expanded.Count() &&
 				IsToken(expanded.begin()[index], "(")) {
@@ -579,7 +584,7 @@ bool Preprocessor::EvaluateIfExpression(const uni::Vector<Token>& input,
 		}
 		normalized.Append(token);
 	}
-	ExpressionParser parser(normalized, diagnostics, *target);
+	ExpressionParser parser(normalized, diagnostics, *target, language_mode);
 	return parser.Parse(value);
 }
 

@@ -24,6 +24,22 @@
 
 namespace uni::lango::frontend_c_detail {
 
+FrontendCType SizeType(const FrontendCTargetInfo& target) {
+	FrontendCType type;
+	type.is_signed = false;
+	type.integer_rank = target.long_bits == target.pointer_bits ?
+		FrontendCIntegerRank::Long : FrontendCIntegerRank::LongLong;
+	return type;
+}
+
+FrontendCType PointerIntegerType(const FrontendCTargetInfo& target, bool is_signed) {
+	FrontendCType type;
+	type.is_signed = is_signed;
+	type.integer_rank = target.int_bits == target.pointer_bits ? FrontendCIntegerRank::Int :
+		target.long_bits == target.pointer_bits ? FrontendCIntegerRank::Long : FrontendCIntegerRank::LongLong;
+	return type;
+}
+
 unsigned IntegerTypeBits(const FrontendCType& type,
 	const FrontendCTargetInfo& target) {
 	switch (type.integer_rank) {

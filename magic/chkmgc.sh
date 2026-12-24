@@ -620,6 +620,40 @@ check_fail 'int select_value(int);double select_value(double);int main(){return 
 check_fail 'constexpr int dangling(){int* p=0;{int x=3;p=&x;}return *p;}constexpr int value=dangling();' \
 	'object lifetime has ended' '--lango=cpp'
 check_fail 'constexpr double value=1.0/0.0;' 'division by zero' '--lango=cpp'
+check_fail 'struct S{int x;};S value{1.5};' 'narrowing conversion in list initializer' '--lango=cpp'
+check_fail 'int main(){int n=3;unsigned char values[1]{n};return 0;}' \
+	'narrowing conversion in list initializer' '--lango=cpp'
+check_fail 'union U{int x,y;};U value{1,2};' 'too many union initializer elements' '--lango=cpp'
+check_fail 'union U{public:int x;private:int y;};U value{1};' \
+	'aggregate initialization requires public members' '--lango=cpp'
+check_fail 'union U{int x,y;};constexpr U u{1};constexpr const int* p=&u.y;constexpr int n=*p;' \
+	'inactive union member' '--lango=cpp'
+check_fail 'union U{int x,y;};constexpr int f(){U u{1};u.y=2;return u.y;}constexpr int n=f();' \
+	'changing the active union member' '--lango=cpp'
+check_fail 'struct S{int x,y;};constexpr S s{s.y,1};' \
+	'uninitialized object' '--lango=cpp'
+check_fail 'struct A{int x;};struct B{int x;};int main(){A a{1};B b=a;}' \
+	'record copy initialization requires the same record type' '--lango=cpp'
+check_fail 'union U{int a,b;constexpr U(int x):b(x){}};constexpr U u{1};constexpr U v=u;constexpr int n=v.a;' \
+	'inactive union member' '--lango=cpp'
+check_fail 'struct S{int x;S(int n):x(n),x(n+1){}};' \
+	'duplicate constructor member initializer' '--lango=cpp'
+check_fail 'int& value(const int& object){return object;}' \
+	'reference cannot discard const qualification' '--lango=cpp'
+check_fail 'constexpr int& dangling(){int local=3;return local;}constexpr int value=dangling();' \
+	'object lifetime has ended' '--lango=cpp'
+check_fail 'volatile int object=1;constexpr int value=object;' \
+	'volatile read is not permitted' '--lango=cpp'
+check_fail 'packed struct P{char tag;int value;};int& f(P& p){return p.value;}' \
+	'reference cannot bind to an under-aligned object' '--lango=cpp'
+check_fail 'int main(){return sizeof(void);}' \
+	'object requires a complete supported type' '--lango=cpp'
+check_fail 'class S{using Type=int;};S::Type value;' \
+	'type alias is private' '--lango=cpp'
+check_fail 'struct S{using Type=int;int Type;};' \
+	'member declaration conflicts with a class type alias' '--lango=cpp'
+check_fail 'template<class T,class U> struct Pick{int value;};template<class T,class U> struct Pick<T*,U>{int value;};template<class T,class U> struct Pick<T,U*>{int value;};int main(){Pick<int*,int*> value;return 0;}' \
+	'ambiguous class template partial specialization' '--lango=cpp'
 
 # Statement
 check '../demo/test/clover/c/loop.c' 43

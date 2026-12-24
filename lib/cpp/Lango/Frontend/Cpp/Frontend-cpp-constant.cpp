@@ -37,25 +37,26 @@ class ConstantEvaluator {
 		uint64 high_bits = 0;
 		unsigned width = 0; // Zero denotes an unavailable value.
 		bool address = false;
-		bool read_only = false; // Object storage retains const even through a cast alias.
 		clover::Type type = clover::Type::Void;
-		stduint object = 0; // One-based identity in the evaluation arena; zero is null.
+		stduint object = 0; // One-based object identity; zero also covers null, absolute and function addresses.
+		stduint function_index = 0; // One-based function symbol; never interpreted as a host address.
+		stduint subobject = 0; // Identity in Object::layout, independent of overlapping byte offsets.
 		stdsint offset = 0;
 	};
 
 	struct StoredValue {
-		stdsint offset = 0;
+		stduint subobject = 0;
 		Cell value;
 	};
 
 	struct Object {
 		uni::String symbol;
-		ConstantValue constant;
 		stduint bytes = 0;
 		bool alive = true;
 		bool read_only = false;
 		bool outside = false; // Its lifetime began before the current constant evaluation.
 		bool readable = true; // Runtime static objects may be addressed but not read.
+		ConstantAggregate layout;
 		uni::Vector<StoredValue> values;
 	};
 
@@ -69,6 +70,11 @@ class ConstantEvaluator {
 	ConstantFailure& failure;
 	stduint steps = 0;
 	uni::Vector<Object> objects;
+	uni::Vector<Cell> constructing; // Constructor receivers currently within their initialization lifetime.
+	uni::String initializing_symbol;
+	stduint evaluation_begin = 0;
+	bool static_initializer = false; // Permit absolute pointer data without relaxing C++17 [expr.const].
+	bool used_static_cast = false;
 
 	struct ObjectScope {
 		uni::Vector<Object>& objects;
@@ -314,25 +320,99 @@ class ConstantEvaluator {
 		return false;
 	}
 
+	static bool SameObjectType(Type left, Type right) {
+		if (left.IsReference()) left.RemoveReference(left);
+		if (right.IsReference()) right.RemoveReference(right);
+		left.RemoveTopLevelCV();
+		right.RemoveTopLevelCV();
+		return left.IsSame(right);
+	}
+
+	bool BuildLayout(Object& object, const Type& type, stduint parent, stduint index,
+		stduint offset, stduint token, unsigned depth = 0) {
+		if (depth >= 128 || ++steps > 100000)
+			return Fail("constant object layout limit exceeded", token);
+		ConstantSubobject subobject;
+		subobject.type = type;
+		subobject.parent = parent;
+		subobject.index = index;
+		subobject.offset = offset;
+		stduint identity = object.layout.subobjects.Count();
+		if (!object.layout.subobjects.Append(subobject))
+			return Fail("not enough memory for constant subobject", token, true);
+		if (type.IsArray()) {
+			Type element;
+			if (!type.RemoveArray(element)) return Fail("invalid constant array type", token, true);
+			stduint count = type.layers.begin()[type.layers.Count() - 1].array_count;
+			stduint stride = parser.TypeSizeBits(element) / parser.target.byte_bits;
+			for (stduint item = 0; item < count; item++)
+				if (!BuildLayout(object, element, identity, item, offset + item * stride, token, depth + 1)) return false;
+		}
+		else if (type.IsRecord()) {
+			const RecordSymbol& record = parser.records.begin()[type.record_id - 1];
+			for (stduint member = 0; member < record.members.Count(); member++) {
+				const RecordMember& field = record.members.begin()[member];
+				if (!field.name.getByteCount() && !field.is_anonymous_record) continue;
+				Type child_type = field.type;
+				if (field.is_bit_field) child_type.bit_field_width = (unsigned)minof(field.bit_width,
+					frontend_c_detail::IntegerTypeBits(field.type.CArithmeticType(), parser.data_layout));
+				if (type.IsConst()) child_type.AddConst();
+				if (type.IsVolatile()) child_type.AddVolatile();
+				stduint child = object.layout.subobjects.Count();
+				if (!BuildLayout(object, child_type, identity, member,
+					offset + field.offset_bits / parser.target.byte_bits, token, depth + 1)) return false;
+				if (field.is_bit_field)
+					object.layout.subobjects[child].bit_offset = (unsigned)(field.offset_bits % parser.target.byte_bits);
+			}
+		}
+		return true;
+	}
+
+	bool PrepareObject(Object& object, const Type& type, const ConstantValue& constant, stduint token) {
+		object.bytes = parser.TypeSizeBits(type) / parser.target.byte_bits;
+		object.read_only = type.IsConst();
+		if (!object.bytes) {
+			if (!object.symbol.getByteCount()) return Fail("object has no supported constant layout", token);
+			// An external incomplete object's address is valid without a known storage extent.
+			ConstantSubobject root;
+			root.type = type;
+			return object.layout.subobjects.Append(root) ? true :
+				Fail("not enough memory for incomplete constant object", token, true);
+		}
+		if (constant.aggregate_id) {
+			if (constant.aggregate_id > parser.constant_aggregates.Count())
+				return Fail("invalid constant aggregate identity", token, true);
+			object.layout = parser.constant_aggregates.begin()[constant.aggregate_id - 1];
+		}
+		else {
+			if (!BuildLayout(object, type, stduint(-1), 0, 0, token)) return false;
+			if (constant.available) {
+				object.layout.subobjects[0].value = constant;
+				object.layout.subobjects[0].initialized = true;
+			}
+		}
+		return true;
+	}
+
 	bool Address(const AnalyzedNode& node, Cell& result) {
 		result.address = true;
 		result.type = clover::Type::Ptr;
 		result.width = parser.target.pointer_bits;
+		result.subobject = node.constant.pointer_subobject;
 		if (node.kind == SyntaxKind::GlobalAddr) {
 			for (stduint index = 0; index < objects.Count(); index++)
-				if (!StrCompare(objects[index].symbol.reference(), node.name.reference())) {
+				if (objects[index].symbol.getByteCount() &&
+					!StrCompare(objects[index].symbol.reference(), node.name.reference())) {
 					result.object = index + 1;
 					return true;
 				}
 		}
 		Object object;
-		object.bytes = parser.TypeSizeBits(node.source_type) / parser.target.byte_bits;
-		object.read_only = node.source_type.IsConst();
-		if (!object.bytes) return Fail("object has no supported constant layout", node.source_token);
+		ConstantValue constant;
 		if (node.kind == SyntaxKind::GlobalAddr) {
 			object.symbol = node.name;
-			object.readable = false;
-			ConstantValue constant;
+			object.outside = !initializing_symbol.getByteCount() ||
+				StrCompare(initializing_symbol.reference(), node.name.reference());
 			for (const ObjectSymbol& symbol : parser.objects)
 				if (!StrCompare(symbol.linkage_name.reference(), node.name.reference())) {
 					constant = symbol.constant; break;
@@ -341,17 +421,9 @@ class ConstantEvaluator {
 				if (!StrCompare(symbol.name.reference(), node.name.reference())) {
 					constant = symbol.constant; break;
 				}
-			object.constant = constant;
-			if (constant.available && !node.source_type.IsPointer()) {
-				StoredValue stored;
-				stored.value.type = parser.ValueType(node.source_type);
-				stored.value.width = Width(stored.value.type);
-				stored.value.bits = constant.bits;
-				stored.value.high_bits = constant.high_bits;
-				object.readable = true;
-				if (!object.values.Append(stored)) return Fail("not enough memory for static constant", node.source_token, true);
-			}
+			object.readable = constant.available || !object.outside;
 		}
+		if (!PrepareObject(object, node.source_type, constant, node.source_token)) return false;
 		if (!objects.Append(object)) return Fail("not enough memory for constant object", node.source_token, true);
 		result.object = objects.Count();
 		return true;
@@ -359,109 +431,289 @@ class ConstantEvaluator {
 
 	bool CheckAddress(const Cell& address, stduint bytes, stduint token, bool one_past = false) {
 		if (!address.width || !address.address) return Fail("expression does not designate a constant object", token);
-		if (!address.object) return Fail("null pointer access in constant expression", token);
+		if (!address.object) return Fail(address.bits ? "absolute pointer access cannot be evaluated at compile time" :
+			address.function_index ? "function pointer does not designate an object" :
+			"null pointer access in constant expression", token);
 		if (address.object > objects.Count() || !objects[address.object - 1].alive)
 			return Fail("object lifetime has ended in constant expression", token);
 		const Object& object = objects[address.object - 1];
+		if (address.subobject >= object.layout.subobjects.Count())
+			return Fail("invalid constant subobject identity", token, true);
 		if (address.offset < 0 || (uint64)address.offset > object.bytes ||
 			bytes > object.bytes - (stduint)address.offset || (!one_past && !bytes && (uint64)address.offset == object.bytes))
 			return Fail("out-of-bounds pointer access in constant expression", token);
 		return true;
 	}
 
-	bool Read(const AnalyzedNode& node, const Cell& address, Cell& result) {
-		if (!address.width && node.constant.available && node.result.type == clover::Type::Ptr) {
-			result.type = clover::Type::Ptr;
-			result.width = parser.target.pointer_bits;
-			result.address = true;
-			if (!node.constant.symbol.getByteCount()) return true;
-			AnalyzedNode referent;
-			referent.kind = SyntaxKind::GlobalAddr;
-			referent.source_token = node.source_token;
-			referent.name = node.constant.symbol;
-			for (const ObjectSymbol& symbol : parser.objects)
-				if (!StrCompare(symbol.linkage_name.reference(), referent.name.reference())) referent.source_type = symbol.type;
-			for (const StaticLocalObject& symbol : parser.static_locals)
-				if (!StrCompare(symbol.name.reference(), referent.name.reference())) referent.source_type = symbol.type;
-			if (!Address(referent, result)) return false;
-			result.offset = node.constant.addend;
-			return true;
+	stduint Child(const Object& object, stduint parent, stduint index) const {
+		for (stduint id = parent + 1; id < object.layout.subobjects.Count(); id++) {
+			const ConstantSubobject& candidate = object.layout.subobjects.begin()[id];
+			if (candidate.parent == parent && candidate.index == index) return id;
 		}
-		if (!address.width && node.constant.available && node.result.type != clover::Type::Ptr) {
-			result.type = node.result.type;
-			result.width = Width(result.type);
-			result.bits = node.constant.bits & Mask(result.width);
-			result.high_bits = node.constant.high_bits;
-			return true;
+		return stduint(-1);
+	}
+
+	bool Resolve(Cell& address, const Type& type, stduint token) {
+		if (!CheckAddress(address, 0, token, true)) return false;
+		const Object& object = objects[address.object - 1];
+		for (;;) {
+			const ConstantSubobject& subobject = object.layout.subobjects.begin()[address.subobject];
+			if (SameObjectType(subobject.type, type)) break;
+			if (!subobject.type.IsArray()) return Fail("incompatible object access in constant expression", token);
+			stduint child = Child(object, address.subobject, 0);
+			if (child == stduint(-1)) return Fail("invalid constant array layout", token, true);
+			address.subobject = child;
 		}
-		stduint bytes = (Width(node.result.type) + 7) / 8;
-		if (node.result.type == clover::Type::Ptr) bytes = parser.target.pointer_bits / 8;
-		if (!CheckAddress(address, bytes, node.source_token)) return false;
-		Object& object = objects[address.object - 1];
-		if (!object.readable) {
-			ConstantValue constant = object.constant.available ? object.constant : node.constant;
-			if (!constant.available) return Fail("read of a non-constant or uninitialized object in constant expression", node.source_token);
-			// Static pointer values are reconstructed from their symbolic initializer below.
-			if (node.result.type == clover::Type::Ptr) {
-				result.type = clover::Type::Ptr;
-				result.width = parser.target.pointer_bits;
-				result.address = true;
-				result.offset = constant.addend;
-				if (constant.symbol.getByteCount()) {
-					AnalyzedNode referent;
-					referent.kind = SyntaxKind::GlobalAddr;
-					referent.name = constant.symbol;
-					referent.source_token = node.source_token;
-					bool found = false;
-					for (const ObjectSymbol& symbol : parser.objects)
-						if (!StrCompare(symbol.linkage_name.reference(), referent.name.reference())) {
-							referent.source_type = symbol.type; found = true; break;
-						}
-					for (const StaticLocalObject& symbol : parser.static_locals)
-						if (!StrCompare(symbol.name.reference(), referent.name.reference())) {
-							referent.source_type = symbol.type; found = true; break;
-						}
-					if (!found || !Address(referent, result)) return false;
-					result.offset = constant.addend;
-				}
+		if (address.offset != (stdsint)object.layout.subobjects.begin()[address.subobject].offset)
+			return Fail("out-of-bounds subobject access in constant expression", token);
+		return true;
+	}
+
+	bool CheckActive(const Cell& address, stduint token, bool writing = false) {
+		// C++17 [expr.const]/2.8 and /2.10: overlapping addresses do not make inactive members readable or assignable.
+		const Object& object = objects[address.object - 1];
+		for (stduint child = address.subobject; object.layout.subobjects.begin()[child].parent != stduint(-1);) {
+			const ConstantSubobject& current = object.layout.subobjects.begin()[child];
+			const ConstantSubobject& parent = object.layout.subobjects.begin()[current.parent];
+			if (parent.type.IsRecord() &&
+				parser.records.begin()[parent.type.record_id - 1].kind == RecordKind::Union &&
+				parent.active_member != current.index)
+				return Fail(writing ? "changing the active union member is not permitted in a C++17 constant expression" :
+					"read of an inactive union member in constant expression", token);
+			child = current.parent;
+		}
+		return true;
+	}
+
+	bool MemberAddress(const AnalyzedNode& node, Cell base, Cell& result) {
+		if (!Resolve(base, node.source_type, node.source_token)) return false;
+		const Object& object = objects[base.object - 1];
+		stduint child = Child(object, base.subobject, node.member_index);
+		if (child == stduint(-1)) return Fail("invalid constant record member", node.source_token, true);
+		result = base;
+		result.subobject = child;
+		result.offset = (stdsint)object.layout.subobjects.begin()[child].offset;
+		return true;
+	}
+
+	bool PointerOffset(const AnalyzedNode& node, Cell left, Cell right, Cell& result) {
+		if (!right.width || right.address || !CheckAddress(left, 0, node.source_token, true))
+			return Fail("pointer offset requires a constant integer", node.source_token);
+		stduint stride = node.has_object_type ? parser.TypeSizeBits(node.source_type) / 8 : 1;
+		bool negative = (right.bits & (uint64(1) << (right.width - 1))) != 0;
+		uint64 magnitude = negative ? Magnitude(right) : right.bits;
+		if (!stride || magnitude > uint64(INT64_MAX) / stride)
+			return Fail("pointer offset overflow in constant expression", node.source_token);
+		uint64 distance = magnitude * stride;
+		const Object& object = objects[left.object - 1];
+		if ((negative && distance > (uint64)left.offset) ||
+			(!negative && distance > object.bytes - (uint64)left.offset))
+			return Fail("out-of-bounds pointer offset in constant expression", node.source_token);
+		result = left;
+		result.offset += negative ? -(stdsint)distance : (stdsint)distance;
+		if (!node.has_object_type) return true;
+		stduint sequence = left.subobject;
+		const ConstantSubobject& designated = object.layout.subobjects.begin()[sequence];
+		if (!designated.type.IsArray() || SameObjectType(designated.type, node.source_type)) {
+			if (designated.parent == stduint(-1) ||
+				!object.layout.subobjects.begin()[designated.parent].type.IsArray()) {
+				if (result.offset < (stdsint)designated.offset ||
+					(uint64)result.offset > designated.offset + stride)
+					return Fail("out-of-bounds subobject pointer offset in constant expression", node.source_token);
 				return true;
 			}
-			return Fail("read of a non-constant object in constant expression", node.source_token);
+			sequence = designated.parent;
 		}
+		const ConstantSubobject& array = object.layout.subobjects.begin()[sequence];
+		stduint size = parser.TypeSizeBits(array.type) / 8;
+		if (result.offset < (stdsint)array.offset || (uint64)result.offset > array.offset + size ||
+			((stduint)result.offset - array.offset) % stride)
+			return Fail("out-of-bounds array pointer offset in constant expression", node.source_token);
+		stduint index = ((stduint)result.offset - array.offset) / stride;
+		stduint count = array.type.layers.begin()[array.type.layers.Count() - 1].array_count;
+		stduint child = Child(object, sequence, index == count ? count - 1 : index);
+		if (child == stduint(-1)) return Fail("invalid constant array element", node.source_token, true);
+		result.subobject = child;
+		return true;
+	}
+
+	bool RestoreConstant(const ConstantValue& constant, clover::Type type, Cell& result, stduint token) {
+		if (constant.requires_static_folding && !static_initializer)
+			return Fail("initializer uses a cast that is not a core constant expression", token);
+		used_static_cast = used_static_cast || constant.requires_static_folding;
+		result.type = type;
+		result.width = type == clover::Type::Ptr ? parser.target.pointer_bits : Width(type);
+		if (type != clover::Type::Ptr) {
+			result.bits = constant.bits & Mask(result.width);
+			result.high_bits = constant.high_bits;
+			return true;
+		}
+		result.address = true;
+		result.bits = constant.bits & Mask(result.width);
+		if (constant.symbol.getByteCount()) {
+			for (stduint index = 0; index < parser.symbols.Count(); index++)
+				if (!StrCompare(parser.symbols[index].linkage_name.reference(), constant.symbol.reference())) {
+					result.function_index = index + 1;
+					return true;
+				}
+			AnalyzedNode referent;
+			referent.kind = SyntaxKind::GlobalAddr;
+			referent.name = constant.symbol;
+			referent.source_token = token;
+			bool found = false;
+			for (const ObjectSymbol& symbol : parser.objects)
+				if (!StrCompare(symbol.linkage_name.reference(), referent.name.reference())) {
+					referent.source_type = symbol.type; found = true; break;
+				}
+			for (const StaticLocalObject& symbol : parser.static_locals)
+				if (!StrCompare(symbol.name.reference(), referent.name.reference())) {
+					referent.source_type = symbol.type; found = true; break;
+				}
+			if (!found) return Fail("unknown constant address target", token);
+			if (!Address(referent, result)) return false;
+		}
+		result.offset = constant.addend;
+		result.subobject = constant.pointer_subobject;
+		return true;
+	}
+
+	bool Read(const AnalyzedNode& node, Cell address, Cell& result) {
+		if (!address.width && node.constant.available && !node.constant.aggregate_id)
+			return RestoreConstant(node.constant, node.result.type, result, node.source_token);
+		stduint bytes = node.result.type == clover::Type::Ptr ? parser.target.pointer_bits / 8 :
+			(Width(node.result.type) + 7) / 8;
+		if (node.source_type.bit_field_width)
+			bytes = (node.bit_offset + node.source_type.bit_field_width + 7) / 8;
+		if (!Resolve(address, node.source_type, node.source_token) ||
+			!CheckAddress(address, bytes, node.source_token) ||
+			!CheckActive(address, node.source_token)) return false;
+		const Object& object = objects[address.object - 1];
+		const ConstantSubobject& subobject = object.layout.subobjects.begin()[address.subobject];
+		if (subobject.type.IsVolatile())
+			return Fail("volatile read is not permitted in a constant expression", node.source_token);
+		if (!object.readable || !subobject.initialized)
+			return Fail("read of a non-constant or uninitialized object in constant expression", node.source_token);
 		for (const StoredValue& stored : object.values)
-			if (stored.offset == address.offset) {
-				if (stored.value.type != node.result.type &&
-					!(stored.value.type == clover::Type::I1 && node.result.type == clover::Type::I8))
-					return Fail("incompatible object access in constant expression", node.source_token);
+			if (stored.subobject == address.subobject) {
 				result = stored.value;
 				result.type = node.result.type;
 				result.width = node.result.type == clover::Type::Ptr ? parser.target.pointer_bits : Width(node.result.type);
 				return true;
 			}
-		return Fail("read of a non-constant or uninitialized object in constant expression", node.source_token);
+		ConstantValue constant = subobject.value;
+		if (!constant.available) return Fail("read of an uninitialized subobject in constant expression", node.source_token);
+		return RestoreConstant(constant, node.result.type, result, node.source_token);
 	}
 
-	bool Write(const AnalyzedNode& node, const Cell& address, Cell value) {
+	bool Write(const AnalyzedNode& node, Cell address, Cell value) {
 		stduint bytes = value.address ? parser.target.pointer_bits / 8 : (value.width + 7) / 8;
-		if (!CheckAddress(address, bytes, node.source_token)) return false;
+		if (node.source_type.bit_field_width)
+			bytes = (node.bit_offset + node.source_type.bit_field_width + 7) / 8;
+		if (!Resolve(address, node.source_type, node.source_token) ||
+			!CheckAddress(address, bytes, node.source_token) ||
+			!CheckActive(address, node.source_token, true)) return false;
 		Object& object = objects[address.object - 1];
-		if (object.outside || object.symbol.getByteCount()) return Fail("modification of an outside object in constant expression", node.source_token);
+		if (object.outside) return Fail("modification of an outside object in constant expression", node.source_token);
 		if (!value.width) return Fail("object requires a constant value", node.source_token);
-		if (object.read_only && !node.is_initialization)
-			return Fail("modification of a const object in constant expression", node.source_token);
-		for (StoredValue& stored : object.values) if (stored.offset == address.offset) {
-			if (stored.value.read_only && !node.is_initialization)
-				return Fail("modification of a const subobject in constant expression", node.source_token);
-			bool read_only = stored.value.read_only;
+		ConstantSubobject& subobject = object.layout.subobjects[address.subobject];
+		if (subobject.type.bit_field_width) {
+			unsigned width = subobject.type.bit_field_width;
+			value.bits &= Mask(width);
+			if (!subobject.type.is_unsigned && subobject.type.kind != TypeKind::Bool &&
+				(value.bits & (uint64(1) << (width - 1))))
+				value.bits |= Mask(value.width) ^ Mask(width);
+		}
+		if ((object.read_only || subobject.type.IsConst()) && !node.is_initialization && !ConstructingAllows(address))
+			return Fail("modification of a const subobject in constant expression", node.source_token);
+		subobject.initialized = true;
+		for (StoredValue& stored : object.values) if (stored.subobject == address.subobject) {
 			stored.value = value;
-			stored.value.read_only = read_only;
 			return true;
 		}
 		StoredValue stored;
-		stored.offset = address.offset;
+		stored.subobject = address.subobject;
 		stored.value = value;
-		stored.value.read_only = node.source_type.IsConst();
 		return object.values.Append(stored) ? true : Fail("not enough memory for object value", node.source_token, true);
+	}
+
+	bool ConstructingAllows(const Cell& address) const {
+		for (stduint index = constructing.Count(); index; index--) {
+			const Cell& receiver = constructing.begin()[index - 1];
+			if (receiver.object != address.object) continue;
+			const Object& object = objects.begin()[address.object - 1];
+			for (stduint child = address.subobject;;) {
+				if (child == receiver.subobject) return true;
+				const ConstantSubobject& current = object.layout.subobjects.begin()[child];
+				if (current.parent == stduint(-1)) break;
+				const ConstantSubobject& parent = object.layout.subobjects.begin()[current.parent];
+				if (parent.type.IsRecord() && parser.records.begin()[parent.type.record_id - 1].members.begin()[current.index].type.IsConst())
+					break;
+				child = current.parent;
+			}
+		}
+		return false;
+	}
+
+	bool BeginAggregate(const AnalyzedNode& node, Cell address) {
+		if (!Resolve(address, node.source_type, node.source_token) ||
+			!CheckActive(address, node.source_token, true)) return false;
+		Object& object = objects[address.object - 1];
+		if (object.outside) return Fail("initialization of an outside aggregate in constant expression", node.source_token);
+		ConstantSubobject& subobject = object.layout.subobjects[address.subobject];
+		subobject.initialized = true;
+		if (subobject.type.IsRecord() &&
+			parser.records.begin()[subobject.type.record_id - 1].kind == RecordKind::Union) {
+			// C++17 [dcl.init.aggr]: even an empty first member needs an explicit active-member identity.
+			const RecordSymbol& record = parser.records.begin()[subobject.type.record_id - 1];
+			subobject.active_member = node.member_index < record.members.Count() ? node.member_index : stduint(-1);
+		}
+		return true;
+	}
+
+	bool CopySubobject(const AnalyzedNode& node, Cell destination, Cell source, unsigned depth = 0) {
+		if (depth >= 128 || ++steps > 100000) return Fail("constant record copy limit exceeded", node.source_token);
+		if (!CheckAddress(source, 0, node.source_token, true) || !CheckActive(source, node.source_token) ||
+			!CheckAddress(destination, 0, node.source_token, true) ||
+			!CheckActive(destination, node.source_token, true)) return false;
+		ConstantSubobject original = objects[source.object - 1].layout.subobjects[source.subobject];
+		if (!objects[source.object - 1].readable || !original.initialized)
+			return Fail("record copy reads a non-constant or uninitialized object", node.source_token);
+		if (objects[destination.object - 1].outside)
+			return Fail("record copy modifies an outside object", node.source_token);
+		if (!original.type.IsRecord() && !original.type.IsArray()) {
+			AnalyzedNode load = node;
+			load.source_type = original.type;
+			load.bit_offset = original.bit_offset;
+			load.result.type = original.type.kind == TypeKind::Bool && original.type.IsInteger() ?
+				clover::Type::I8 : parser.ValueType(original.type);
+			Cell value;
+			if (!Read(load, source, value)) return false;
+			load.source_type = objects[destination.object - 1].layout.subobjects[destination.subobject].type;
+			return Write(load, destination, value);
+		}
+		ConstantSubobject& target = objects[destination.object - 1].layout.subobjects[destination.subobject];
+		target.initialized = true;
+		target.active_member = original.active_member;
+		bool is_union = original.type.IsRecord() &&
+			parser.records.begin()[original.type.record_id - 1].kind == RecordKind::Union;
+		stduint count = original.type.IsArray() ?
+			original.type.layers.begin()[original.type.layers.Count() - 1].array_count :
+			parser.records.begin()[original.type.record_id - 1].members.Count();
+		for (stduint index = 0; index < count; index++) {
+			if (original.type.IsRecord() &&
+				!parser.records.begin()[original.type.record_id - 1].members.begin()[index].name.getByteCount() &&
+				!parser.records.begin()[original.type.record_id - 1].members.begin()[index].is_anonymous_record) continue;
+			if (is_union && original.active_member != index) continue;
+			Cell from = source, to = destination;
+			from.subobject = Child(objects[source.object - 1], source.subobject, index);
+			to.subobject = Child(objects[destination.object - 1], destination.subobject, index);
+			if (from.subobject == stduint(-1) || to.subobject == stduint(-1))
+				return Fail("invalid record copy layout", node.source_token, true);
+			from.offset = objects[source.object - 1].layout.subobjects[from.subobject].offset;
+			to.offset = objects[destination.object - 1].layout.subobjects[to.subobject].offset;
+			if (!CopySubobject(node, to, from, depth + 1)) return false;
+		}
+		return true;
 	}
 
 	bool Allocate(Frame& frame, unsigned count, stduint token) {
@@ -477,15 +729,53 @@ class ConstantEvaluator {
 			frame.values.begin()[reference.id] : Cell();
 	}
 
+	stduint PointerSequence(const Cell& pointer, const Type& element) const {
+		const Object& object = objects.begin()[pointer.object - 1];
+		const ConstantSubobject& subobject = object.layout.subobjects.begin()[pointer.subobject];
+		if (subobject.type.IsArray() && !SameObjectType(subobject.type, element)) return pointer.subobject;
+		if (subobject.parent != stduint(-1) &&
+			object.layout.subobjects.begin()[subobject.parent].type.IsArray()) return subobject.parent;
+		return pointer.subobject;
+	}
+
 	bool Binary(const AnalyzedNode& node, Cell left, Cell right, Cell& result) {
+		if (node.kind == SyntaxKind::PtrDiff) {
+			if (!CheckAddress(left, 0, node.source_token, true) || !CheckAddress(right, 0, node.source_token, true)) return false;
+			if (left.object != right.object || PointerSequence(left, node.source_type) != PointerSequence(right, node.source_type))
+				return Fail("pointer subtraction requires the same array object in constant expression", node.source_token);
+			stdsint distance = left.offset - right.offset;
+			stduint stride = parser.TypeSizeBits(node.source_type) / parser.target.byte_bits;
+			result.width = Width(node.result.type);
+			result.type = node.result.type;
+			if (!stride || distance % (stdsint)stride)
+				return Fail("invalid element distance in constant expression", node.source_token);
+			stdsint count = distance / (stdsint)stride;
+			if (result.width < 64 && (count < -(stdsint(1) << (result.width - 1)) ||
+				count > (stdsint(1) << (result.width - 1)) - 1)) return Fail("pointer difference is not representable", node.source_token);
+			result.bits = (uint64)count & Mask(result.width);
+			return true;
+		}
 		if (node.kind == SyntaxKind::ICmp && left.width && right.width && left.address && right.address) {
-			if (node.predicate != clover::ICmpPredicate::EQ && node.predicate != clover::ICmpPredicate::NE)
-				return Fail("unsupported pointer comparison in constant expression", node.source_token);
 			if ((left.object && !CheckAddress(left, 0, node.source_token, true)) ||
 				(right.object && !CheckAddress(right, 0, node.source_token, true))) return false;
 			result.type = clover::Type::I1;
 			result.width = 1;
-			result.bits = left.object == right.object && left.offset == right.offset;
+			if (node.predicate != clover::ICmpPredicate::EQ && node.predicate != clover::ICmpPredicate::NE) {
+				Type element;
+				if (!left.object || left.object != right.object || !node.source_type.RemovePointer(element) ||
+					PointerSequence(left, element) != PointerSequence(right, element))
+					return Fail("pointer ordering requires the same array object in constant expression", node.source_token);
+				switch (node.predicate) {
+				case clover::ICmpPredicate::ULT: result.bits = left.offset < right.offset; break;
+				case clover::ICmpPredicate::ULE: result.bits = left.offset <= right.offset; break;
+				case clover::ICmpPredicate::UGT: result.bits = left.offset > right.offset; break;
+				case clover::ICmpPredicate::UGE: result.bits = left.offset >= right.offset; break;
+				default: return Fail("invalid constant pointer comparison", node.source_token, true);
+				}
+				return true;
+			}
+			result.bits = left.object == right.object && left.function_index == right.function_index &&
+				left.offset == right.offset && left.bits == right.bits;
 			if (node.predicate == clover::ICmpPredicate::NE) result.bits = !result.bits;
 			return true;
 		}
@@ -573,6 +863,12 @@ class ConstantEvaluator {
 	}
 
 	bool Call(const AnalyzedNode& node, Frame& caller, Cell& result, unsigned depth) {
+		struct EvaluationScope {
+			bool& mode;
+			bool previous;
+			EvaluationScope(bool& value) : mode(value), previous(value) { mode = false; }
+			~EvaluationScope() { mode = previous; }
+		} evaluation_scope(static_initializer);
 		if (depth >= 128) return Fail("constant evaluation call depth exceeded", node.source_token);
 		if (node.has_callee_value)
 			return Fail("indirect calls are not supported in constant evaluation", node.source_token);
@@ -590,15 +886,19 @@ class ConstantEvaluator {
 		if (!source)
 			return Fail("constexpr function is used before its definition", node.source_token);
 		const FunctionSymbol& symbol = parser.symbols[selected];
-		if (symbol.owner_record_id && !symbol.is_static_member)
-			return Fail("object member calls are not supported in constant evaluation", node.source_token);
 		const FunctionType* signature = parser.FunctionSignature(symbol.type);
 		if (!signature || signature->is_variadic)
 			return Fail("variadic calls are not supported in constant evaluation", node.source_token);
 		for (const Type& type : signature->parameter_types)
-			if (!type.IsArithmetic() && !type.IsPointer() && !type.IsReference())
+			if (!type.IsArithmetic() && !type.IsInteger() && !type.IsPointer() && !type.IsReference())
 				return Fail("unsupported constant parameter type", node.source_token);
 		ObjectScope call_scope(objects, true);
+		struct ConstructionScope {
+			uni::Vector<Cell>& receivers;
+			stduint begin;
+			ConstructionScope(uni::Vector<Cell>& values) : receivers(values), begin(values.Count()) {}
+			~ConstructionScope() { if (receivers.Count() > begin) receivers.Remove(begin, receivers.Count() - begin); }
+		} construction_scope(constructing);
 		Frame frame;
 		if (!Allocate(frame, source->value_count, node.source_token)) return false;
 		if (source->parameters.Count() != node.call_arguments.Count())
@@ -606,7 +906,13 @@ class ConstantEvaluator {
 		for (stduint index = 0; index < source->parameters.Count(); index++) {
 			Cell argument = Operand(caller, node.call_arguments.begin()[index].value);
 			if (!argument.width) return Fail("constexpr call requires constant arguments", node.source_token);
-			if (signature->parameter_types.begin()[index].IsReference() &&
+			stduint implicit = symbol.owner_record_id && !symbol.is_static_member ? 1 : 0;
+			if (implicit && !index) {
+				if (!CheckAddress(argument, 1, node.source_token)) return false;
+				if (symbol.function_kind == FunctionKind::Constructor && !constructing.Append(argument))
+					return Fail("not enough memory for constructor lifetime", node.source_token, true);
+			}
+			else if (signature->parameter_types.begin()[index - implicit].IsReference() &&
 				!CheckAddress(argument, 1, node.source_token)) return false;
 			frame.values[source->parameters.begin()[index].value.id] = argument;
 		}
@@ -616,6 +922,11 @@ class ConstantEvaluator {
 		if (frame.flow != Flow::Return && !return_type.IsVoid())
 			return Fail("constexpr call reaches the end without returning", node.source_token);
 		result = frame.result;
+		if (return_type.IsReference()) {
+			Type referred;
+			if (!return_type.RemoveReference(referred) || !Resolve(result, referred, node.source_token) ||
+				!CheckAddress(result, 0, node.source_token)) return false;
+		}
 		return true;
 	}
 
@@ -627,7 +938,7 @@ class ConstantEvaluator {
 			if (frame.flow != Flow::Next) break;
 			if (++steps > 100000)
 				return Fail("constant evaluation step limit exceeded", node.source_token);
-			if (node.forbidden_constant_cast)
+			if (node.forbidden_constant_cast && !(static_initializer && node.kind == SyntaxKind::IntToPtr))
 				return Fail("reinterpretation cast is not permitted in constant expression", node.source_token);
 			Cell result, left, right;
 			if (node.operands.Count()) left = Operand(frame, node.operands.begin()[0]);
@@ -635,7 +946,8 @@ class ConstantEvaluator {
 			switch (node.kind) {
 			case SyntaxKind::ReferenceBind:
 				if (!CheckAddress(left, parser.TypeSizeBits(node.source_type) / 8, node.source_token)) return false;
-				continue;
+				result = left;
+				break;
 			case SyntaxKind::Block:
 				if (!Block(source, node.then_block, frame, depth + 1)) return false;
 				continue;
@@ -701,38 +1013,81 @@ class ConstantEvaluator {
 			case SyntaxKind::GlobalAddr:
 				if (!Address(node, result)) return false;
 				break;
+			case SyntaxKind::FunctionAddr:
+				result.address = true;
+				result.width = parser.target.pointer_bits;
+				result.type = clover::Type::Ptr;
+				for (stduint symbol = 0; symbol < parser.symbols.Count(); symbol++)
+					if (!StrCompare(parser.symbols[symbol].linkage_name.reference(), node.name.reference())) {
+						result.function_index = symbol + 1;
+						break;
+					}
+				if (!result.function_index) return Fail("unknown function address", node.source_token, true);
+				break;
 			case SyntaxKind::Load:
+				if (node.is_volatile) return Fail("volatile read is not permitted in a constant expression", node.source_token);
 				if (!left.width && !node.constant.available)
 					return Fail("read of a non-constant or uninitialized object in constant expression", node.source_token);
 				if (!Read(node, left, result)) return false;
 				break;
 			case SyntaxKind::Store:
+				if (node.is_volatile) return Fail("volatile write is not permitted in a constant expression", node.source_token);
 				if (!right.width)
 					return Fail("modification of an outside object in constant expression", node.source_token);
 				if (!Write(node, right, left)) return false;
 				continue;
-			case SyntaxKind::PtrAdd: {
-				if (!right.width || right.address || !CheckAddress(left, 0, node.source_token, true)) return false;
-				stduint stride = node.has_object_type ? parser.TypeSizeBits(node.source_type) / 8 : 1;
-				bool negative = (right.bits & (uint64(1) << (right.width - 1))) != 0;
-				uint64 magnitude = negative ? Magnitude(right) : right.bits;
-				if (!stride || magnitude > uint64(INT64_MAX) / stride)
-					return Fail("pointer offset overflow in constant expression", node.source_token);
-				uint64 distance = magnitude * stride;
-				if ((negative && distance > (uint64)left.offset) ||
-					(!negative && distance > objects[left.object - 1].bytes - (uint64)left.offset))
-					return Fail("out-of-bounds pointer offset in constant expression", node.source_token);
-				result = left;
-				result.offset += negative ? -(stdsint)distance : (stdsint)distance;
+			case SyntaxKind::MemberAddr:
+				if (!MemberAddress(node, left, result)) return false;
 				break;
+			case SyntaxKind::AggregateInit:
+				if (!BeginAggregate(node, left)) return false;
+				continue;
+			case SyntaxKind::ObjectInit: {
+				if (!Resolve(left, node.source_type, node.source_token) ||
+					!CheckActive(left, node.source_token, true)) return false;
+				Object& object = objects[left.object - 1];
+				if (object.outside) return Fail("construction of an outside object", node.source_token);
+				object.layout.subobjects[left.subobject].initialized = true;
+				continue;
 			}
-			case SyntaxKind::IntToPtr:
-				if (!left.width || left.address || left.bits)
+			case SyntaxKind::RecordCopy:
+				if (!Resolve(left, node.source_type, node.source_token) ||
+					!Resolve(right, node.source_type, node.source_token) ||
+					!CopySubobject(node, left, right)) return false;
+				continue;
+			case SyntaxKind::PtrAdd:
+				if (!PointerOffset(node, left, right, result)) return false;
+				break;
+			case SyntaxKind::IntToPtr: {
+				if (!left.width || left.address || (!static_initializer && left.bits))
 					return Fail("integer-to-pointer cast is not a constant expression", node.source_token);
+				frontend_c_detail::NumericConstant numeric;
+				numeric.bits = left.bits;
+				numeric.type = NumericType(left, true);
+				FrontendCType pointer_integer = frontend_c_detail::PointerIntegerType(parser.data_layout, false);
+				if (!frontend_c_detail::ConvertNumericConstant(numeric, pointer_integer, parser.data_layout))
+					return Fail("unsupported target pointer representation", node.source_token);
+				used_static_cast = used_static_cast || node.forbidden_constant_cast;
 				result.address = true;
 				result.width = parser.target.pointer_bits;
 				result.type = clover::Type::Ptr;
+				result.bits = numeric.bits;
 				break;
+			}
+			case SyntaxKind::PtrToInt: {
+				if (!static_initializer || !left.width || !left.address || left.object || left.function_index)
+					return Fail("pointer-to-integer cast is not a constant expression", node.source_token);
+				frontend_c_detail::NumericConstant numeric;
+				numeric.bits = left.bits;
+				numeric.type = frontend_c_detail::PointerIntegerType(parser.data_layout, false);
+				if (!frontend_c_detail::ConvertNumericConstant(numeric, node.source_type.CArithmeticType(), parser.data_layout))
+					return Fail("unsupported pointer-to-integer constant conversion", node.source_token);
+				used_static_cast = true;
+				result.width = Width(node.result.type);
+				result.type = node.result.type;
+				result.bits = numeric.bits;
+				break;
+			}
 			case SyntaxKind::FAdd: case SyntaxKind::FSub: case SyntaxKind::FMul:
 			case SyntaxKind::FDiv: case SyntaxKind::FNeg: case SyntaxKind::FCmp:
 				if (!FloatOperation(node, left, right, result)) return false;
@@ -767,6 +1122,10 @@ class ConstantEvaluator {
 			case SyntaxKind::Call:
 				if (!Call(node, frame, result, depth + 1)) return false;
 				break;
+			case SyntaxKind::VaStart:
+			case SyntaxKind::VaArg:
+			case SyntaxKind::VaEnd:
+				return Fail("variadic cursor operations are not permitted in a constant expression", node.source_token);
 			default:
 				if (!Width(node.result.type) || !node.has_result || node.operands.Count() != 2)
 					return Fail("operation is not supported in integer constant evaluation", node.source_token);
@@ -783,79 +1142,242 @@ class ConstantEvaluator {
 	}
 
 public:
-	ConstantEvaluator(Parser& owner, ConstantFailure& diagnostic) : parser(owner), failure(diagnostic) {}
+	ConstantEvaluator(Parser& owner, ConstantFailure& diagnostic, bool static_data = false) :
+		parser(owner), failure(diagnostic), static_initializer(static_data) {}
 
-	bool Evaluate(const AnalyzedFunction& source, stduint block,
-		ExpressionReference value, ConstantValue& result) {
-		Frame frame;
-		if (!Allocate(frame, source.value_count, 0)) return false;
-		// A local constexpr object can be read through &/* without allowing its address to escape.
-		for (const Local& local : parser.locals) {
-			if (local.function_index || local.address.type != clover::Type::Ptr ||
-				local.address.id >= frame.values.Count() || frame.values[local.address.id].width) continue;
-			bool is_static = false;
-			Cell address;
-			for (const AnalyzedBlock& candidate : source.blocks)
-				for (const AnalyzedNode& node : candidate.nodes)
-					if (node.has_result && node.result.id == local.address.id && node.kind == SyntaxKind::GlobalAddr) {
-						if (!Address(node, address)) return false;
-						is_static = true;
-					}
-			if (!is_static) {
+	bool SaveCell(const Cell& cell, ConstantValue& result, stduint token) {
+		if (!cell.width) return Fail("initializer is not a supported constant expression", token);
+		if (cell.address && cell.function_index)
+			result.symbol = parser.symbols[cell.function_index - 1].linkage_name;
+		if (cell.address && cell.object) {
+			if (!CheckAddress(cell, 0, token, true)) return false;
+			if (!objects[cell.object - 1].symbol.getByteCount())
+				return Fail("address of an automatic object cannot escape constant evaluation", token);
+			result.symbol = objects[cell.object - 1].symbol;
+			result.addend = cell.offset;
+			result.pointer_subobject = cell.subobject;
+		}
+		result.available = true;
+		result.requires_static_folding = used_static_cast;
+		result.bits = cell.bits;
+		result.high_bits = cell.high_bits;
+		return true;
+	}
+
+	const AnalyzedNode* Definition(const AnalyzedFunction& source, ExpressionReference reference,
+		stduint& owner) const {
+		for (owner = 0; owner < source.blocks.Count(); owner++)
+			for (const AnalyzedNode& node : source.blocks.begin()[owner].nodes)
+				if (node.has_result && node.result.id == reference.id) return &node;
+		return nullptr;
+	}
+
+	bool RestoreAddress(const AnalyzedFunction& source, Frame& frame, ExpressionReference reference,
+		unsigned depth = 0) {
+		if (reference.id >= frame.values.Count()) return Fail("invalid constant address value", 0, true);
+		if (frame.values[reference.id].width) return true;
+		if (depth >= 256) return Fail("constant address nesting limit exceeded", 0);
+		stduint owner;
+		const AnalyzedNode* node = Definition(source, reference, owner);
+		if (!node || owner >= evaluation_begin) return true;
+		Cell result;
+		if (node->kind == SyntaxKind::Local) {
+			for (const Local& local : parser.locals) {
+				if (local.function_index || local.address.id != reference.id) continue;
 				Object object;
 				object.outside = true;
-				object.bytes = parser.TypeSizeBits(local.type) / 8;
-				object.read_only = local.type.IsConst();
-				if (local.constant.available) {
-					AnalyzedNode load;
-					load.constant = local.constant;
-					load.result.type = parser.ValueType(local.type);
-					StoredValue stored;
-					if (!Read(load, Cell(), stored.value) || !object.values.Append(stored))
-						return Fail("cannot restore a local constant", 0, true);
-				}
-				if (!objects.Append(object)) return Fail("not enough memory for outside object", 0, true);
-				address.object = objects.Count();
-				address.width = parser.target.pointer_bits;
-				address.address = true;
-				address.type = clover::Type::Ptr;
+				if (!PrepareObject(object, local.type, local.constant, node->source_token)) return false;
+				if (!objects.Append(object)) return Fail("not enough memory for outside object", node->source_token, true);
+				result.object = objects.Count();
+				result.width = parser.target.pointer_bits;
+				result.address = true;
+				result.type = clover::Type::Ptr;
+				break;
 			}
-			frame.values[local.address.id] = address;
+		}
+		else if (node->kind == SyntaxKind::GlobalAddr) {
+			if (!Address(*node, result)) return false;
+		}
+		else if (node->kind == SyntaxKind::ReferenceBind && node->constant.available) {
+			if (!RestoreConstant(node->constant, clover::Type::Ptr, result, node->source_token)) return false;
+		}
+		else if (node->kind == SyntaxKind::Const) {
+			result.width = Width(node->result.type);
+			result.type = node->result.type;
+			result.bits = (uint64)node->immediate & Mask(result.width);
+		}
+		else if (node->kind == SyntaxKind::MemberAddr || node->kind == SyntaxKind::PtrAdd) {
+			for (const ExpressionReference& operand : node->operands)
+				if (!RestoreAddress(source, frame, operand, depth + 1)) return false;
+			Cell left = Operand(frame, node->operands.begin()[0]);
+			if (!left.width) return true;
+			if (node->kind == SyntaxKind::MemberAddr) {
+				if (!MemberAddress(*node, left, result)) return false;
+			}
+			else {
+				Cell right = Operand(frame, node->operands.begin()[1]);
+				if (!right.width) return true;
+				if (!PointerOffset(*node, left, right, result)) return false;
+			}
+		}
+		frame.values[reference.id] = result;
+		return true;
+	}
+
+	bool Evaluate(const AnalyzedFunction& source, stduint block,
+		ExpressionReference value, ConstantValue& result, const Type* aggregate_type,
+		const uni::String& symbol) {
+		initializing_symbol = symbol;
+		evaluation_begin = block;
+		Frame frame;
+		if (!Allocate(frame, source.value_count, 0)) return false;
+		// Restore only referenced outside declarations; unrelated large arrays need no evaluation layout.
+		for (stduint index = block; index < source.blocks.Count(); index++)
+			for (const AnalyzedNode& node : source.blocks.begin()[index].nodes) {
+				for (const ExpressionReference& operand : node.operands)
+					if (!RestoreAddress(source, frame, operand)) return false;
+				for (const AnalyzedCallArgument& argument : node.call_arguments)
+					if (!RestoreAddress(source, frame, argument.value)) return false;
+			}
+		if (!RestoreAddress(source, frame, value)) return false;
+		if (aggregate_type) {
+			Cell address = Operand(frame, value);
+			if (!CheckAddress(address, 0, 0, true)) return false;
+			objects[address.object - 1].outside = false;
+			objects[address.object - 1].readable = true;
 		}
 		if (!Block(source, block, frame, 0)) return false;
 		Cell cell = Operand(frame, value);
-		if (!cell.width) return Fail("initializer is not a supported constant expression", 0);
-		if (cell.address && cell.object) {
-			if (!CheckAddress(cell, 0, 0, true)) return false;
-			if (!objects[cell.object - 1].symbol.getByteCount())
-				return Fail("address of an automatic object cannot escape constant evaluation", 0);
-			result.symbol = objects[cell.object - 1].symbol;
-			result.addend = cell.offset;
+		if (!aggregate_type) return SaveCell(cell, result, 0);
+		if (!Resolve(cell, *aggregate_type, 0)) return false;
+		const Object& object = objects[cell.object - 1];
+		ConstantAggregate aggregate = object.layout;
+		for (stduint index = 0; index < aggregate.subobjects.Count(); index++) {
+			bool active = true;
+			for (stduint child = index; aggregate.subobjects.begin()[child].parent != stduint(-1);) {
+				const ConstantSubobject& current = aggregate.subobjects.begin()[child];
+				const ConstantSubobject& parent = aggregate.subobjects.begin()[current.parent];
+				if (parent.type.IsRecord() && parser.records.begin()[parent.type.record_id - 1].kind == RecordKind::Union &&
+					parent.active_member != current.index) { active = false; break; }
+				child = current.parent;
+			}
+			if (!active) continue;
+			ConstantSubobject& subobject = aggregate.subobjects[index];
+			if (!subobject.initialized) return Fail("uninitialized subobject in constexpr aggregate", 0);
+			if (subobject.type.IsArray() || subobject.type.IsRecord()) continue;
+			for (const StoredValue& stored : object.values)
+				if (stored.subobject == index && !SaveCell(stored.value, subobject.value, 0)) return false;
+			if (!subobject.value.available) return Fail("uninitialized member in constexpr aggregate", 0);
 		}
+		if (!parser.constant_aggregates.Append(aggregate))
+			return Fail("not enough memory for constant aggregate value", 0, true);
+		result.aggregate_id = parser.constant_aggregates.Count();
 		result.available = true;
-		result.bits = cell.bits;
-		result.high_bits = cell.high_bits;
+		result.requires_static_folding = used_static_cast;
 		return true;
 	}
 };
 
 bool Parser::EvaluateConstantValue(const AnalyzedFunction& source, stduint block,
-	ExpressionReference value, ConstantValue& result, ConstantFailure& failure) {
-	ConstantEvaluator evaluator(*this, failure);
-	return evaluator.Evaluate(source, block, value, result);
+	ExpressionReference value, ConstantValue& result, ConstantFailure& failure,
+	const Type* aggregate_type, const uni::String& symbol, bool static_initializer) {
+	ConstantEvaluator evaluator(*this, failure, static_initializer);
+	return evaluator.Evaluate(source, block, value, result, aggregate_type, symbol);
+}
+
+bool Parser::CheckConstantObjectType(const Type& type, unsigned depth) {
+	if (depth >= 128) return Error("constexpr object type nesting limit exceeded", DiagnosticStage::Semantic);
+	if (type.IsReference() || type.IsArithmetic() || type.IsInteger() || type.IsPointer()) return true;
+	if (type.IsArray()) {
+		Type element;
+		return CheckObjectType(type) && type.RemoveArray(element) && CheckConstantObjectType(element, depth + 1);
+	}
+	if (type.IsRecord()) {
+		if (!CheckObjectType(type)) return false;
+		for (const RecordMember& member : records.begin()[type.record_id - 1].members)
+			if (!CheckConstantObjectType(member.type, depth + 1)) return false;
+		return true;
+	}
+	return Error("constexpr object requires a supported literal type", DiagnosticStage::Semantic);
 }
 
 bool Parser::ApplyConstexprObject(Type& type, const DeclarationSpecifiers& specifiers) {
 	if (!specifiers.is_constexpr) return true;
-	if (!type.IsArithmetic() && !type.IsPointer())
-		return Error("constexpr objects currently require a scalar or scalar-reference type", DiagnosticStage::Semantic);
+	if (!CheckConstantObjectType(type)) return false;
 	// C++17 [dcl.constexpr]: constexpr applies const to the object, not its pointed-to type.
 	type.AddConst();
 	return true;
 }
 
+bool Parser::CheckListInitialization(Value& source, const Type& destination,
+	const ConstantValue& constant) {
+	// P1957R2 (defect report): pointer-to-bool is also narrowing in C++17 mode.
+	if (source.type.IsPointer() && destination.kind == TypeKind::Bool && destination.IsInteger())
+		return Error("narrowing conversion in list initializer", DiagnosticStage::Semantic);
+	if (!source.type.IsArithmetic() || !destination.IsArithmetic()) return true;
+	// C++17 [dcl.init.list]/7: test the source value before assignment conversions erase its range.
+	bool narrowing = false;
+	if (source.type.IsFloating() && destination.IsInteger()) narrowing = true;
+	else if (source.type.IsInteger() && destination.IsInteger()) {
+		unsigned from_bits = source.type.kind == TypeKind::Bool ? 1 :
+			frontend_c_detail::IntegerTypeBits(source.type.CArithmeticType(), data_layout);
+		unsigned to_bits = destination.kind == TypeKind::Bool ? 1 :
+			frontend_c_detail::IntegerTypeBits(destination.CArithmeticType(), data_layout);
+		bool from_signed = source.type.kind != TypeKind::Bool && !source.type.is_unsigned;
+		bool to_signed = destination.kind != TypeKind::Bool && !destination.is_unsigned;
+		bool covers_range = to_signed ? (from_signed ? to_bits >= from_bits : to_bits > from_bits) :
+			!from_signed && to_bits >= from_bits;
+		if (covers_range) return true;
+		narrowing = true;
+		if (constant.available) {
+			uint64 from_mask = from_bits == 64 ? ~(uint64)0 : (uint64(1) << from_bits) - 1;
+			uint64 bits = constant.bits & from_mask;
+			bool negative = from_signed && (bits & (uint64(1) << (from_bits - 1)));
+			if (negative) {
+				uint64 magnitude = (uint64(0) - bits) & from_mask;
+				narrowing = !to_signed || magnitude > (uint64(1) << (to_bits - 1));
+			}
+			else {
+				uint64 maximum = to_signed ? (uint64(1) << (to_bits - 1)) - 1 :
+					to_bits == 64 ? ~(uint64)0 : (uint64(1) << to_bits) - 1;
+				narrowing = bits > maximum;
+			}
+		}
+	}
+	else if (destination.IsFloating() && (source.type.IsInteger() ||
+		TypeSizeBits(source.type) > TypeSizeBits(destination))) {
+		narrowing = true;
+		if (constant.available) {
+			frontend_c_detail::NumericConstant converted;
+			converted.type = source.type.CArithmeticType();
+			converted.bits = constant.bits;
+			converted.high_bits = constant.high_bits;
+			if (frontend_c_detail::ConvertNumericConstant(converted,
+				destination.CArithmeticType(), data_layout)) {
+				if (source.type.IsInteger()) {
+					if (frontend_c_detail::ConvertNumericConstant(converted,
+						source.type.CArithmeticType(), data_layout))
+						narrowing = converted.bits != constant.bits;
+				}
+				else {
+					unsigned fraction = destination.kind == TypeKind::Float ? 23 : 52;
+					uint64 exponent_mask = destination.kind == TypeKind::Float ? 0xFF : 0x7FF;
+					narrowing = ((converted.bits >> fraction) & exponent_mask) == exponent_mask;
+				}
+			}
+		}
+	}
+	return !narrowing || Error("narrowing conversion in list initializer", DiagnosticStage::Semantic);
+}
+
+bool Parser::ParseListInitializer(const Type& destination, Value& value,
+	ConstantValue& constant, bool require_constant) {
+	return ParseConstantInitializer(destination, value, constant, require_constant, false, true);
+}
+
 bool Parser::ParseConstantInitializer(const Type& type, Value& value,
-	ConstantValue& constant, bool required, bool array_bound) {
+	ConstantValue& constant, bool required, bool array_bound, bool list_initialization, bool infer_type,
+	bool bit_field_width, bool static_initializer) {
 	if (!function.blocks.Count()) {
 		AnalyzedBlock root;
 		if (!function.blocks.Append(root)) return Error("not enough memory while starting constant initializer");
@@ -866,15 +1388,50 @@ bool Parser::ParseConstantInitializer(const Type& type, Value& value,
 	AnalyzedBlock expression;
 	if (!function.blocks.Append(expression)) return Error("not enough memory while analyzing constant initializer");
 	current_block = begin;
-	bool parsed = array_bound ? ParseLogicalOr(value) : ParseAssignment(value);
-	if (parsed && array_bound && !value.type.IsInteger())
-		parsed = Error("array bound must have integer type", DiagnosticStage::Semantic);
-	if (parsed) parsed = array_bound ? ToRValue(value) : ConvertForAssignment(value, type);
+	stduint initializer_token = position;
+	bool parsed = bit_field_width ? ParseConditional(value) :
+		array_bound ? ParseLogicalOr(value) : ParseAssignment(value);
+	if (parsed && list_initialization) {
+		parsed = ToRValue(value);
+		if (parsed) {
+			ConstantValue original;
+			ConstantFailure original_failure;
+			function.value_count = next_value;
+			if (value.type.IsArithmetic())
+				EvaluateConstantValue(function, begin, value.value, original, original_failure);
+			function.value_count = saved_count;
+			if (original_failure.internal) return Error(original_failure.message, DiagnosticStage::Semantic);
+			stduint end_token = position;
+			position = initializer_token;
+			parsed = CheckListInitialization(value, type, original);
+			if (parsed) position = end_token;
+		}
+	}
+	if (parsed && array_bound && (!value.type.IsInteger() || value.type.scoped_enum))
+		parsed = Error(bit_field_width ? "bit-field width must have integer type" :
+			"array bound must have integer type", DiagnosticStage::Semantic);
+	if (parsed) parsed = infer_type ? true :
+		array_bound ? ToRValue(value) : ConvertForAssignment(value, type);
+	ExpressionReference evaluated_value = value.value;
+	stduint original_nodes = function.blocks.begin()[begin].nodes.Count();
+	unsigned original_next = next_value;
+	if (parsed && infer_type && value.is_lvalue && !value.type.IsRecord()) {
+		// Overload resolution needs the original lvalue; speculative loads are used only for constant classification.
+		Value loaded = value;
+		parsed = ToRValue(loaded);
+		evaluated_value = loaded.value;
+	}
 	current_block = parent;
 	if (!parsed) return false;
 	function.value_count = next_value;
 	ConstantFailure failure;
-	bool evaluated = EvaluateConstantValue(function, begin, value.value, constant, failure);
+	bool evaluated = EvaluateConstantValue(function, begin, evaluated_value, constant, failure,
+		nullptr, uni::String(), static_initializer);
+	if (infer_type) {
+		stduint speculative = function.blocks.begin()[begin].nodes.Count() - original_nodes;
+		if (speculative) function.blocks[begin].nodes.Remove(original_nodes, speculative);
+		next_value = original_next;
+	}
 	function.value_count = saved_count;
 	if (!evaluated && (required || failure.internal)) {
 		position = failure.source_token;
@@ -883,9 +1440,10 @@ bool Parser::ParseConstantInitializer(const Type& type, Value& value,
 	}
 	if (array_bound) {
 		unsigned width = frontend_c_detail::IntegerTypeBits(value.type.CArithmeticType(), data_layout);
-		if (!constant.bits || (!value.type.is_unsigned && value.type.kind != TypeKind::Bool &&
+		if ((!constant.bits && !bit_field_width) || (!value.type.is_unsigned && value.type.kind != TypeKind::Bool &&
 			(constant.bits & (uint64(1) << (width - 1)))))
-			return Error("array bound must be greater than zero", DiagnosticStage::Semantic);
+			return Error(bit_field_width ? "bit-field width must not be negative" :
+				"array bound must be greater than zero", DiagnosticStage::Semantic);
 		if (constant.bits > stduint(-1) || (target.pointer_bits < 64 &&
 			constant.bits >= (uint64(1) << target.pointer_bits)))
 			return Error("array bound is too large for the target", DiagnosticStage::Semantic);
@@ -904,11 +1462,18 @@ bool Parser::ParseConstantInitializer(const Type& type, Value& value,
 		address.source_type = address_type;
 		address.has_result = true;
 		address.name = constant.symbol;
+		address.constant.pointer_subobject = constant.pointer_subobject;
 		if (!constant.symbol.getByteCount()) {
-			Value zero;
-			if (!EmitConstant(0, zero) || !address.operands.Append(zero.value)) return false;
+			Value bits;
+			Type integer_type = Type::FromCArithmeticType(frontend_c_detail::PointerIntegerType(data_layout, false));
+			if (!EmitConstant((stdsint)constant.bits, bits, integer_type) ||
+				!address.operands.Append(bits.value)) return false;
+			address.forbidden_constant_cast = constant.bits != 0;
 		}
 		else {
+			for (const FunctionSymbol& symbol : symbols)
+				if (!StrCompare(symbol.linkage_name.reference(), constant.symbol.reference()))
+					address.kind = SyntaxKind::FunctionAddr;
 			for (const ObjectSymbol& object : objects)
 				if (!StrCompare(object.linkage_name.reference(), constant.symbol.reference())) address.source_type = object.type;
 			for (const StaticLocalObject& object : static_locals)
@@ -941,6 +1506,7 @@ bool Parser::ParseConstantInitializer(const Type& type, Value& value,
 	evaluation.kind = SyntaxKind::Block;
 	evaluation.source_token = position;
 	evaluation.then_block = begin;
+	if (infer_type) value.initializer_block = begin;
 	return CurrentBlock().nodes.Append(evaluation) ? true :
 		Error("not enough memory while recording constant initializer", DiagnosticStage::Semantic);
 }

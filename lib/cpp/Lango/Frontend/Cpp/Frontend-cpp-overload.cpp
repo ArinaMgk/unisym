@@ -32,14 +32,13 @@ namespace {
 		uni::Vector<stduint> arguments;
 	};
 
-	bool RemoveTopLevelConst(Type& type) {
-		if (type.layers.Count())
-			type.layers[type.layers.Count() - 1].is_const = false;
-		else type.is_const = false;
+	bool RemoveTopLevelCV(Type& type) {
+		type.RemoveTopLevelCV();
 		return true;
 	}
 
-	int ConversionRank(const Value& argument, const Type& destination) {
+	int ConversionRank(const Value& argument, const Type& destination,
+		const FrontendCTargetInfo& target) {
 		Type source = argument.type;
 		if (destination.IsReference()) {
 			if (!argument.is_lvalue) return -1;
@@ -48,9 +47,12 @@ namespace {
 			bool source_const = source.IsConst();
 			bool target_const = referred.IsConst();
 			if (source_const && !target_const) return -1;
-			RemoveTopLevelConst(source);
-			RemoveTopLevelConst(referred);
-			return source.IsSame(referred) ? (target_const == source_const ? 0 : 1) : -1;
+			bool source_volatile = source.IsVolatile(), target_volatile = referred.IsVolatile();
+			if (source_volatile && !target_volatile) return -1;
+			RemoveTopLevelCV(source);
+			RemoveTopLevelCV(referred);
+			return source.IsSame(referred) ?
+				(target_const == source_const && target_volatile == source_volatile ? 0 : 1) : -1;
 		}
 		if (source.IsArray()) {
 			Type element;
@@ -58,14 +60,21 @@ namespace {
 			source = element;
 		}
 		else if (source.IsFunction() && !source.AddPointer()) return -1;
-		RemoveTopLevelConst(source);
+		RemoveTopLevelCV(source);
 		if (source.IsSame(destination)) return 0;
+		if (source.IsInteger() && !source.scoped_enum && source.bit_field_width) {
+			Type promoted = Type::FromCArithmeticType(frontend_c_detail::PromoteIntegerType(source.CArithmeticType(), target));
+			if (promoted.IsSame(destination)) return 1;
+		}
+		if (destination.kind == TypeKind::Enum && destination.IsInteger()) return -1;
 		if (argument.is_null_pointer_constant && destination.IsPointer()) return 2;
 		if (source.IsPointer() && destination.IsPointer() &&
 			source.CanConvertPointerTo(destination)) return 2;
 		if (source.IsPointer() && destination.kind == TypeKind::Bool &&
 			!destination.layers.Count()) return 2;
 		if (!source.IsArithmetic() || !destination.IsArithmetic()) return -1;
+		if (source.kind == TypeKind::Enum && destination.kind == TypeKind::Int &&
+			source.integer_rank == destination.integer_rank && source.is_unsigned == destination.is_unsigned) return 1;
 		if (source.IsInteger() && destination.IsInteger() &&
 			destination.kind == TypeKind::Int &&
 			destination.integer_rank == IntegerRank::Int &&
@@ -95,15 +104,16 @@ namespace {
 }
 
 bool Parser::SelectFunctionOverload(const uni::Vector<stduint>& candidates,
-	const uni::Vector<Value>& arguments, stduint& selected) {
+	const uni::Vector<Value>& arguments, stduint& selected, bool namespace_only) {
 	uni::Vector<CandidateRank> viable;
 	for (stduint candidate_index : candidates) {
 		if (candidate_index >= symbols.Count())
 			return Error("invalid function overload candidate", DiagnosticStage::Semantic);
 		const FunctionSymbol& symbol = symbols.begin()[candidate_index];
 		const FunctionType* signature = FunctionSignature(symbol.type);
-		if (!signature || arguments.Count() < signature->parameter_types.Count() ||
-			(!signature->is_variadic && arguments.Count() != signature->parameter_types.Count()))
+		if (!signature || (arguments.Count() < signature->parameter_types.Count() &&
+			!HasDefaultArguments(candidate_index, arguments.Count(), namespace_only)) ||
+			(!signature->is_variadic && arguments.Count() > signature->parameter_types.Count()))
 			continue;
 		CandidateRank rank;
 		rank.symbol_index = candidate_index;
@@ -113,7 +123,7 @@ bool Parser::SelectFunctionOverload(const uni::Vector<stduint>& candidates,
 		for (stduint index = 0; index < arguments.Count(); index++) {
 			int conversion = index < signature->parameter_types.Count() ?
 				ConversionRank(arguments.begin()[index],
-					signature->parameter_types.begin()[index]) : 8;
+					signature->parameter_types.begin()[index], data_layout) : 8;
 			if (conversion < 0) {
 				possible = false;
 				break;
@@ -145,8 +155,9 @@ bool Parser::SelectFunctionOverload(const uni::Vector<stduint>& candidates,
 			best_count++;
 		}
 	}
-	return best_count == 1 ? true : Error("ambiguous function call",
-		DiagnosticStage::Semantic);
+	if (best_count != 1) return Error("ambiguous function call", DiagnosticStage::Semantic);
+	// C++17 [dcl.fct.def.delete]: deleted candidates are checked after overload resolution.
+	return !symbols[selected].is_deleted || Error("use of deleted function", DiagnosticStage::Semantic);
 }
 
 }

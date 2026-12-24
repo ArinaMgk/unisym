@@ -25,9 +25,8 @@ namespace uni::lango::frontend_cpp_internal {
 
 namespace {
 
-	void RemoveTopLevelConst(Type& type) {
-		if (type.layers.Count()) type.layers[type.layers.Count() - 1].is_const = false;
-		else type.is_const = false;
+	void RemoveTopLevelCV(Type& type) {
+		type.RemoveTopLevelCV();
 	}
 
 	bool DecayArgumentType(Type& type) {
@@ -37,7 +36,7 @@ namespace {
 			type = element;
 		}
 		else if (type.IsFunction() && !type.AddPointer()) return false;
-		RemoveTopLevelConst(type);
+		RemoveTopLevelCV(type);
 		return true;
 	}
 
@@ -55,29 +54,114 @@ namespace {
 				(pattern_layer.kind == TypeLayerKind::Function &&
 					pattern_layer.function_type_id != argument_layer.function_type_id)) return false;
 		}
-	for (stduint count = 0; count < pattern.layers.Count(); count++)
-		argument.layers.Remove(argument.layers.Count() - 1);
-	return true;
+		for (stduint count = 0; count < pattern.layers.Count(); count++)
+			argument.layers.Remove(argument.layers.Count() - 1);
+		return true;
 	}
 
-	bool DeduceType(const Type& pattern, Type argument,
+	bool DeduceRecordPatternType(Type pattern, Type argument,
 		uni::Vector<Type>& deduced, uni::Vector<unsigned char>& bound) {
-		if (!DecayArgumentType(argument)) return false;
+		if (pattern.kind != TypeKind::TemplateParameter)
+			return pattern.IsSame(argument);
+		stduint parameter = pattern.template_parameter_id;
+		if (!parameter || parameter > deduced.Count() ||
+			pattern.layers.Count() > argument.layers.Count()) return false;
+		for (stduint offset = 0; offset < pattern.layers.Count(); offset++) {
+			const TypeLayer& pattern_layer =
+				pattern.layers.begin()[pattern.layers.Count() - offset - 1];
+			const TypeLayer& argument_layer =
+				argument.layers.begin()[argument.layers.Count() - offset - 1];
+			if ((pattern_layer.is_const && !argument_layer.is_const) ||
+				(pattern_layer.is_volatile && !argument_layer.is_volatile)) return false;
+		}
+		if (!MatchPatternLayers(pattern, argument)) return false;
+		if (pattern.is_const && !argument.is_const) return false;
+		if (pattern.is_volatile && !argument.is_volatile) return false;
+		if (pattern.is_const) argument.is_const = false;
+		if (pattern.is_volatile) argument.is_volatile = false;
+		if (bound[parameter - 1]) return deduced[parameter - 1].IsSame(argument);
+		deduced[parameter - 1] = argument;
+		bound[parameter - 1] = 1;
+		return true;
+	}
+
+	bool DeduceRecordPatternList(const uni::Vector<Type>& patterns,
+		stduint parameter_count, const uni::Vector<Type>& arguments,
+		uni::Vector<Type>& deduced) {
+		if (patterns.Count() != arguments.Count()) return false;
+		uni::Vector<unsigned char> bound;
+		for (stduint index = 0; index < parameter_count; index++) {
+			Type empty;
+			if (!deduced.Append(empty) || !bound.Append(0)) return false;
+		}
+		for (stduint index = 0; index < patterns.Count(); index++)
+			if (!DeduceRecordPatternType(patterns.begin()[index], arguments.begin()[index],
+				deduced, bound)) return false;
+		for (unsigned char value : bound) if (!value) return false;
+		return true;
+	}
+
+	bool DeduceType(Type pattern, const Value& value,
+		uni::Vector<Type>& deduced, uni::Vector<unsigned char>& bound) {
+		Type argument = value.type;
+		argument.bit_field_width = 0;
+		bool reference = pattern.IsReference();
+		if (reference) {
+			pattern.RemoveReference(pattern);
+			if (!value.is_lvalue && !pattern.IsConst()) return false;
+		}
+		else {
+			if (!DecayArgumentType(argument)) return false;
+			RemoveTopLevelCV(pattern);
+		}
 		if (pattern.kind == TypeKind::TemplateParameter) {
 			stduint parameter = pattern.template_parameter_id;
 			if (!parameter || parameter > deduced.Count() ||
 				!MatchPatternLayers(pattern, argument)) return false;
-			if (pattern.is_const) argument.AddConst();
+			stduint qualified_layer = argument.layers.Count();
+			while (qualified_layer && argument.layers.begin()[qualified_layer - 1].kind == TypeLayerKind::Array)
+				--qualified_layer;
+			if (pattern.is_const) {
+				if (qualified_layer) argument.layers[qualified_layer - 1].is_const = false;
+				else argument.is_const = false;
+			}
+			if (pattern.is_volatile) {
+				if (qualified_layer) argument.layers[qualified_layer - 1].is_volatile = false;
+				else argument.is_volatile = false;
+			}
 			if (bound[parameter - 1]) return deduced[parameter - 1].IsSame(argument);
 			deduced[parameter - 1] = argument;
 			bound[parameter - 1] = 1;
 			return true;
 		}
 		Type expected = pattern;
-		RemoveTopLevelConst(expected);
+		if (reference) {
+			if (argument.IsConst() && !expected.IsConst()) return false;
+			if (argument.IsVolatile() && !expected.IsVolatile()) return false;
+			RemoveTopLevelCV(argument);
+		}
+		RemoveTopLevelCV(expected);
 		return expected.IsSame(argument);
 	}
 
+}
+
+bool Parser::MatchRecordTemplatePattern(const RecordTemplateSpecialization& specialization,
+	const uni::Vector<Type>& arguments, uni::Vector<Type>& deduced) const {
+	deduced.Clear();
+	return DeduceRecordPatternList(specialization.argument_patterns,
+		specialization.parameters.Count(), arguments, deduced);
+}
+
+bool Parser::IsRecordTemplateMoreSpecialized(const RecordTemplateSpecialization& left,
+	const RecordTemplateSpecialization& right, bool& result) const {
+	uni::Vector<Type> right_deduced, left_deduced;
+	bool right_accepts_left = DeduceRecordPatternList(right.argument_patterns,
+		right.parameters.Count(), left.argument_patterns, right_deduced);
+	bool left_accepts_right = DeduceRecordPatternList(left.argument_patterns,
+		left.parameters.Count(), right.argument_patterns, left_deduced);
+	result = right_accepts_left && !left_accepts_right;
+	return true;
 }
 
 bool Parser::SubstituteTemplateType(const Type& pattern,
@@ -90,8 +174,15 @@ bool Parser::SubstituteTemplateType(const Type& pattern,
 	if (!parameter || parameter > arguments.Count()) return false;
 	result = arguments.begin()[parameter - 1];
 	if (pattern.is_const) result.AddConst();
+	if (pattern.is_volatile) result.AddVolatile();
 	for (const TypeLayer& layer : pattern.layers)
-		if (!result.layers.Append(layer)) return false;
+		if (layer.kind == TypeLayerKind::LValueReference && result.IsReference()) continue;
+		else if (!result.layers.Append(layer)) return false;
+	if (result.IsReference()) {
+		Type referred;
+		result.RemoveReference(referred);
+		if (referred.IsVoid() || referred.IsFunction()) return false;
+	}
 	return true;
 }
 
@@ -114,7 +205,7 @@ bool Parser::TryTemplateInstance(stduint template_index,
 	}
 	for (stduint index = 0; index < call_arguments.Count(); index++)
 		if (!DeduceType(pattern_signature->parameter_types.begin()[index],
-			call_arguments.begin()[index].type, deduced, bound)) return true;
+			call_arguments.begin()[index], deduced, bound)) return true;
 	for (unsigned char is_bound : bound)
 		if (!is_bound) return true;
 	for (const FunctionTemplateInstance& instance : function_template.instances) {
@@ -181,7 +272,9 @@ bool Parser::TryTemplateInstance(stduint template_index,
 	symbol.namespace_id = function_template.namespace_id;
 	symbol.is_static = function_template.declaration.specifiers.is_static;
 	symbol.is_constexpr = function_template.declaration.specifiers.is_constexpr;
-	symbol.is_inline = function_template.declaration.specifiers.is_inline || symbol.is_constexpr;
+	symbol.is_deleted = function_template.declaration.specifiers.is_deleted;
+	symbol.is_defined = symbol.is_deleted;
+	symbol.is_inline = function_template.declaration.specifiers.is_inline || symbol.is_constexpr || symbol.is_deleted;
 	symbol.namespace_visible = false;
 	symbol.is_template_instance = true;
 	symbol.template_index = template_index + 1;
@@ -271,10 +364,12 @@ bool Parser::AnalyzeTemplateInstance(stduint symbol_index) {
 	stduint saved_object_limit = active_object_lookup_limit;
 	stduint saved_template_limit = active_template_lookup_limit;
 	stduint saved_alias_limit = active_alias_lookup_limit;
+	stduint saved_alias_template_limit = active_alias_template_lookup_limit;
 	stduint saved_record_limit = active_record_lookup_limit;
 	stduint saved_namespace_limit = active_namespace_lookup_limit;
 	stduint saved_using_limit = active_using_lookup_limit;
 	bool saved_restricted_lookup = restrict_template_lookup;
+	bool saved_alias_access = defer_type_alias_access;
 	uni::Vector<stduint> namespace_path;
 	for (stduint namespace_id = function_template.namespace_id; namespace_id;
 		namespace_id = namespaces.begin()[namespace_id].parent)
@@ -296,10 +391,12 @@ bool Parser::AnalyzeTemplateInstance(stduint symbol_index) {
 	active_object_lookup_limit = function_template.visible_object_count;
 	active_template_lookup_limit = function_template.visible_template_count;
 	active_alias_lookup_limit = function_template.visible_alias_count;
+	active_alias_template_lookup_limit = function_template.visible_alias_template_count;
 	active_record_lookup_limit = function_template.visible_record_count;
 	active_namespace_lookup_limit = function_template.visible_namespace_count;
 	active_using_lookup_limit = function_template.visible_using_count;
 	restrict_template_lookup = true;
+	defer_type_alias_access = false;
 	current_linkage = LanguageLinkage::Cpp;
 	position = function_template.body_token;
 	function = AnalyzedFunction();
@@ -333,10 +430,12 @@ bool Parser::AnalyzeTemplateInstance(stduint symbol_index) {
 	active_object_lookup_limit = saved_object_limit;
 	active_template_lookup_limit = saved_template_limit;
 	active_alias_lookup_limit = saved_alias_limit;
+	active_alias_template_lookup_limit = saved_alias_template_limit;
 	active_record_lookup_limit = saved_record_limit;
 	active_namespace_lookup_limit = saved_namespace_limit;
 	active_using_lookup_limit = saved_using_limit;
 	restrict_template_lookup = saved_restricted_lookup;
+	defer_type_alias_access = saved_alias_access;
 	FunctionTemplateInstance& instance =
 		function_templates[template_index].instances[instance_index];
 	instance.analyzing = false;

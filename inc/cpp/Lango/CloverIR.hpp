@@ -221,6 +221,7 @@ struct Instruction {
 	bool has_object_type = false;
 	bool by_value_return = false;    // Call or Ret carries an aggregate object address.
 	bool is_unsigned = false; // Signedness required by ABI-sensitive typed operations such as va.arg.
+	bool is_volatile = false; // Observable Load/Store; neither atomicity nor ordering fences are implied.
 	bool has_result = false;        // Whether this instruction defines result.
 	Value result;                   // SSA result when has_result is true.
 	uni::Vector<Value> operands;    // Ordered input values.

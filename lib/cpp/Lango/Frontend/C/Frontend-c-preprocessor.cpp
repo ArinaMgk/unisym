@@ -174,12 +174,17 @@ bool Preprocessor::InitializePredefinedMacros() {
 	line_macro.name = "__LINE__";
 	line_macro.builtin = BuiltinMacroKind::Line;
 	if (!macros.Append(line_macro)) return false;
-	// Report the selected C++ language year without defining C standard or type macros.
+	Macro has_include_macro;
+	has_include_macro.name = "__has_include";
+	has_include_macro.function_like = true;
+	has_include_macro.builtin = BuiltinMacroKind::HasInclude;
+	if (!macros.Append(has_include_macro)) return false;
+	// Language-version macros differ; target type and architecture macros are shared.
 	if (language_mode == LanguageMode::Cpp) {
 		uni::String year = DecimalSpelling(cpp_standard_year);
-		return add_macro("_INC_CPP", year.reference(), TokenKind::PPNumber);
+		if (!add_macro("_INC_CPP", year.reference(), TokenKind::PPNumber)) return false;
 	}
-	if (!add_macro("__STDC__", "1", TokenKind::PPNumber) ||
+	else if (!add_macro("__STDC__", "1", TokenKind::PPNumber) ||
 		!add_macro("__STDC_VERSION__",
 		standard == FrontendCStandard::C11 ? "201112L" : "199901L",
 		TokenKind::PPNumber)) return false;
@@ -518,12 +523,9 @@ bool Preprocessor::HandleDirective(const uni::Vector<Token>& input,
 	if (!IsActive()) return true;
 	if (!StrCompare(name, "define")) return HandleDefine(input, begin, end, directive);
 	if (!StrCompare(name, "undef")) return HandleUndef(input, begin, end, directive);
-	if (!StrCompare(name, "include")) {
-		if (language_mode == LanguageMode::Cpp)
-			return Report("#include is not supported by the C++ frontend", directive);
+	if (!StrCompare(name, "include"))
 		return HandleInclude(input, begin, end,
 			directive, output, source_name, include_depth);
-	}
 	(void)marker;
 	return Report("unsupported preprocessor directive", directive);
 }
@@ -714,7 +716,38 @@ bool Preprocessor::ExpandMacro(uni::Vector<Token>& pending, stduint index,
 	const Token invocation = pending.begin()[index];
 	uni::Vector<Token> replacement;
 	stduint consumed_end = index + 1;
-	if (!macro.function_like) {
+	// C++17 [cpp.cond]: query the include search without including the header.
+	if (macro.builtin == BuiltinMacroKind::HasInclude) {
+		if (!evaluating_if_expression)
+			return Report("__has_include is only permitted in #if or #elif", invocation);
+		stduint open = NextNonNewline(pending, index + 1, pending.Count());
+		if (open >= pending.Count() || !IsToken(pending.begin()[open], "("))
+			return Report("__has_include requires parentheses", invocation);
+		stduint begin = NextNonNewline(pending, open + 1, pending.Count());
+		stduint close = begin, depth = 1;
+		bool header_name = begin < pending.Count() && IsToken(pending.begin()[begin], "<");
+		for (; close < pending.Count(); close++) {
+			const Token& token = pending.begin()[close];
+			if (header_name) {
+				if (IsToken(token, ">")) header_name = false;
+				continue;
+			}
+			if (IsToken(token, "(")) depth++;
+			else if (IsToken(token, ")") && !--depth) break;
+		}
+		if (close >= pending.Count())
+			return Report("unterminated __has_include operand", invocation);
+		bool available = false;
+		if (!HandleInclude(pending, begin, close, invocation, replacement,
+			invocation.source_name.reference(), 0, &available)) return false;
+		Token result = invocation;
+		result.kind = TokenKind::PPNumber;
+		result.spelling = available ? "1" : "0";
+		if (!replacement.Append(result))
+			return Report("not enough memory while expanding __has_include", invocation);
+		consumed_end = close + 1;
+	}
+	else if (!macro.function_like) {
 		if (macro.builtin == BuiltinMacroKind::File) {
 			Token token = invocation;
 			token.kind = TokenKind::StringLiteral;

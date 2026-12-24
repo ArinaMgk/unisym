@@ -339,14 +339,14 @@ namespace clover {
 				output.OutFormat("\n");
 				break;
 			case Opcode::Load:
-				output.OutFormat("load %s, ", TypeName(instruction.type));
+				output.OutFormat("load %s%s, ", instruction.is_volatile ? "volatile " : "", TypeName(instruction.type));
 				PrintValue(output, instruction.operands.begin()[0]);
 				if (instruction.alignment)
 					output.OutFormat(" align %[u]", instruction.alignment);
 				output.OutFormat("\n");
 				break;
 			case Opcode::Store:
-				output.OutFormat("store %s ", TypeName(instruction.type));
+				output.OutFormat("store %s%s ", instruction.is_volatile ? "volatile " : "", TypeName(instruction.type));
 				PrintValue(output, instruction.operands.begin()[0]);
 				output.OutFormat(", ");
 				PrintValue(output, instruction.operands.begin()[1]);
@@ -1103,6 +1103,7 @@ namespace clover {
 				else if (!StrCompare(operation.reference(), "load")) {
 					instruction.opcode = Opcode::Load;
 					Value address;
+					if (Is("volatile")) { Advance(); instruction.is_volatile = true; }
 					if (!has_result || !ReadType(instruction.type) || !Expect(",") || !ReadValue(address))
 						return Error("invalid load instruction");
 					instruction.operands.Append(address);
@@ -1113,6 +1114,7 @@ namespace clover {
 				}
 				else if (!StrCompare(operation.reference(), "store")) {
 					instruction.opcode = Opcode::Store;
+					if (Is("volatile")) { Advance(); instruction.is_volatile = true; }
 					if (has_result || !ReadType(instruction.type) || !ReadBinaryOperands(instruction))
 						return Error("invalid store instruction");
 					if (instruction.type == Type::Void ||

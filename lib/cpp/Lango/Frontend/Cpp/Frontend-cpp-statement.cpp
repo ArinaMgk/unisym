@@ -20,6 +20,7 @@
 */
 
 #include "../../../../../inc/cpp/Lango/Frontend/Cpp/Frontend-cpp-internal.hpp"
+#include "../../../../../inc/cpp/Lango/Frontend/C/Frontend-c-clover-internal.hpp"
 
 namespace uni::lango::frontend_cpp_internal {
 
@@ -42,6 +43,8 @@ bool Parser::ParseStaticLocal(const uni::String& name, const Type& type,
 	StaticLocalObject object;
 	ConstantValue constant_value;
 	object.type = type;
+	object.alignment = specifiers.alignment ? specifiers.alignment : TypeAlignmentBytes(type);
+	if (object.alignment < TypeAlignmentBytes(type)) return Error("alignb cannot reduce object alignment");
 	object.name = ".L.clover.cpp.static.";
 	if (function.symbol_index >= symbols.Count())
 		return Error("invalid function while naming static local", DiagnosticStage::Lowering);
@@ -56,108 +59,20 @@ bool Parser::ParseStaticLocal(const uni::String& name, const Type& type,
 		if (type.IsArray() || type.IsRecord())
 			return Error("static array and record initializers are not supported",
 				DiagnosticStage::Semantic);
-		if (specifiers.is_constexpr) {
-			Value value;
-			if (!ParseConstantInitializer(type, value, constant_value, true)) return false;
-			object.initializer = (stdsint)constant_value.bits;
-			object.initializer_high = (stdsint)constant_value.high_bits;
-			object.initializer_symbol = constant_value.symbol;
-			object.initializer_addend = constant_value.addend;
-		}
-		else if (type.IsPointer()) {
-			bool address_of = Match("&");
-			if (address_of || (Current() && Current()->kind ==
-				frontend_c_preprocessor::TokenKind::Identifier) || Is(":")) {
-				QualifiedName symbol_name;
-				if (!ReadQualifiedName(symbol_name)) return false;
-				NameLookup found = symbol_name.explicitly_qualified ?
-					LookupName(symbol_name.source_name.reference(), symbol_name.namespace_id) :
-					LookupName(symbol_name.source_name.reference());
-				if (found.kind == NameKind::Ambiguous)
-					return Error("ambiguous name in static initializer", DiagnosticStage::Semantic);
-				if (found.kind == NameKind::LookupFailure)
-					return Error("not enough memory while looking up static initializer", DiagnosticStage::Semantic);
-				if (found.function_candidates.Count() > 1 || found.template_candidates.Count())
-					return Error("overloaded function address in static initializer is not supported",
-						DiagnosticStage::Semantic);
-				Type pointed_type;
-				if (found.kind == NameKind::Function) {
-					pointed_type = symbols[found.index].type;
-					object.initializer_symbol = symbols[found.index].linkage_name;
-				}
-				else if (found.kind == NameKind::Object &&
-					(address_of || objects[found.index].type.IsArray())) {
-					pointed_type = objects[found.index].type;
-					if (!address_of) pointed_type.RemoveArray(pointed_type);
-					object.initializer_symbol = objects[found.index].linkage_name;
-				}
-				else return Error("static pointer initializer requires a declared function or object address",
-					DiagnosticStage::Semantic);
-				if (!pointed_type.AddPointer() || !pointed_type.CanConvertPointerTo(type))
-					return Error("incompatible static pointer initializer",
-						DiagnosticStage::Semantic);
-			}
-			else {
-				const frontend_c_preprocessor::Token* token = Current();
-				FrontendCType literal_type;
-				stdsint literal_value;
-				if (!token || token->kind != frontend_c_preprocessor::TokenKind::PPNumber ||
-					!frontend_c_detail::ParseIntegerLiteral(token->spelling.reference(),
-						data_layout, literal_value, literal_type) || literal_value)
-					return Error("static pointer initializer must be null or a symbol address",
-						DiagnosticStage::Semantic);
-				position++;
-			}
-		}
-		else {
-			bool negative = Match("-");
-			if (!negative) Match("+");
-			const frontend_c_preprocessor::Token* token = Current();
-			if (!token || (token->kind != frontend_c_preprocessor::TokenKind::PPNumber &&
-				token->kind != frontend_c_preprocessor::TokenKind::CharacterConstant &&
-				!Is("true") && !Is("false")))
-				return Error("static initializer must be a supported constant expression",
-					DiagnosticStage::Semantic);
-			Type literal_type;
-			stdsint literal_bits, literal_high;
-			if (!ParseLiteral(literal_bits, literal_type, literal_high)) return false;
-			frontend_c_detail::NumericConstant constant;
-			constant.bits = (uint64)literal_bits;
-			constant.high_bits = (uint64)literal_high;
-			constant.type = literal_type.CArithmeticType();
-			if (negative) {
-				if (literal_type.kind == TypeKind::LongDouble)
-					constant.high_bits ^= uint64(1) << 63;
-				else if (literal_type.IsFloating())
-					constant.bits ^= literal_type.kind == TypeKind::Float ?
-						(uint64(1) << 31) : (uint64(1) << 63);
-				else {
-					constant.type = frontend_c_detail::PromoteIntegerType(
-						literal_type.CArithmeticType(), data_layout);
-					unsigned width = frontend_c_detail::IntegerTypeBits(constant.type,
-						data_layout);
-					if (constant.type.is_signed &&
-						constant.bits == (uint64(1) << (width - 1)))
-						return Error("signed overflow in static initializer",
-							DiagnosticStage::Semantic);
-					constant.bits = uint64(0) - constant.bits;
-					if (width < 64) constant.bits &= (uint64(1) << width) - 1;
-				}
-			}
-			if (!frontend_c_detail::ConvertNumericConstant(constant,
-				type.CArithmeticType(), data_layout))
-				return Error("invalid or out-of-range static initializer",
-					DiagnosticStage::Semantic);
-			object.initializer = type.IsFloating() ? (stdsint)constant.bits :
-				frontend_c_detail::SignedConstantValue(constant, data_layout);
-			object.initializer_high = (stdsint)constant.high_bits;
-		}
+		Value value;
+		if (!ParseConstantInitializer(type, value, constant_value, true, false, false, false,
+			false, !specifiers.is_constexpr)) return false;
+		object.initializer = (stdsint)constant_value.bits;
+		object.initializer_high = (stdsint)constant_value.high_bits;
+		object.initializer_symbol = constant_value.symbol;
+		object.initializer_addend = constant_value.addend;
 	}
-	if (type.IsInteger() && type.IsConst()) {
+	if (type.IsInteger() && type.IsConst() && !constant_value.requires_static_folding) {
 		constant_value.available = true;
 		constant_value.bits = (uint64)object.initializer;
 	}
-	object.constant = constant_value;
+	if (specifiers.is_constexpr || (type.IsInteger() && type.IsConst() &&
+		!constant_value.requires_static_folding)) object.constant = constant_value;
 	if (!static_locals.Append(object))
 		return Error("not enough memory while recording static local", DiagnosticStage::Semantic);
 
@@ -169,7 +84,7 @@ bool Parser::ParseStaticLocal(const uni::String& name, const Type& type,
 	instruction.has_result = true;
 	instruction.result = NewValue(clover::Type::Ptr);
 	instruction.name = object.name;
-	instruction.alignment = TypeAlignmentBytes(type);
+	instruction.alignment = object.alignment;
 	if (!CurrentBlock().nodes.Append(instruction))
 		return Error("not enough memory while declaring static local", DiagnosticStage::Lowering);
 	Local local;
@@ -187,10 +102,11 @@ bool Parser::ParseDeclaration() {
 	DeclarationSpecifiers specifiers;
 	if (!ParseDeclarationSpecifiers(specifiers)) return false;
 	Type base_type;
-	if (!ParseType(base_type)) return false;
+	if (!ParseType(base_type, &specifiers)) return false;
+	if (base_type.kind == TypeKind::Enum && Match(";")) return true;
 	for (;;) {
 		Declarator declaration;
-		if (!ParseDeclarator(base_type, declaration) ||
+		if (!ParseDeclarator(base_type, declaration, false, 0, true, specifiers.is_extern) ||
 			!declaration.name.getByteCount()) return Error("expected local declaration name");
 		Type type = declaration.type;
 		const uni::String& name = declaration.name;
@@ -207,11 +123,8 @@ bool Parser::ParseDeclaration() {
 			if (!Match("="))
 				return Error("reference requires an initializer", DiagnosticStage::Semantic);
 			Value initializer;
-			if (specifiers.is_constexpr) {
-				ConstantValue constant;
-				if (!ParseConstantInitializer(type, initializer, constant, true)) return false;
-			}
-			else if (!ParseAssignment(initializer) || !ConvertForAssignment(initializer, type)) return false;
+			ConstantValue reference_constant;
+			if (!ParseConstantInitializer(type, initializer, reference_constant, specifiers.is_constexpr)) return false;
 			Type referred;
 			if (!type.RemoveReference(referred))
 				return Error("invalid reference declaration", DiagnosticStage::Semantic);
@@ -219,6 +132,9 @@ bool Parser::ParseDeclaration() {
 			binding.kind = SyntaxKind::ReferenceBind;
 			binding.source_token = position;
 			binding.source_type = referred;
+			binding.constant = reference_constant;
+			binding.has_result = true;
+			binding.result = NewValue(clover::Type::Ptr);
 			if (!binding.operands.Append(initializer.value) || !CurrentBlock().nodes.Append(binding))
 				return Error("not enough memory while recording reference binding");
 			stduint scope_begin = scope_begins.Count() ?
@@ -234,7 +150,7 @@ bool Parser::ParseDeclaration() {
 			Local local;
 			local.name = name;
 			local.type = referred;
-			local.address = initializer.value;
+			local.address = binding.result;
 			local.alignment = TypeAlignmentBytes(referred);
 			if (!locals.Append(local))
 				return Error("not enough memory while recording reference", DiagnosticStage::Lowering);
@@ -258,10 +174,12 @@ bool Parser::ParseDeclaration() {
 				return Error("block function conflicts with typedef name", DiagnosticStage::Semantic);
 			stduint symbol_index;
 			if (!AddSymbol(name, type, symbol_index, false, specifiers)) return false;
+			if (!RegisterDefaultArguments(declaration, symbol_index)) return false;
 			Local local;
 			local.name = name;
 			local.type = type;
 			local.function_index = symbol_index + 1;
+			local.default_binding = declaration.default_binding;
 			if (!locals.Append(local)) return Error("not enough memory while declaring block function");
 			if (Match(",")) continue;
 			break;
@@ -269,6 +187,52 @@ bool Parser::ParseDeclaration() {
 		if (specifiers.is_inline)
 			return Error("inline specifier requires a function declarator",
 				DiagnosticStage::Semantic);
+		if (specifiers.is_extern) {
+			if (Is("=") || Is("{") || Is("("))
+				return Error("block-scope extern declaration cannot have an initializer", DiagnosticStage::Semantic);
+			if (specifiers.is_constexpr)
+				return Error("block-scope extern declaration cannot be constexpr", DiagnosticStage::Semantic);
+			stduint begin = scope_begins[scope_begins.Count() - 1].declaration_begin;
+			for (stduint index = begin; index < locals.Count(); index++)
+				if (!StrCompare(locals[index].name.reference(), name.reference()) && !locals[index].external_object_id)
+					return Error("extern object conflicts with a local declaration", DiagnosticStage::Semantic);
+			NameLookup previous = LookupName(name.reference());
+			if ((previous.kind == NameKind::TypeAlias &&
+				type_aliases[previous.index].scope_depth >= scope_begins[scope_begins.Count() - 1].declaration_depth) ||
+				(previous.kind == NameKind::Enumerator &&
+				enumerators[previous.index].scope_depth >= scope_begins[scope_begins.Count() - 1].declaration_depth))
+				return Error("extern object conflicts with a local declaration", DiagnosticStage::Semantic);
+			stduint namespace_id = CurrentNamespace();
+			if (previous.kind == NameKind::Object) namespace_id = objects[previous.index].namespace_id;
+			else if (previous.kind == NameKind::Local && locals[previous.index].external_object_id)
+				namespace_id = objects[locals[previous.index].external_object_id - 1].namespace_id;
+			stduint object_index;
+			uni::String no_symbol;
+			if (!AddObject(name, type, 0, no_symbol, object_index, 0, specifiers, false, namespace_id)) return false;
+			bool already_declared = false;
+			for (stduint index = begin; index < locals.Count(); index++)
+				if (!StrCompare(locals[index].name.reference(), name.reference())) already_declared = true;
+			if (!already_declared) {
+				AnalyzedNode address;
+				address.kind = SyntaxKind::GlobalAddr;
+				address.source_token = position;
+				address.source_type = objects[object_index].type;
+				address.name = objects[object_index].linkage_name;
+				address.type = clover::Type::Ptr;
+				address.has_result = true;
+				address.result = NewValue(clover::Type::Ptr);
+				if (!CurrentBlock().nodes.Append(address)) return Error("not enough memory while binding extern object");
+				Local local;
+				local.name = name;
+				local.type = objects[object_index].type;
+				local.external_object_id = object_index + 1;
+				local.address = address.result;
+				local.alignment = objects[object_index].alignment;
+				if (!locals.Append(local)) return Error("not enough memory while recording extern object");
+			}
+			if (!Match(",")) break;
+			continue;
+		}
 		if (specifiers.is_static) {
 			if (!ParseStaticLocal(name, type, specifiers)) return false;
 			if (!Match(",")) break;
@@ -276,64 +240,25 @@ bool Parser::ParseDeclaration() {
 		}
 		if (!CheckObjectType(type)) return false;
 		ExpressionReference address;
-		if (!DeclareLocal(name, type, address)) return false;
+		if (!DeclareLocal(name, type, address, specifiers.alignment)) return false;
 		stduint local_index = locals.Count() - 1;
 		locals[local_index].is_constexpr = specifiers.is_constexpr;
 		bool has_initializer = Match("=");
-		if (type.IsRecord() && (has_initializer || Is("{"))) {
-			if (has_initializer && !Is("{"))
-				return Error("record copy initialization is not supported",
-					DiagnosticStage::Semantic);
-			const RecordSymbol& record = records[type.record_id - 1];
-			if (record.kind == RecordKind::Union)
-				return Error("union aggregate initialization is not supported",
-					DiagnosticStage::Semantic);
-			for (const RecordMember& member : record.members)
-				if (member.access != MemberAccess::Public ||
-					(!member.type.IsArithmetic() && !member.type.IsPointer()))
-					return Error("aggregate initialization requires public scalar members",
-						DiagnosticStage::Semantic);
-			if (!Require("{", "expected '{' for record aggregate initialization")) return false;
+		if ((type.IsRecord() || type.IsArray()) && (has_initializer || Is("{") || Is("(") ||
+			RequiresConstruction(type))) {
 			Value object;
 			object.type = type;
 			object.value = address;
 			object.valid = object.is_lvalue = true;
-			object.alignment = TypeAlignmentBytes(type);
-			stduint member_index = 0;
-			while (!Is("}")) {
-				if (!Current()) return Error("expected '}' after record initializer");
-				if (member_index >= record.members.Count())
-					return Error("too many record initializer elements",
-						DiagnosticStage::Semantic);
-				const RecordMember& member = record.members.begin()[member_index++];
-				Value initializer, destination;
-				if (!ParseAssignment(initializer) ||
-					!LowerMember(object, member.name, destination) ||
-					!EmitStore(initializer, destination, true)) return false;
-				if (!Match(",")) break;
-				if (Is("}")) break;
+			object.alignment = locals[local_index].alignment;
+			if (specifiers.is_constexpr) {
+				ConstantValue constant;
+				if (!ParseConstantAggregateInitializer(object, constant, uni::String(), has_initializer)) return false;
+				locals[local_index].constant = constant;
 			}
-			if (!Require("}", "expected '}' after record initializer")) return false;
-			while (member_index < record.members.Count()) {
-				const RecordMember& member = record.members.begin()[member_index++];
-				Value zero, destination;
-				Type zero_type;
-				if (member.type.IsPointer()) {
-					if (!EmitConstant(0, zero, zero_type)) return false;
-					zero.is_null_pointer_constant = true;
-					if (!ConvertForAssignment(zero, member.type)) return false;
-				}
-				else if (!EmitConstant(0, zero, member.type)) return false;
-				if (!LowerMember(object, member.name, destination) ||
-					!EmitStore(zero, destination, true)) return false;
-			}
+			else if (!ParseObjectInitializer(object, false, has_initializer)) return false;
 		}
 		else if (has_initializer) {
-			if (type.IsArray())
-				return Error("array initialization is not supported yet",
-					DiagnosticStage::Semantic);
-			if (type.IsRecord()) return Error("record initializer requires braces",
-				DiagnosticStage::Semantic);
 			Value initializer;
 			if (specifiers.is_constexpr || (type.IsInteger() && type.IsConst())) {
 				ConstantValue constant;
@@ -346,7 +271,7 @@ bool Parser::ParseDeclaration() {
 			destination.value = address;
 			destination.valid = true;
 			destination.is_lvalue = true;
-			destination.alignment = TypeAlignmentBytes(type);
+			destination.alignment = locals[local_index].alignment;
 			if (!EmitStore(initializer, destination, true)) return false;
 		}
 		else if (type.IsConst())
@@ -381,6 +306,7 @@ bool Parser::ParseReturn() {
 	AnalyzedNode instruction;
 	instruction.source_token = position;
 	instruction.kind = SyntaxKind::Ret;
+	instruction.source_type = current_return_type;
 	instruction.type = ValueType(ABIType(current_return_type));
 	if (!instruction.operands.Append(result.value) ||
 		!CurrentBlock().nodes.Append(instruction))
@@ -441,6 +367,7 @@ bool Parser::ParseIf() {
 bool Parser::ParseExpressionStatement() {
 	Value result;
 	return ParseExpression(result) &&
+		DiscardValue(result) &&
 		Require(";", "expected ';' after expression");
 }
 
@@ -527,7 +454,7 @@ bool Parser::ParseFor() {
 	else if (Is("using")) {
 		return Error("using is not permitted in a C++17 for initializer", DiagnosticStage::Parser);
 	}
-	else if (IsTypeStart() || Is("static") || Is("inline") || Is("constexpr")) {
+	else if (IsTypeStart() || Is("static") || Is("extern") || Is("inline") || Is("constexpr") || Is("alignb")) {
 		if (!ParseDeclaration()) return false;
 	}
 	else if (!Match(";") && !ParseExpressionStatement()) return false;
@@ -555,7 +482,7 @@ bool Parser::ParseFor() {
 	current_block = loop.step_block;
 	if (!Is(")")) {
 		Value step;
-		if (!ParseExpression(step)) return false;
+		if (!ParseExpression(step) || !DiscardValue(step)) return false;
 	}
 	if (!Require(")", "expected ')' after for iteration")) return false;
 	loop.body_block = function.blocks.Count();
@@ -601,7 +528,7 @@ bool Parser::ParseStatement() {
 	if (Is("{")) return ParseBlock(true);
 	if (Is("typedef")) return ParseTypedef();
 	if (Is("using")) return ParseUsing();
-	if (Is("static") || Is("inline") || Is("constexpr")) return ParseDeclaration();
+	if (Is("static") || Is("extern") || Is("inline") || Is("constexpr") || Is("alignb") || Is("packed")) return ParseDeclaration();
 	if (Is("return")) return ParseReturn();
 	if (Is("if")) return ParseIf();
 	if (Is("while")) return ParseWhile();
@@ -657,7 +584,14 @@ bool Parser::LowerBlock(const AnalyzedFunction& source, stduint source_block,
 			DiagnosticStage::Lowering);
 	for (const AnalyzedNode& node : source.blocks.begin()[source_block].nodes) {
 		position = node.source_token;
-		if (node.kind == SyntaxKind::ReferenceBind) continue;
+		if (node.kind == SyntaxKind::ReferenceBind) {
+			if (node.result.id >= lowered_values.Count() || node.operands.Count() != 1 ||
+				node.operands.begin()[0].id >= lowered_values.Count() ||
+				lowered_values[node.operands.begin()[0].id].type != clover::Type::Ptr)
+				return Error("unresolved reference binding", DiagnosticStage::Lowering);
+			lowered_values[node.result.id] = lowered_values[node.operands.begin()[0].id];
+			continue;
+		}
 		const clover::BasicBlock& previous = destination.blocks[destination_block];
 		bool terminated = previous.instructions.Count() &&
 			(previous.instructions.begin()[previous.instructions.Count() - 1].opcode == clover::Opcode::Ret ||
@@ -815,6 +749,114 @@ bool Parser::LowerBlock(const AnalyzedFunction& source, stduint source_block,
 			destination_block = branch_begin + 2;
 			continue;
 		}
+		if (node.kind == SyntaxKind::MemberAddr) {
+			if (node.operands.Count() != 1 || node.result.id >= lowered_values.Count() ||
+				node.operands.begin()[0].id >= lowered_values.Count() ||
+				lowered_values[node.operands.begin()[0].id].type != clover::Type::Ptr)
+				return Error("unresolved record member address", DiagnosticStage::Lowering);
+			clover::Value base = lowered_values[node.operands.begin()[0].id];
+			// Member identity matters to C++ evaluation even when lowering needs no address adjustment.
+			if (!node.immediate) { lowered_values[node.result.id] = base; continue; }
+			clover::Instruction offset;
+			offset.opcode = clover::Opcode::Const;
+			offset.type = target.pointer_bits == 32 ? clover::Type::I32 : clover::Type::I64;
+			offset.has_result = true;
+			offset.result.type = offset.type;
+			offset.result.id = next_ir_value++;
+			offset.immediate = node.immediate;
+			clover::Instruction address;
+			address.opcode = clover::Opcode::PtrAdd;
+			address.type = clover::Type::I8;
+			address.has_result = true;
+			address.result.type = clover::Type::Ptr;
+			address.result.id = next_ir_value++;
+			if (!address.operands.Append(base) || !address.operands.Append(offset.result) ||
+				!destination.blocks[destination_block].instructions.Append(offset) ||
+				!destination.blocks[destination_block].instructions.Append(address))
+				return Error("not enough memory while lowering member address", DiagnosticStage::Lowering);
+			lowered_values[node.result.id] = address.result;
+			continue;
+		}
+		if (node.kind == SyntaxKind::PtrDiff) {
+			clover::Instruction addresses[2], distance, stride, quotient;
+			for (unsigned index = 0; index < 2; index++) {
+				if (node.operands.Count() != 2 || node.operands.begin()[index].id >= lowered_values.Count())
+					return Error("unresolved pointer subtraction", DiagnosticStage::Lowering);
+				addresses[index].opcode = clover::Opcode::PtrToInt;
+				addresses[index].type = node.type;
+				addresses[index].has_result = true;
+				addresses[index].result.type = node.type;
+				addresses[index].result.id = next_ir_value++;
+				if (!addresses[index].operands.Append(lowered_values[node.operands.begin()[index].id]) ||
+					!destination.blocks[destination_block].instructions.Append(addresses[index])) return Error("not enough memory while lowering pointer subtraction");
+			}
+			distance.opcode = clover::Opcode::Sub;
+			distance.type = node.type;
+			distance.has_result = true;
+			distance.result.type = node.type;
+			distance.result.id = next_ir_value++;
+			stride.opcode = clover::Opcode::Const;
+			stride.type = node.type;
+			stride.has_result = true;
+			stride.result.type = node.type;
+			stride.result.id = next_ir_value++;
+			stride.immediate = (stdsint)(TypeSizeBits(node.source_type) / target.byte_bits);
+			quotient.opcode = clover::Opcode::SDiv;
+			quotient.type = node.type;
+			quotient.has_result = true;
+			quotient.result.type = node.type;
+			quotient.result.id = next_ir_value++;
+			if (!distance.operands.Append(addresses[0].result) || !distance.operands.Append(addresses[1].result) ||
+				!quotient.operands.Append(distance.result) || !quotient.operands.Append(stride.result) ||
+				!destination.blocks[destination_block].instructions.Append(distance) ||
+				!destination.blocks[destination_block].instructions.Append(stride) ||
+				!destination.blocks[destination_block].instructions.Append(quotient)) return Error("not enough memory while lowering pointer subtraction");
+			lowered_values[node.result.id] = quotient.result;
+			continue;
+		}
+		if ((node.kind == SyntaxKind::Load || node.kind == SyntaxKind::Store) && node.source_type.bit_field_width) {
+			bool store = node.kind == SyntaxKind::Store, emitted = true;
+			if (node.operands.Count() != (store ? 2u : 1u))
+				return Error("invalid analyzed bit-field access", DiagnosticStage::Lowering);
+			for (const ExpressionReference& operand : node.operands)
+				if (operand.id >= lowered_values.Count() || lowered_values[operand.id].type != operand.type)
+					return Error("unresolved bit-field operand", DiagnosticStage::Lowering);
+			auto emit = [&](clover::Opcode opcode, clover::Type type, clover::Value left,
+				clover::Value right, stdsint immediate) {
+				clover::Instruction part;
+				part.opcode = opcode;
+				part.type = type;
+				part.immediate = immediate;
+				part.has_result = opcode != clover::Opcode::Store;
+				if (part.has_result) {
+					part.result.type = opcode == clover::Opcode::PtrAdd ? clover::Type::Ptr : type;
+					part.result.id = next_ir_value++;
+				}
+				if (opcode == clover::Opcode::Load || opcode == clover::Opcode::Store) {
+					part.alignment = 1;
+					part.is_volatile = node.is_volatile;
+				}
+				if (left.type != clover::Type::Void && !part.operands.Append(left)) emitted = false;
+				if (right.type != clover::Type::Void && !part.operands.Append(right)) emitted = false;
+				if (!destination.blocks[destination_block].instructions.Append(part)) emitted = false;
+				return part.result;
+			};
+			clover::Value address = lowered_values[node.operands.begin()[store ? 1 : 0].id];
+			clover::Type index_type = target.pointer_bits == 32 ? clover::Type::I32 : clover::Type::I64;
+			if (store) clover::frontend_c_internal::WriteLValue(lowered_values[node.operands.begin()[0].id],
+				address, index_type, node.source_type.bit_field_width, node.bit_offset,
+				!node.source_type.is_unsigned && node.source_type.kind != TypeKind::Bool, emit);
+			else {
+				clover::Value loaded = clover::frontend_c_internal::ReadLValue(node.type, address, index_type,
+					node.source_type.bit_field_width, node.bit_offset,
+					!node.source_type.is_unsigned && node.source_type.kind != TypeKind::Bool, emit);
+				if (node.result.id >= lowered_values.Count())
+					return Error("invalid bit-field result", DiagnosticStage::Lowering);
+				lowered_values[node.result.id] = loaded;
+			}
+			if (!emitted) return Error("not enough memory while lowering bit-field access", DiagnosticStage::Lowering);
+			continue;
+		}
 		clover::Instruction instruction;
 		switch (node.kind) {
 		case SyntaxKind::Const: instruction.opcode = clover::Opcode::Const; break;
@@ -822,6 +864,9 @@ bool Parser::LowerBlock(const AnalyzedFunction& source, stduint source_block,
 		case SyntaxKind::Local: instruction.opcode = clover::Opcode::Local; break;
 		case SyntaxKind::Load: instruction.opcode = clover::Opcode::Load; break;
 		case SyntaxKind::Store: instruction.opcode = clover::Opcode::Store; break;
+		case SyntaxKind::RecordCopy: instruction.opcode = clover::Opcode::MemCopy; break;
+		case SyntaxKind::ObjectInit: continue;
+		case SyntaxKind::AggregateInit: continue;
 		case SyntaxKind::Add: instruction.opcode = clover::Opcode::Add; break;
 		case SyntaxKind::Sub: instruction.opcode = clover::Opcode::Sub; break;
 		case SyntaxKind::Mul: instruction.opcode = clover::Opcode::Mul; break;
@@ -856,6 +901,9 @@ bool Parser::LowerBlock(const AnalyzedFunction& source, stduint source_block,
 		case SyntaxKind::PtrAdd: instruction.opcode = clover::Opcode::PtrAdd; break;
 		case SyntaxKind::FunctionAddr: instruction.opcode = clover::Opcode::FunctionAddr; break;
 		case SyntaxKind::GlobalAddr: instruction.opcode = clover::Opcode::GlobalAddr; break;
+		case SyntaxKind::VaStart: instruction.opcode = clover::Opcode::VaStart; break;
+		case SyntaxKind::VaArg: instruction.opcode = clover::Opcode::VaArg; break;
+		case SyntaxKind::VaEnd: instruction.opcode = clover::Opcode::VaEnd; break;
 		case SyntaxKind::Call: instruction.opcode = clover::Opcode::Call; break;
 		case SyntaxKind::Ret: instruction.opcode = clover::Opcode::Ret; break;
 		default: return Error("unsupported analyzed expression", DiagnosticStage::Lowering);
@@ -875,6 +923,9 @@ bool Parser::LowerBlock(const AnalyzedFunction& source, stduint source_block,
 		instruction.immediate = node.immediate;
 		instruction.immediate_high = node.immediate_high;
 		instruction.alignment = node.alignment;
+		instruction.source_alignment = node.source_alignment;
+		instruction.is_volatile = node.is_volatile;
+		if (node.kind == SyntaxKind::VaArg) instruction.is_unsigned = node.source_type.is_unsigned;
 		instruction.name = node.name;
 		instruction.callee = node.callee;
 		instruction.has_callee_value = node.has_callee_value;

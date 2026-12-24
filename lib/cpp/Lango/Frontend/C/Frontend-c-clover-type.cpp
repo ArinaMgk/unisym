@@ -262,22 +262,11 @@ namespace clover::frontend_c_internal {
 	}
 
 	FrontendCType FunctionBuilder::SizeType() const {
-		FrontendCType type;
-		type.is_signed = false;
-		type.integer_rank = target->long_bits == target->pointer_bits ?
-			FrontendCIntegerRank::Long : FrontendCIntegerRank::LongLong;
-		return type;
+		return frontend_c_detail::SizeType(*target);
 	}
 
 	FrontendCType FunctionBuilder::PointerIntegerType(bool is_signed) const {
-		FrontendCType type;
-		type.is_signed = is_signed;
-		if (target->int_bits == target->pointer_bits)
-			type.integer_rank = FrontendCIntegerRank::Int;
-		else if (target->long_bits == target->pointer_bits)
-			type.integer_rank = FrontendCIntegerRank::Long;
-		else type.integer_rank = FrontendCIntegerRank::LongLong;
-		return type;
+		return frontend_c_detail::PointerIntegerType(*target, is_signed);
 	}
 
 	bool FunctionBuilder::PointerDifferenceType(const FrontendCType& left,

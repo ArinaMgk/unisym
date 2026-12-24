@@ -73,7 +73,7 @@ namespace {
 		if (end == begin + 1 &&
 			tokens.begin()[begin].kind == TokenKind::StringLiteral) {
 			const uni::String& spelling = tokens.begin()[begin].spelling;
-			if (spelling.getByteCount() < 2) return false;
+			if (spelling.getByteCount() < 2 || spelling[0] != '"') return false;
 			for (stduint index = 1; index + 1 < spelling.getByteCount(); index++)
 				header << spelling[(stdsint)index];
 			quoted = true;
@@ -82,6 +82,7 @@ namespace {
 		if (end < begin + 2 || !IsToken(tokens.begin()[begin], "<") ||
 			!IsToken(tokens.begin()[end - 1], ">")) return false;
 		for (stduint index = begin + 1; index + 1 < end; index++) {
+			if (IsToken(tokens.begin()[index], ">")) return false;
 			const char* spelling = tokens.begin()[index].spelling.reference();
 			while (*spelling) header << *spelling++;
 		}
@@ -93,20 +94,27 @@ namespace {
 bool Preprocessor::HandleInclude(const uni::Vector<Token>& input,
 	stduint begin, stduint end, const Token& directive,
 	uni::Vector<Token>& output, const char* source_name,
-	stduint include_depth) {
-	if (include_depth >= MaximumIncludeDepth)
+	stduint include_depth, bool* available) {
+	if (!available && include_depth >= MaximumIncludeDepth)
 		return Report("maximum #include depth exceeded", directive);
+	const char* operation = available ? "__has_include expects \"file\" or <file>" :
+		"#include expects \"file\" or <file>";
+	uni::Vector<Token> operand;
+	for (stduint index = begin; index < end; index++)
+		if (input.begin()[index].kind != TokenKind::Newline &&
+			!operand.Append(input.begin()[index]))
+			return Report("not enough memory while reading header name", directive);
 	uni::String header;
 	bool quoted = false;
-	if (!ExtractHeaderName(input, begin, end, header, quoted)) {
+	if (!ExtractHeaderName(operand, 0, operand.Count(), header, quoted)) {
 		uni::Vector<Token> expanded;
 		uni::Vector<uni::String> disabled;
-		if (!ExpandSequence(input, begin, end, expanded, disabled, 0)) return false;
-		if (!expanded.Count()) return Report("#include requires a header name", directive);
+		if (!ExpandSequence(operand, 0, operand.Count(), expanded, disabled, 0)) return false;
+		if (!expanded.Count()) return Report(operation, directive);
 		if (!ExtractHeaderName(expanded, 0, expanded.Count(), header, quoted))
-			return Report("#include expects \"file\" or <file>", expanded.begin()[0]);
+			return Report(operation, expanded.begin()[0]);
 	}
-	if (!header.getByteCount()) return Report("empty #include header name", directive);
+	if (!header.getByteCount()) return Report("empty header name", directive);
 
 	uni::HostFile* file = nullptr;
 	uni::String resolved;
@@ -123,6 +131,11 @@ bool Preprocessor::HandleInclude(const uni::Vector<Token>& input,
 			resolved = JoinPath(directory.reference(), header.reference());
 			if (OpenIncludedFile(resolved, file)) break;
 		}
+	}
+	if (available) {
+		*available = file != nullptr;
+		delete file;
+		return true;
 	}
 	if (!file) {
 		uni::String message("included file not found: ");

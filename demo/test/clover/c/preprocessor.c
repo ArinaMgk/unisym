@@ -14,6 +14,14 @@
 #define TARGET(value) value
 #define STDINC_HEADER "../../../../inc/c/stdinc.h"
 
+#if !defined(__has_include) || !__has_include(STDINC_HEADER)
+missing_header_query_support
+#elif __has_include("clover-missing-header.h") || __has_include(<clover-missing-header.h>)
+unexpected_header_query_result
+#elif !__has_include("preprocessor.c")
+missing_source_relative_header_query
+#endif
+
 #include STDINC_HEADER
 #include "../../../../inc/c/stdinc.h"
 

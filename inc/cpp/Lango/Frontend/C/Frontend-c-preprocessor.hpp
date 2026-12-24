@@ -51,7 +51,8 @@ struct Token {
 enum class BuiltinMacroKind {
 	None, // Ordinary object-like or function-like macro.
 	File, // Expands to the invocation file string.
-	Line  // Expands to the invocation line number.
+	Line, // Expands to the invocation line number.
+	HasInclude // Tests header availability without processing its contents.
 };
 
 struct Macro {
@@ -92,7 +93,7 @@ bool LexGenerated(const char* text, uni::Vector<Token>& tokens,
 
 enum class LanguageMode {
 	C, // Preserve C macros, includes, and Magice conditional sizeof support.
-	Cpp // Expand C++ macros and conditionals without includes or conditional sizeof.
+	Cpp // Use C++ predefined macros and bool with shared includes and conditional sizeof.
 };
 
 class Preprocessor {
@@ -111,6 +112,7 @@ private:
 	uni::Vector<ConditionalFrame> conditionals;
 	stduint emitted_tokens = 0;
 	stduint conditional_floor = 0;
+	bool evaluating_if_expression = false;
 
 	Macro* FindMacro(const char* name);
 	const Macro* FindMacro(const char* name) const;
@@ -127,7 +129,7 @@ private:
 	bool HandleInclude(const uni::Vector<Token>& input,
 		stduint begin, stduint end, const Token& directive,
 		uni::Vector<Token>& output, const char* source_name,
-		stduint include_depth);
+		stduint include_depth, bool* available = nullptr);
 	bool HandleDefine(const uni::Vector<Token>& input,
 		stduint begin, stduint end, const Token& directive);
 	bool HandleUndef(const uni::Vector<Token>& input,

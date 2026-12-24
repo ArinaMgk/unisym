@@ -1,0 +1,478 @@
+// ASCII C++11 TAB4 LF
+// Docutitle: Lango C++ Frontend Constructors and Deferred Member Definitions
+// Codifiers: @ArinaMgk
+// Copyright: UNISYM, under Apache License 2.0
+/*
+	Copyright 2026 ArinaMgk
+
+	Licensed under the Apache License, Version 2.0 (the "License");
+	you may not use this file except in compliance with the License.
+	You may obtain a copy of the License at
+
+	http://www.apache.org/licenses/LICENSE-2.0
+	http://unisym.org/license.html
+
+	Unless required by applicable law or agreed to in writing, software
+	distributed under the License is distributed on an "AS IS" BASIS,
+	WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+	See the License for the specific language governing permissions and
+	limitations under the License.
+*/
+
+#include "../../../../../inc/cpp/Lango/Frontend/Cpp/Frontend-cpp-internal.hpp"
+
+namespace uni::lango::frontend_cpp_internal {
+
+bool Parser::SkipBalancedGroup() {
+	uni::Vector<char> closers;
+	if (!Is("(") && !Is("{") && !Is("[")) return Error("expected a parenthesized or braced group");
+	do {
+		if (!Current()) return Error("unterminated group in member definition");
+		char opening = Is("(") ? '(' : Is("{") ? '{' : Is("[") ? '[' : 0;
+		if (opening) {
+			if (closers.Count() >= 256) return Error("member definition nesting limit exceeded");
+			if (!closers.Append(opening == '(' ? ')' : opening == '{' ? '}' : ']'))
+				return Error("not enough memory while scanning member definition");
+		}
+		else if (Is(")") || Is("}") || Is("]")) {
+			char closing = Current()->spelling.reference()[0];
+			if (!closers.Count() || closers.begin()[closers.Count() - 1] != closing)
+				return Error("mismatched delimiter in member definition");
+			closers.Remove(closers.Count() - 1);
+		}
+		position++;
+	} while (closers.Count());
+	return true;
+}
+
+bool Parser::DeferMemberDefinition(const Declarator& declaration, stduint record_id) {
+	for (const PendingMemberDefinition& previous : pending_member_definitions)
+		if (previous.record_id == record_id && previous.declaration.type.IsSame(declaration.type) &&
+			previous.declaration.function_kind == declaration.function_kind &&
+			!StrCompare(previous.declaration.name.reference(), declaration.name.reference()))
+			return Error("redefinition of member function", DiagnosticStage::Semantic);
+	PendingMemberDefinition pending;
+	pending.declaration = declaration;
+	pending.record_id = record_id;
+	pending.body_token = position;
+	if (declaration.function_kind == FunctionKind::Constructor && Match(":")) {
+		do {
+			uni::String member;
+			if (!ReadIdentifier(member, "expected member name in constructor initializer") ||
+				!SkipBalancedGroup()) return false;
+		} while (Match(","));
+	}
+	if (!Is("{") || !SkipBalancedGroup()) return Error("expected member function body");
+	if (!pending_member_definitions.Append(pending)) return Error("not enough memory for deferred member definition");
+	return true;
+}
+
+bool Parser::AnalyzeMemberDefinitions(stduint record_id) {
+	for (stduint index = 0; index < default_arguments.Count(); index++) {
+		stduint owner = default_arguments.begin()[index].owner_record_id;
+		while (owner && owner != record_id) owner = records[owner - 1].owner_record_id;
+		if (owner && !AnalyzeDefaultArgument(index + 1)) return false;
+	}
+	AnalyzedFunction saved_function = function;
+	Type saved_return = current_return_type;
+	uni::Vector<Local> saved_locals = locals;
+	uni::Vector<ScopeFrame> saved_scopes = scope_begins;
+	unsigned saved_next = next_value, saved_loop = loop_depth;
+	stduint saved_block = current_block, saved_position = position;
+	stduint saved_owner = current_method_owner, saved_active = active_method_owner;
+	bool saved_static = active_method_is_static;
+	for (stduint index = 0; index < pending_member_definitions.Count(); index++) {
+		stduint owner = pending_member_definitions.begin()[index].record_id;
+		while (owner && owner != record_id) owner = records[owner - 1].owner_record_id;
+		if (!owner) continue;
+		PendingMemberDefinition pending = pending_member_definitions.begin()[index];
+		bool analyzed = false;
+		for (const FunctionSymbol& symbol : symbols)
+			if (symbol.owner_record_id == pending.record_id && symbol.is_defined &&
+				symbol.function_kind == pending.declaration.function_kind &&
+				symbol.type.IsSame(pending.declaration.type) &&
+				!StrCompare(symbol.source_name.reference(), pending.declaration.name.reference())) analyzed = true;
+		if (analyzed) continue;
+		position = pending.body_token;
+		current_method_owner = pending.record_id;
+		if (!ParseFunction(pending.declaration)) return false;
+	}
+	function = saved_function;
+	current_return_type = saved_return;
+	locals = saved_locals;
+	scope_begins = saved_scopes;
+	next_value = saved_next;
+	loop_depth = saved_loop;
+	current_block = saved_block;
+	position = saved_position;
+	current_method_owner = saved_owner;
+	active_method_owner = saved_active;
+	active_method_is_static = saved_static;
+	return true;
+}
+
+bool Parser::ParseConstructor(stduint record_id, MemberAccess access,
+	const DeclarationSpecifiers& specifiers, bool out_of_class) {
+	if (specifiers.is_static) return Error("constructor cannot be static", DiagnosticStage::Semantic);
+	Declarator declaration;
+	if (!ReadIdentifier(declaration.name, "expected constructor name")) return false;
+	if (StrCompare(declaration.name.reference(), records.begin()[record_id - 1].source_name.reference()))
+		return Error("constructor name must match its record", DiagnosticStage::Semantic);
+	declaration.function_kind = FunctionKind::Constructor;
+	declaration.specifiers = specifiers;
+	declaration.type.kind = TypeKind::Void;
+	declaration.has_parameter_list = true;
+	FunctionType signature;
+	stduint saved_owner = current_method_owner;
+	current_method_owner = record_id;
+	bool parsed = ParseParameters(declaration.parameter_names, declaration.parameter_types,
+		declaration.parameter_defaults, signature.is_variadic, 0);
+	current_method_owner = saved_owner;
+	if (!parsed) return false;
+	if (signature.is_variadic) return Error("variadic constructors are not supported", DiagnosticStage::Semantic);
+	signature.parameter_types = declaration.parameter_types;
+	if (signature.parameter_types.Count() == 1) {
+		Type parameter = signature.parameter_types.begin()[0];
+		if (parameter.IsReference()) parameter.RemoveReference(parameter);
+		if (parameter.IsRecord() && parameter.record_id == record_id)
+			return Error("user-declared copy constructors are not supported", DiagnosticStage::Semantic);
+	}
+	TypeLayer layer;
+	layer.kind = TypeLayerKind::Function;
+	layer.function_type_id = InternFunctionType(signature);
+	if (!layer.function_type_id || !declaration.type.layers.Append(layer))
+		return Error("not enough memory for constructor type");
+	if (Match("=")) {
+		if (!Require("delete", "expected delete after '=' in constructor definition")) return false;
+		if (!Is(";")) return Error("expected ';' after deleted constructor definition");
+		declaration.specifiers.is_deleted = true;
+	}
+	bool definition = Is("{") || Is(":");
+	if (definition && !out_of_class) declaration.specifiers.is_inline = true;
+	bool previous_declaration = false;
+	for (const FunctionSymbol& symbol : symbols)
+		if (symbol.owner_record_id == record_id && symbol.function_kind == FunctionKind::Constructor &&
+			symbol.type.IsSame(declaration.type)) previous_declaration = true;
+	if (out_of_class && !previous_declaration)
+		return Error("out-of-class constructor requires a matching declaration", DiagnosticStage::Semantic);
+	if (!out_of_class && previous_declaration)
+		return Error("duplicate constructor declaration", DiagnosticStage::Semantic);
+	current_method_owner = record_id;
+	stduint symbol_index;
+	bool added = AddSymbol(declaration.name, declaration.type, symbol_index, false,
+		declaration.specifiers, FunctionKind::Constructor);
+	current_method_owner = saved_owner;
+	if (!added) return false;
+	if (!RegisterDefaultArguments(declaration, symbol_index)) return false;
+	if (!out_of_class) symbols[symbol_index].access = access;
+	records[record_id - 1].has_constructor = true;
+	if (!declaration.specifiers.is_deleted) records[record_id - 1].has_user_provided_constructor = true;
+	if (!definition) return Require(";", "expected ';' after constructor declaration");
+	if (!out_of_class) return DeferMemberDefinition(declaration, record_id);
+	current_method_owner = record_id;
+	parsed = ParseFunction(declaration);
+	current_method_owner = saved_owner;
+	return parsed;
+}
+
+bool Parser::ParseConstructorCall(Value& destination, bool list_initialization) {
+	uni::Vector<Value> arguments;
+	bool parentheses = !list_initialization && Match("(");
+	if (list_initialization && !Require("{", "expected '{' before constructor arguments")) return false;
+	const char* closing = list_initialization ? "}" : ")";
+	if ((parentheses || list_initialization) && !Is(closing)) {
+		do {
+			Value argument;
+			ConstantValue constant;
+			Type inferred;
+			inferred.kind = TypeKind::Void;
+			if (!ParseConstantInitializer(inferred, argument, constant, false, false, false, true))
+				return false;
+			argument.constant = constant;
+			if (!arguments.Append(argument)) return Error("not enough memory for constructor arguments");
+			if (!Match(",")) break;
+			if (list_initialization && Is(closing)) break;
+		} while (true);
+	}
+	if ((parentheses || list_initialization) && !Require(closing, "expected closing constructor delimiter")) return false;
+	if (arguments.Count() == 1 && arguments.begin()[0].type.IsRecord() &&
+		arguments.begin()[0].type.record_id == destination.type.record_id)
+		return EmitRecordCopy(arguments.begin()[0], destination);
+	return EmitConstructorCall(destination, arguments, list_initialization);
+}
+
+bool Parser::EmitConstructorCall(Value& destination, uni::Vector<Value>& arguments, bool list_initialization) {
+	if (destination.under_aligned)
+		return Error("constructor receiver is under-aligned", DiagnosticStage::Semantic);
+	uni::Vector<stduint> candidates;
+	for (stduint index = 0; index < symbols.Count(); index++)
+		if (symbols.begin()[index].owner_record_id == destination.type.record_id &&
+			symbols.begin()[index].function_kind == FunctionKind::Constructor &&
+			!candidates.Append(index)) return Error("not enough memory for constructor candidates");
+	stduint selected;
+	if (!SelectFunctionOverload(candidates, arguments, selected, true)) return false;
+	FunctionSymbol constructor = symbols.begin()[selected];
+	if (constructor.access != MemberAccess::Public && active_method_owner != constructor.owner_record_id)
+		return Error("constructor is not accessible", DiagnosticStage::Semantic);
+	FunctionType signature = *FunctionSignature(constructor.type);
+	stduint supplied = arguments.Count();
+	if (!EmitDefaultArguments(selected, arguments, true)) return false;
+	AnalyzedNode call;
+	call.kind = SyntaxKind::Call;
+	call.source_token = position;
+	call.source_type.kind = TypeKind::Void;
+	call.type = clover::Type::Void;
+	call.is_initialization = true;
+	call.callee = constructor.linkage_name;
+	AnalyzedCallArgument receiver;
+	receiver.value = destination.value;
+	if (!call.call_arguments.Append(receiver) || !call.operands.Append(receiver.value))
+		return Error("not enough memory for constructor receiver");
+	for (stduint index = 0; index < arguments.Count(); index++) {
+		Value argument = arguments.begin()[index];
+		const Type& parameter = signature.parameter_types.begin()[index];
+		stduint parent_block = current_block;
+		if (argument.initializer_block != stduint(-1)) current_block = argument.initializer_block;
+		if (list_initialization && index < supplied && !parameter.IsReference() &&
+			!CheckListInitialization(argument, parameter, argument.constant)) return false;
+		if (!ConvertForAssignment(argument, parameter)) return false;
+		if (!parameter.IsReference() && argument.type.IsInteger() && !ConvertInteger(argument, ABIType(parameter))) return false;
+		current_block = parent_block;
+		AnalyzedCallArgument passed;
+		passed.value = argument.value;
+		if (!call.call_arguments.Append(passed) || !call.operands.Append(passed.value))
+			return Error("not enough memory while passing constructor argument");
+	}
+	return CurrentBlock().nodes.Append(call) ? true : Error("not enough memory for constructor call");
+}
+
+bool Parser::ParseConstructorInitializers(stduint record_id) {
+	struct MemberInitializer {
+		stduint member = 0;
+		stduint token = 0;
+		uni::Vector<stduint> path;
+	};
+	uni::Vector<MemberInitializer> initializers;
+	const RecordSymbol record = records.begin()[record_id - 1];
+	if (Match(":")) {
+		do {
+			uni::String name;
+			if (!ReadIdentifier(name, "expected member name in constructor initializer")) return false;
+			NameLookup found = LookupRecordName(name.reference(), record_id);
+			if (found.kind != NameKind::Member)
+				return Error("constructor initializer does not name a data member; bases and delegation are not supported",
+					DiagnosticStage::Semantic);
+			MemberInitializer initializer;
+			initializer.path = found.member_path;
+			if (!initializer.path.Append(found.index)) return Error("not enough memory for constructor member path");
+			initializer.member = initializer.path.begin()[0];
+			for (const MemberInitializer& previous : initializers) {
+				stduint owner = record_id;
+				bool same = previous.path.Count() == initializer.path.Count();
+				for (stduint step = 0; step < previous.path.Count() && step < initializer.path.Count(); step++) {
+					if (previous.path.begin()[step] != initializer.path.begin()[step]) {
+						if (records[owner - 1].kind == RecordKind::Union)
+							return Error("constructor cannot initialize two alternatives of one union", DiagnosticStage::Semantic);
+						same = false;
+						break;
+					}
+					const Type& child = records[owner - 1].members.begin()[initializer.path.begin()[step]].type;
+					owner = child.IsRecord() ? child.record_id : owner;
+				}
+				if (same) return Error("duplicate constructor member initializer", DiagnosticStage::Semantic);
+			}
+			initializer.token = position;
+			if (!SkipBalancedGroup() || !initializers.Append(initializer))
+				return Error("invalid constructor member initializer");
+		} while (Match(","));
+	}
+	if (record.kind == RecordKind::Union && initializers.Count() > 1)
+		return Error("union constructor can initialize only one member", DiagnosticStage::Semantic);
+	stduint body = position;
+	if (!Is("{")) return Error("expected constructor body");
+	bool constant_constructor = symbols.begin()[function.symbol_index].is_constexpr;
+	Value object;
+	object.type.kind = TypeKind::Record;
+	object.type.record_id = record_id;
+	object.value = function.parameters.begin()[0].value;
+	object.valid = object.is_lvalue = true;
+	object.alignment = TypeAlignmentBytes(object.type);
+	AnalyzedNode begin;
+	begin.kind = SyntaxKind::ObjectInit;
+	begin.source_type = object.type;
+	begin.source_token = body;
+	if (!begin.operands.Append(object.value) || !CurrentBlock().nodes.Append(begin))
+		return Error("not enough memory while beginning construction");
+	if (record.kind == RecordKind::Union && initializers.Count()) {
+		AnalyzedNode activation = begin;
+		activation.kind = SyntaxKind::AggregateInit;
+		activation.member_index = initializers.begin()[0].member;
+		if (!CurrentBlock().nodes.Append(activation)) return Error("not enough memory for union constructor");
+	}
+	struct MemberTarget {
+		Value parent;
+		uni::Vector<stduint> path;
+	};
+	uni::Vector<MemberTarget> targets;
+	for (stduint index = record.members.Count(); index; index--) {
+		if (record.kind == RecordKind::Union && (!initializers.Count() || initializers.begin()[0].member != index - 1)) continue;
+		MemberTarget target;
+		target.parent = object;
+		if (!target.path.Append(index - 1) || !targets.Append(target)) return Error("not enough memory for constructor targets");
+	}
+	while (targets.Count()) {
+		MemberTarget target = targets[targets.Count() - 1];
+		targets.Remove(targets.Count() - 1);
+		stduint index = target.path.begin()[target.path.Count() - 1];
+		const MemberInitializer* initializer = nullptr;
+		const MemberInitializer* descendant = nullptr;
+		for (const MemberInitializer& candidate : initializers) {
+			bool matches = candidate.path.Count() >= target.path.Count();
+			for (stduint step = 0; matches && step < target.path.Count(); step++)
+				matches = candidate.path.begin()[step] == target.path.begin()[step];
+			if (matches) {
+				descendant = &candidate;
+				if (candidate.path.Count() == target.path.Count()) initializer = &candidate;
+			}
+		}
+		const RecordMember member = records[target.parent.type.record_id - 1].members.begin()[index];
+		if (!member.name.getByteCount() && !member.is_anonymous_record) continue;
+		Value destination;
+		if (!LowerMember(target.parent, member.name, destination, index)) return false;
+		if (member.is_anonymous_record && descendant) {
+			AnalyzedNode activation;
+			activation.source_token = body;
+			activation.source_type = destination.type;
+			activation.kind = SyntaxKind::ObjectInit;
+			if (!activation.operands.Append(destination.value) || !CurrentBlock().nodes.Append(activation))
+				return Error("not enough memory for anonymous constructor target");
+			const RecordSymbol nested = records[member.type.record_id - 1];
+			stduint selected = descendant->path.begin()[target.path.Count()];
+			if (nested.kind == RecordKind::Union) {
+				activation.kind = SyntaxKind::AggregateInit;
+				activation.member_index = selected;
+				if (!CurrentBlock().nodes.Append(activation)) return Error("not enough memory for anonymous union activation");
+			}
+			for (stduint child = nested.members.Count(); child; child--) {
+				if (nested.kind == RecordKind::Union && child - 1 != selected) continue;
+				MemberTarget next;
+				next.parent = destination;
+				next.path = target.path;
+				if (!next.path.Append(child - 1) || !targets.Append(next)) return Error("not enough memory for nested constructor target");
+			}
+			continue;
+		}
+		if (!initializer) {
+			if (constant_constructor && (member.type.IsArithmetic() || member.type.IsPointer()))
+				return Error("C++17 constexpr constructor must initialize every data member", DiagnosticStage::Semantic);
+			if (!DefaultInitializeObject(destination)) return false;
+			continue;
+		}
+		position = initializer->token;
+		if (member.type.IsRecord() || member.type.IsArray()) {
+			if (!ParseObjectInitializer(destination)) return false;
+		}
+		else {
+			bool list = Match("{");
+			const char* closing = list ? "}" : ")";
+			if (!list && !Require("(", "expected '(' in constructor member initializer")) return false;
+			Value source;
+			if (Is(closing)) {
+				if (!EmitConstant(0, source)) return false;
+				source.is_null_pointer_constant = true;
+			}
+			else {
+				ConstantValue constant;
+				if (list ? !ParseListInitializer(member.type, source, constant, false) : !ParseAssignment(source)) return false;
+				if (list) Match(",");
+			}
+			if (!Require(closing, "expected closing member initializer delimiter") ||
+				!EmitStore(source, destination, true)) return false;
+		}
+	}
+	if (constant_constructor && record.kind == RecordKind::Union && record.members.Count() && !initializers.Count())
+		return Error("C++17 constexpr union constructor must initialize one member", DiagnosticStage::Semantic);
+	position = body;
+	return true;
+}
+
+bool Parser::DefaultInitializeObject(Value& destination) {
+	const Type& type = destination.type;
+	if (type.IsRecord() && records.begin()[type.record_id - 1].has_constructor) {
+		uni::Vector<Value> arguments;
+		return EmitConstructorCall(destination, arguments, false);
+	}
+	if (type.IsRecord() || type.IsArray()) {
+		AnalyzedNode begin;
+		begin.kind = SyntaxKind::ObjectInit;
+		begin.source_type = type;
+		begin.source_token = position;
+		if (!begin.operands.Append(destination.value) || !CurrentBlock().nodes.Append(begin))
+			return Error("not enough memory for implicit default initialization");
+	}
+	if (type.IsArray()) {
+		Type element;
+		if (!type.RemoveArray(element)) return Error("invalid array element type", DiagnosticStage::Semantic);
+		if (!element.IsRecord() && !element.IsArray())
+			return !element.IsConst() || Error("const array member requires an initializer", DiagnosticStage::Semantic);
+		stduint count = type.layers.begin()[type.layers.Count() - 1].array_count;
+		for (stduint index = 0; index < count; index++) {
+			Value offset;
+			if (!EmitConstant((stdsint)index, offset)) return false;
+			AnalyzedNode address;
+			address.kind = SyntaxKind::PtrAdd;
+			address.source_token = position;
+			address.source_type = element;
+			address.has_object_type = true;
+			address.type = clover::Type::I8;
+			address.has_result = true;
+			address.result = NewValue(clover::Type::Ptr);
+			if (!address.operands.Append(destination.value) || !address.operands.Append(offset.value) ||
+				!CurrentBlock().nodes.Append(address)) return Error("not enough memory for default array initialization");
+			Value child;
+			child.type = element;
+			child.value = address.result;
+			child.valid = child.is_lvalue = true;
+			child.alignment = destination.alignment && destination.alignment < TypeAlignmentBytes(element) ?
+				destination.alignment : TypeAlignmentBytes(element);
+			child.under_aligned = destination.under_aligned;
+			if (!DefaultInitializeObject(child)) return false;
+		}
+		return true;
+	}
+	if (type.IsRecord()) {
+		const RecordSymbol record = records.begin()[type.record_id - 1];
+		if (record.kind == RecordKind::Union)
+			return !RequiresConstruction(type) || Error("implicit union default constructor is deleted", DiagnosticStage::Semantic);
+		struct AccessScope {
+			stduint& owner;
+			stduint previous;
+			AccessScope(stduint& active, stduint record_id) : owner(active), previous(active) { owner = record_id; }
+			~AccessScope() { owner = previous; }
+		} access(active_method_owner, type.record_id);
+		for (stduint index = 0; index < record.members.Count(); index++) {
+			const RecordMember& member = record.members.begin()[index];
+			if (!member.name.getByteCount() && !member.is_anonymous_record) continue;
+			Value child;
+			if (!LowerMember(destination, member.name, child, index) || !DefaultInitializeObject(child)) return false;
+		}
+		return true;
+	}
+	return !type.IsConst() || Error("const data member requires an initializer", DiagnosticStage::Semantic);
+}
+
+bool Parser::RequiresConstruction(const Type& type, unsigned depth) const {
+	if (depth >= 128) return true;
+	if (type.IsArray()) {
+		Type element;
+		return type.RemoveArray(element) && RequiresConstruction(element, depth + 1);
+	}
+	if (!type.IsRecord()) return false;
+	const RecordSymbol& record = records.begin()[type.record_id - 1];
+	if (record.has_constructor) return true;
+	for (const RecordMember& member : record.members)
+		if (RequiresConstruction(member.type, depth + 1)) return true;
+	return false;
+}
+
+}

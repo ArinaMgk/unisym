@@ -82,6 +82,11 @@ namespace uni::lango {
 								function.name.reference());
 							return false;
 						}
+						if (instruction.is_volatile && instruction.opcode != clover::Opcode::Load &&
+							instruction.opcode != clover::Opcode::Store) {
+							plogerro("RISC-V backend: volatile requires load or store");
+							return false;
+						}
 						if ((instruction.opcode == clover::Opcode::Load ||
 							instruction.opcode == clover::Opcode::Store ||
 							instruction.opcode == clover::Opcode::Const ||

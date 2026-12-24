@@ -34,8 +34,10 @@ enum class TypeKind {
 	Float, // Target binary32 floating-point type.
 	Double, // Target binary64 floating-point type.
 	LongDouble, // Target binary128 floating-point type, independent of the host ABI.
+	Enum, // Distinct enumeration identity with an integer storage type.
 	TemplateParameter, // Dependent type used only in a function template pattern.
-	Record // A class, structure, or union identified by record_id.
+	Record, // A class, structure, or union identified by record_id.
+	VaList // Opaque variadic cursor; storage and IR operations are shared with the C frontend.
 };
 
 enum class IntegerRank {
@@ -63,15 +65,22 @@ enum class LanguageLinkage {
 	C // C language linkage and an unmangled external name.
 };
 
+enum class FunctionKind {
+	Ordinary, // A free function or an ordinary member function.
+	Constructor // Initializes an existing complete object through its implicit this parameter.
+};
+
 enum class TypeLayerKind {
 	Pointer, // One pointer indirection, from the declared object toward its base type.
 	Array, // One array dimension; zero is an unspecified parameter bound.
-	Function // A function returning the type formed by its inner layers.
+	Function, // A function returning the type formed by its inner layers.
+	LValueReference // An alias to an object; an inner reference layer may be a function's return type.
 };
 
 struct TypeLayer {
 	TypeLayerKind kind = TypeLayerKind::Pointer;
 	bool is_const = false;
+	bool is_volatile = false;
 	stduint array_count = 0;
 	stduint function_type_id = 0; // One-based canonical parameter signature in Parser::function_types.
 };
@@ -82,20 +91,24 @@ struct Type {
 	bool is_unsigned = false;
 	bool plain_char = false; // char remains distinct from signed char and unsigned char.
 	stduint record_id = 0; // One-based identity in Parser::records.
+	stduint enum_id = 0; // One-based identity in Parser::enums.
+	bool scoped_enum = false; // Scoped enumerations have no implicit arithmetic conversion.
 	stduint template_parameter_id = 0; // One-based identity in the active function template.
 	bool is_const = false;
-	bool is_reference = false; // A C++ lvalue reference to the described type.
+	bool is_volatile = false;
 	uni::Vector<TypeLayer> layers; // Derived layers are stored from the base type outward.
+	unsigned bit_field_width = 0; // Expression-only integer promotion width; excluded from type identity.
 
 	bool IsVoid() const { return !layers.Count() && kind == TypeKind::Void; }
+	bool IsVaList() const { return !layers.Count() && kind == TypeKind::VaList; }
 	bool IsInteger() const {
-		return !layers.Count() && (kind == TypeKind::Bool || kind == TypeKind::Int);
+		return !layers.Count() && (kind == TypeKind::Bool || kind == TypeKind::Int || kind == TypeKind::Enum);
 	}
 	bool IsFloating() const {
 		return !layers.Count() && (kind == TypeKind::Float || kind == TypeKind::Double ||
 			kind == TypeKind::LongDouble);
 	}
-	bool IsArithmetic() const { return IsInteger() || IsFloating(); }
+	bool IsArithmetic() const { return (IsInteger() && !scoped_enum) || IsFloating(); }
 	bool IsPointer() const {
 		return layers.Count() && layers.begin()[layers.Count() - 1].kind ==
 			TypeLayerKind::Pointer;
@@ -111,13 +124,16 @@ struct Type {
 	bool IsRecord() const {
 		return !layers.Count() && kind == TypeKind::Record && record_id;
 	}
-	bool IsReference() const { return is_reference; }
+	bool IsReference() const {
+		return layers.Count() && layers.begin()[layers.Count() - 1].kind ==
+			TypeLayerKind::LValueReference;
+	}
 	bool IsSame(const Type& other) const {
-		return kind == other.kind && record_id == other.record_id &&
+		return kind == other.kind && record_id == other.record_id && enum_id == other.enum_id &&
 			template_parameter_id == other.template_parameter_id &&
 			(kind != TypeKind::Int || (integer_rank == other.integer_rank &&
 				is_unsigned == other.is_unsigned && plain_char == other.plain_char)) &&
-			is_const == other.is_const && is_reference == other.is_reference &&
+			is_const == other.is_const && is_volatile == other.is_volatile &&
 			layers.Count() == other.layers.Count() &&
 			LayersMatch(other);
 	}
@@ -129,7 +145,7 @@ struct Type {
 		return is_const;
 	}
 	void AddConst() {
-		if (is_reference) return;
+		if (IsReference()) return;
 		for (stduint index = layers.Count(); index; index--)
 			if (layers[index - 1].kind != TypeLayerKind::Array) {
 				if (layers[index - 1].kind != TypeLayerKind::Function)
@@ -138,7 +154,31 @@ struct Type {
 			}
 		is_const = true;
 	}
-	// Adapt arithmetic identity only; C++ declarations and qualifiers stay in this frontend.
+	bool IsVolatile() const {
+		for (stduint index = layers.Count(); index; index--)
+			if (layers.begin()[index - 1].kind != TypeLayerKind::Array)
+				return layers.begin()[index - 1].is_volatile;
+		return is_volatile;
+	}
+	void AddVolatile() {
+		if (IsReference()) return;
+		for (stduint index = layers.Count(); index; index--)
+			if (layers[index - 1].kind != TypeLayerKind::Array) {
+				if (layers[index - 1].kind != TypeLayerKind::Function)
+					layers[index - 1].is_volatile = true;
+				return;
+			}
+		is_volatile = true;
+	}
+	void RemoveTopLevelCV() {
+		for (stduint index = layers.Count(); index; index--)
+			if (layers[index - 1].kind != TypeLayerKind::Array) {
+				layers[index - 1].is_const = layers[index - 1].is_volatile = false;
+				return;
+			}
+		is_const = is_volatile = false;
+	}
+	// Adapt builtin storage and arithmetic identity; C++ declarations and qualifiers stay here.
 	FrontendCType CArithmeticType() const;
 	static Type FromCArithmeticType(const FrontendCType& type);
 	bool CanConvertPointerTo(const Type& destination) const;
@@ -146,6 +186,7 @@ struct Type {
 		for (stduint index = 0; index < layers.Count(); index++)
 			if (layers.begin()[index].kind != other.layers.begin()[index].kind ||
 				layers.begin()[index].is_const != other.layers.begin()[index].is_const ||
+				layers.begin()[index].is_volatile != other.layers.begin()[index].is_volatile ||
 				layers.begin()[index].array_count != other.layers.begin()[index].array_count ||
 				layers.begin()[index].function_type_id != other.layers.begin()[index].function_type_id)
 				return false;
@@ -182,15 +223,15 @@ struct Type {
 		return true;
 	}
 	bool RemoveReference(Type& result) const {
-		if (!is_reference) return false;
+		if (!IsReference()) return false;
 		result = *this;
-		result.is_reference = false;
+		result.layers.Remove(result.layers.Count() - 1);
 		return true;
 	}
 };
 
 struct FunctionType {
-	uni::Vector<Type> parameter_types; // Adjusted parameter types without top-level const.
+	uni::Vector<Type> parameter_types; // Adjusted parameter types without top-level cv-qualification.
 	bool is_variadic = false;
 };
 
@@ -198,12 +239,18 @@ struct DeclaratorLayer {
 	TypeLayer type;
 	uni::Vector<uni::String> parameter_names;
 	uni::Vector<Type> parameter_types; // Preserve parameter-object qualifiers for definitions.
+	uni::Vector<stduint> parameter_defaults; // One-based declaration-owned expressions, never part of FunctionType.
 };
 
 struct DeclarationSpecifiers {
 	bool is_static = false;
+	bool is_extern = false;
+	bool explicit_language_linkage = false; // A surrounding language-linkage specification constrains redeclarations.
 	bool is_inline = false;
 	bool is_constexpr = false;
+	bool is_deleted = false; // A deleted definition must be the function's first declaration.
+	bool is_packed = false;
+	stduint alignment = 0; // Explicit object or record alignment, in target bytes.
 };
 
 struct ConstantValue {
@@ -211,7 +258,44 @@ struct ConstantValue {
 	uint64 high_bits = 0; // Upper word of a target binary128 value.
 	uni::String symbol; // Static addresses remain symbols, never host addresses.
 	stdsint addend = 0;
+	stduint pointer_subobject = 0; // Stable subobject identity within a symbolic pointer's target layout.
+	stduint aggregate_id = 0; // One-based immutable value in Parser::constant_aggregates.
 	bool available = false; // A checked constant, not merely a const-qualified object.
+	bool requires_static_folding = false; // Reinterpretation may form static data without being a core constant expression.
+};
+
+struct EnumSymbol {
+	uni::String name;
+	stduint namespace_id = 0;
+	Type type;
+	bool fixed_underlying = false;
+	bool defined = false;
+};
+
+struct EnumeratorSymbol {
+	uni::String name;
+	Type type;
+	uint64 bits = 0;
+	stduint enum_id = 0;
+	stduint namespace_id = 0;
+	stduint scope_depth = 0;
+	stduint declaration_token = 0;
+	bool active = true; // Block constants leave lookup without invalidating analyzed type identities.
+};
+
+struct ConstantSubobject {
+	Type type;
+	stduint parent = stduint(-1);
+	stduint index = 0; // Member ordinal or array element index within parent.
+	stduint offset = 0; // Byte offset from the complete object.
+	unsigned bit_offset = 0; // Starting bit within the first byte of a bit-field.
+	stduint active_member = stduint(-1); // Union member ordinal; -1 means no active member.
+	bool initialized = false;
+	ConstantValue value;
+};
+
+struct ConstantAggregate {
+	uni::Vector<ConstantSubobject> subobjects; // Preorder layout, including inactive union alternatives.
 };
 
 struct ConstantFailure {
@@ -223,10 +307,20 @@ struct ConstantFailure {
 struct Declarator {
 	Type type;
 	uni::String name;
+	stduint owner_record_id = 0; // Explicit class qualifier on an out-of-class member definition.
 	DeclarationSpecifiers specifiers;
 	uni::Vector<uni::String> parameter_names;
 	uni::Vector<Type> parameter_types;
+	uni::Vector<stduint> parameter_defaults;
+	stduint default_binding = 0; // A deferred member body must not register its declaration twice.
 	bool has_parameter_list = false; // Only the declared function's own suffix supplies names.
+	FunctionKind function_kind = FunctionKind::Ordinary;
+};
+
+struct PendingMemberDefinition {
+	Declarator declaration;
+	stduint record_id = 0;
+	stduint body_token = 0; // Constructor initializer list, or ordinary function opening brace.
 };
 
 struct TemplateParameterSymbol {
@@ -250,6 +344,7 @@ struct FunctionTemplateSymbol {
 	stduint visible_object_count = 0;
 	stduint visible_template_count = 0;
 	stduint visible_alias_count = 0;
+	stduint visible_alias_template_count = 0;
 	stduint visible_record_count = 0;
 	stduint visible_namespace_count = 0;
 	stduint visible_using_count = 0;
@@ -257,24 +352,117 @@ struct FunctionTemplateSymbol {
 	uni::Vector<FunctionTemplateInstance> instances;
 };
 
+struct AliasTemplateSymbol {
+	uni::String source_name;
+	stduint namespace_id = 0;
+	stduint rhs_begin = 0;
+	stduint rhs_end = 0;
+	stduint declaration_token = 0;
+	stduint visible_symbol_count = 0;
+	stduint visible_object_count = 0;
+	stduint visible_template_count = 0;
+	stduint visible_record_template_count = 0;
+	stduint visible_alias_count = 0;
+	stduint visible_alias_template_count = 0;
+	stduint visible_record_count = 0;
+	stduint visible_namespace_count = 0;
+	stduint visible_using_count = 0;
+	bool instantiating = false;
+	uni::Vector<TemplateParameterSymbol> parameters;
+};
+
+struct RecordTemplateInstance {
+	uni::Vector<Type> arguments;
+	stduint record_id = 0;
+	stduint specialization_index = 0; // Zero selects the primary definition; otherwise one-based.
+	bool complete = false;
+	bool instantiating = false;
+};
+
+struct RecordTemplateSpecialization {
+	uni::Vector<TemplateParameterSymbol> parameters;
+	uni::Vector<Type> argument_patterns;
+	stduint body_token = 0;
+	stduint declaration_token = 0;
+	stduint visible_symbol_count = 0;
+	stduint visible_object_count = 0;
+	stduint visible_template_count = 0;
+	stduint visible_record_template_count = 0;
+	stduint visible_alias_count = 0;
+	stduint visible_alias_template_count = 0;
+	stduint visible_record_count = 0;
+	stduint visible_namespace_count = 0;
+	stduint visible_using_count = 0;
+};
+
+struct RecordTemplateSymbol {
+	uni::String source_name;
+	stduint namespace_id = 0;
+	RecordKind kind = RecordKind::Structure;
+	stduint body_token = 0;
+	stduint closing_token = 0;
+	stduint visible_symbol_count = 0;
+	stduint visible_object_count = 0;
+	stduint visible_template_count = 0;
+	stduint visible_record_template_count = 0;
+	stduint visible_alias_count = 0;
+	stduint visible_alias_template_count = 0;
+	stduint visible_record_count = 0;
+	stduint visible_namespace_count = 0;
+	stduint visible_using_count = 0;
+	uni::Vector<TemplateParameterSymbol> parameters;
+	uni::Vector<RecordTemplateSpecialization> specializations;
+	uni::Vector<RecordTemplateInstance> instances;
+};
+
 struct RecordMember {
 	uni::String name;
 	Type type;
 	MemberAccess access = MemberAccess::Public;
 	stduint offset_bits = 0;
+	stduint alignment = 0;
+	stduint bit_width = 0; // The declared width includes any C++ excess padding bits.
+	bool is_bit_field = false; // An unnamed zero-width member is an allocation barrier.
+	bool is_anonymous_record = false; // A real subobject whose data member names are injected into its enclosing record.
+};
+
+struct RecordTypeAlias {
+	uni::String name;
+	Type type;
+	MemberAccess access = MemberAccess::Public;
+	stduint declaration_token = 0;
+};
+
+struct TypeAliasAccess {
+	stduint record_id = 0;
+	stduint alias_index = 0;
+	stduint source_token = 0;
+	bool is_record = false;
 };
 
 struct RecordSymbol {
 	uni::String source_name;
 	uni::String ir_name;
+	uni::String typedef_name; // C++17 [dcl.typedef]: the first direct, unqualified typedef-name supplies linkage only.
+	stduint unnamed_index = 0;
+	bool is_unnamed = false; // No injected class name; aliases retain their ordinary lookup rules.
 	RecordKind kind = RecordKind::Structure;
 	stduint namespace_id = 0;
 	stduint size_bits = 0;
+	stduint owner_record_id = 0; // Zero denotes a namespace-owned type.
+	MemberAccess access = MemberAccess::Public;
 	stduint alignment_bits = 0;
+	stduint explicit_alignment = 0;
+	bool is_packed = false;
 	uni::Vector<RecordMember> members;
+	uni::Vector<RecordTypeAlias> type_aliases; // Class-owned names survive function and parameter scope cleanup.
 	uni::Vector<uni::String> referenced_aliases; // Unqualified typedef-names used while parsing members.
+	uni::Vector<Type> template_arguments; // Concrete arguments when this is a class-template instance.
+	bool is_template_instance = false;
 	bool complete = false;
 	bool being_defined = false; // Distinguish a forward declaration from recursive definition.
+	bool has_constructor = false;
+	bool has_user_provided_constructor = false; // A constructor deleted on its first declaration is not user-provided in C++17.
 };
 
 struct ExpressionReference {
@@ -320,8 +508,16 @@ enum class SyntaxKind {
 	IntToPtr, // Null-pointer conversion.
 	PtrToInt, // Explicit pointer-to-integer conversion.
 	PtrAdd, // Object-member or array-element addressing.
+	PtrDiff, // Element distance; retain object identities until constant evaluation finishes.
+	MemberAddr, // Record-member identity, including members at byte offset zero.
+	AggregateInit, // Begin aggregate initialization and activate a union's first member.
+	RecordCopy, // Trivial copy initialization; source and destination retain separate object identities.
+	ObjectInit, // Begin constructor initialization without choosing an active union member.
 	FunctionAddr, // Address of an already resolved function declaration.
 	GlobalAddr, // Address of an already resolved namespace-scope object.
+	VaStart, // Initialize the shared variadic cursor from this function's ABI arguments.
+	VaArg, // Read one supported variadic argument and advance the cursor.
+	VaEnd, // Finish using the variadic cursor.
 	Call, // Call with checked arguments and an optional implicit object argument.
 	Ret, // Return statement with its checked result.
 	If, // Structured selection; child blocks are not Clover branch targets.
@@ -330,7 +526,7 @@ enum class SyntaxKind {
 	For, // Initialization, condition, body and iteration expression.
 	Break, // Exit the nearest enclosing loop.
 	Continue, // Evaluate the nearest loop's iteration expression or condition.
-	ReferenceBind, // Validate a reference's referent without reading its stored value.
+	ReferenceBind, // Bind a reference without reading its referent; preserve constant-expression eligibility.
 	Block // Nested statement or sequenced expression evaluation.
 };
 
@@ -344,6 +540,8 @@ struct AnalyzedNode {
 	Type source_type; // C++ operation type, retaining qualifiers, rank and declaration identity.
 	ConstantValue constant; // Constant-object reads retain their declaration-time value.
 	bool is_initialization = false; // Distinguish object initialization from later stores.
+	bool is_volatile = false; // Observable scalar memory access, not an atomic operation.
+	unsigned bit_offset = 0; // Bit-field position within its first storage byte.
 	bool forbidden_constant_cast = false; // Runtime-valid reinterpretation is not a constant expression.
 	clover::Type type = clover::Type::Void;
 	bool has_object_type = false;
@@ -353,6 +551,8 @@ struct AnalyzedNode {
 	stdsint immediate = 0;
 	stdsint immediate_high = 0;
 	stduint alignment = 0;
+	stduint source_alignment = 0; // Source memory alignment for a record copy.
+	stduint member_index = 0;
 	uni::String name;
 	uni::String callee;
 	ExpressionReference callee_value;
@@ -399,6 +599,7 @@ struct AnalyzedGlobal {
 struct StaticLocalObject {
 	uni::String name;
 	Type type;
+	stduint alignment = 0;
 	stdsint initializer = 0;
 	stdsint initializer_high = 0;
 	uni::String initializer_symbol;
@@ -414,12 +615,18 @@ struct Value {
 	uni::Vector<stduint> template_candidates;
 	bool valid = false;
 	bool is_lvalue = false;
+	bool discarded_read = false; // C++17 [expr]/12 permits volatile reads only for designated expression forms.
+	unsigned bit_offset = 0; // Meaningful when type.bit_field_width is nonzero.
+	bool under_aligned = false; // Known layout violation, unlike a merely conservative memory-access alignment.
+	bool pointee_under_aligned = false;
 	stduint alignment = 0;
 	stduint pointee_alignment = 0;
 	bool is_null_pointer_constant = false;
 	stduint direct_function = 0; // One-based symbol identity until a function address is needed.
 	ExpressionReference method_receiver;
 	bool has_method_receiver = false;
+	bool namespace_defaults = false; // Qualified calls cannot inherit a block declaration's defaults.
+	stduint initializer_block = stduint(-1); // Deferred argument conversions execute with their own initializer expression.
 };
 
 struct Local {
@@ -430,6 +637,8 @@ struct Local {
 	ExpressionReference address;
 	stduint alignment = 0;
 	stduint function_index = 0; // A block function declaration has no object address.
+	stduint default_binding = 0;
+	stduint external_object_id = 0; // One-based module object identity for a block-scope extern alias.
 };
 
 struct NamespaceSymbol {
@@ -443,11 +652,13 @@ struct FunctionSymbol {
 	LanguageLinkage language_linkage = LanguageLinkage::Cpp;
 	NameMangleStyle name_mangle_style = NameMangleStyle::Itanium;
 	Type type;
+	FunctionKind function_kind = FunctionKind::Ordinary;
 	stduint namespace_id = 0;
 	stduint owner_record_id = 0;
 	MemberAccess access = MemberAccess::Public;
 	stduint module_index = 0;
 	bool is_defined = false;
+	bool is_deleted = false; // Participate in overload resolution but never emit a Clover function.
 	bool is_static = false;
 	bool is_static_member = false;
 	bool is_inline = false;
@@ -456,6 +667,7 @@ struct FunctionSymbol {
 	bool is_template_instance = false;
 	stduint template_index = 0;
 	stduint template_instance_index = 0;
+	stduint default_binding = 0; // Namespace or class declaration, independent of block declarations.
 };
 
 struct ObjectSymbol {
@@ -464,11 +676,13 @@ struct ObjectSymbol {
 	LanguageLinkage language_linkage = LanguageLinkage::Cpp;
 	NameMangleStyle name_mangle_style = NameMangleStyle::Itanium;
 	Type type;
+	stduint alignment = 0;
 	stduint namespace_id = 0;
 	stduint module_index = 0;
 	bool is_defined = false;
 	bool is_static = false;
 	bool is_constexpr = false;
+	bool namespace_visible = true;
 	ConstantValue constant;
 };
 
@@ -476,6 +690,7 @@ struct QualifiedName {
 	uni::String source_name;
 	stduint namespace_id = 0;
 	stduint owner_record_id = 0;
+	stduint owner_enum_id = 0;
 	bool explicitly_qualified = false;
 };
 
@@ -489,7 +704,9 @@ struct TypeAliasSymbol {
 };
 
 struct ScopeFrame {
+	stduint identity = 0; // Stable even when scope depths are reused by later functions.
 	stduint local_begin = 0;
+	stduint enumerator_begin = 0;
 	stduint alias_begin = 0;
 	stduint using_begin = 0;
 	stduint declaration_begin = 0; // First local checked for conflicts, including a for initializer when required.
@@ -499,7 +716,9 @@ struct ScopeFrame {
 enum class NameKind {
 	None, // No visible declaration.
 	TypeAlias, // A typedef-name, not an expression value.
+	RecordTypeAlias, // A typedef-name owned by NameLookup::owner_record_id.
 	Record, // A class, struct or union type name.
+	Enumerator, // A named enumeration constant, without object storage.
 	Member, // A data member visible while its record is being parsed.
 	Local, // A block object or parameter.
 	Object, // A namespace-scope object.
@@ -515,6 +734,8 @@ struct NameLookup {
 	stduint index = 0; // Index in the table selected by kind.
 	uni::Vector<stduint> function_candidates;
 	uni::Vector<stduint> template_candidates;
+	stduint owner_record_id = 0; // Class member indices belong to this record, never the namespace alias table.
+	uni::Vector<stduint> member_path; // Anonymous subobject indices from the lookup record to the declaring record.
 };
 
 struct UsingDirective {
@@ -522,6 +743,26 @@ struct UsingDirective {
 	stduint namespace_id = 0;
 	stduint scope_depth = 0; // Zero denotes a persistent namespace-scope directive.
 	stduint declaration_token = 0;
+};
+
+struct DefaultArgument {
+	stduint begin = 0;
+	stduint end = 0;
+	stduint owner_record_id = 0;
+	Type parameter_type;
+	uni::Vector<Local> declaration_locals; // Parameter names remain visible in unevaluated operands.
+	uni::Vector<ScopeFrame> declaration_scopes;
+	uni::Vector<stduint> declaration_namespaces;
+	AnalyzedFunction expression;
+	Value result;
+	bool analyzed = false;
+	bool analyzing = false;
+};
+
+struct DefaultArgumentBinding {
+	stduint symbol_index = 0;
+	stduint scope_identity = 0;
+	uni::Vector<stduint> arguments; // Effective defaults accumulated only within this declaration scope.
 };
 
 class Parser {
@@ -532,16 +773,29 @@ private:
 	FrontendCTargetInfo data_layout; // Shared C-compatible ABI sizes, not C syntax or type identity.
 	const uni::Vector<frontend_c_preprocessor::Token>& tokens;
 	uni::Vector<FunctionSymbol> symbols;
+	uni::Vector<DefaultArgument> default_arguments;
+	uni::Vector<DefaultArgumentBinding> default_bindings;
+	stduint next_scope_identity = 0;
+	bool analyzing_default_argument = false;
+	bool unevaluated_operand = false;
 	uni::Vector<FunctionTemplateSymbol> function_templates;
+	uni::Vector<AliasTemplateSymbol> alias_templates;
+	uni::Vector<RecordTemplateSymbol> record_templates;
 	uni::Vector<AnalyzedFunction> analyzed_functions;
 	uni::Vector<NamespaceSymbol> namespaces;
 	uni::Vector<stduint> namespace_stack;
 	uni::Vector<ObjectSymbol> objects;
 	uni::Vector<AnalyzedGlobal> analyzed_globals;
 	uni::Vector<StaticLocalObject> static_locals;
+	uni::Vector<ConstantAggregate> constant_aggregates;
+	uni::Vector<PendingMemberDefinition> pending_member_definitions;
 	uni::Vector<RecordSymbol> records;
+	uni::Vector<EnumSymbol> enums;
+	uni::Vector<EnumeratorSymbol> enumerators;
+	stduint active_enum_id = 0; // Enumerators already declared in the current enum initializer list.
 	uni::Vector<Local> locals;
 	uni::Vector<TypeAliasSymbol> type_aliases;
+	uni::Vector<TypeAliasAccess> type_alias_accesses;
 	uni::Vector<UsingDirective> using_directives;
 	uni::Vector<FunctionType> function_types;
 	uni::Vector<TemplateParameterSymbol> active_template_parameters;
@@ -549,6 +803,7 @@ private:
 	uni::Vector<ScopeFrame> scope_begins;
 	clover::Module generated;
 	stduint position = 0;
+	stduint pending_template_closers = 0;
 	unsigned next_value = 0;
 	unsigned next_static_local = 0;
 	unsigned loop_depth = 0; // Function-local semantic context; never inherited by template instances.
@@ -556,13 +811,16 @@ private:
 	AnalyzedFunction function;
 	Type current_return_type;
 	LanguageLinkage current_linkage = LanguageLinkage::Cpp;
+	unsigned language_linkage_depth = 0;
 	stduint current_method_owner = 0;
 	stduint active_method_owner = 0;
 	bool active_method_is_static = false;
 	stduint active_template_lookup_limit = 0;
+	stduint active_record_template_lookup_limit = 0;
 	stduint active_symbol_lookup_limit = 0;
 	stduint active_object_lookup_limit = 0;
 	stduint active_alias_lookup_limit = 0;
+	stduint active_alias_template_lookup_limit = 0;
 	stduint active_record_lookup_limit = 0;
 	stduint active_namespace_lookup_limit = 0;
 	stduint active_using_lookup_limit = 0;
@@ -570,6 +828,7 @@ private:
 	stduint active_template_instance_symbol = stduint(-1);
 	bool analysis_complete = false;
 	bool failed = false;
+	bool defer_type_alias_access = false; // A qualified function declarator may grant access to its prefix return type.
 
 	void SkipNewlines();
 	const frontend_c_preprocessor::Token* Current();
@@ -578,7 +837,15 @@ private:
 	bool Require(const char* spelling, const char* message);
 	bool ReadIdentifier(uni::String& name, const char* message);
 	bool MatchScopeResolution();
+	bool MatchTemplateClose();
+	bool ParseTemplateTypeArguments(uni::Vector<Type>& arguments);
+	bool ParseAliasTemplate(stduint alias_index, const uni::Vector<Type>& arguments, Type& type);
 	bool ReadQualifiedName(QualifiedName& name);
+	NameLookup LookupQualifiedName(const QualifiedName& name) const;
+	NameLookup LookupRecordName(const char* name, stduint record_id) const;
+	const Type* AliasType(const NameLookup& found) const;
+	bool ResolveTypeAlias(const NameLookup& found, Type& type);
+	bool CheckTypeAliasAccess(stduint begin, stduint record_context);
 	NameLookup LookupName(const char* name, stduint namespace_id) const;
 	NameLookup LookupName(const char* name) const;
 	NameLookup LookupDirectName(const char* name, stduint namespace_id,
@@ -589,9 +856,10 @@ private:
 		NameLookup& result, uni::Vector<stduint>& visited, bool qualified,
 		stduint origin_namespace, stduint lookup_namespace, bool namespace_only) const;
 	bool MergeNameLookup(NameLookup& result, const NameLookup& candidate) const;
-	bool AddTypeAlias(const uni::String& name, const Type& type, stduint declaration_token);
-	bool ParseTypedef();
-	bool ParseUsing();
+	bool AddTypeAlias(const uni::String& name, const Type& type, stduint declaration_token,
+		stduint record_id = 0, MemberAccess access = MemberAccess::Public);
+	bool ParseTypedef(stduint record_id = 0, MemberAccess access = MemberAccess::Public);
+	bool ParseUsing(stduint record_id = 0, MemberAccess access = MemberAccess::Public);
 	bool Error(const char* message,
 		DiagnosticStage stage = DiagnosticStage::Parser);
 
@@ -602,15 +870,38 @@ private:
 	stdint FindFunction(const char* name, stduint namespace_id, bool include_hidden = false) const;
 	stdint FindFunction(const char* name) const;
 	stdint FindFunctionTemplate(const char* name, stduint namespace_id) const;
-	stdint FindObject(const char* name, stduint namespace_id) const;
+	stdint FindRecordTemplate(const char* name, stduint namespace_id) const;
+	stdint FindObject(const char* name, stduint namespace_id, bool include_hidden = false) const;
 	stdint FindObject(const char* name) const;
 	const Local* FindLocal(const char* name) const;
-	stdint FindRecord(const char* name, stduint namespace_id) const;
+	stdint FindRecord(const char* name, stduint namespace_id, stduint owner_record_id = 0) const;
 	stdint FindRecord(const char* name) const;
 	bool IsTypeStart();
-	bool ParseRecordDefinition(Type& type);
+	bool ParseRecordDefinition(Type& type, const DeclarationSpecifiers* specifiers = nullptr,
+		bool defer_unnamed_members = false);
+	bool InstantiateRecordTemplate(stduint template_index,
+		const uni::Vector<Type>& arguments, Type& type);
+	bool MatchRecordTemplatePattern(const RecordTemplateSpecialization& specialization,
+		const uni::Vector<Type>& arguments, uni::Vector<Type>& deduced) const;
+	bool IsRecordTemplateMoreSpecialized(const RecordTemplateSpecialization& left,
+		const RecordTemplateSpecialization& right, bool& result) const;
 	bool ParseRecordMembers(stduint record_id);
+	bool ParseConstructor(stduint record_id, MemberAccess access,
+		const DeclarationSpecifiers& specifiers, bool out_of_class = false);
+	bool DeferMemberDefinition(const Declarator& declaration, stduint record_id);
+	bool SkipBalancedGroup();
+	bool AnalyzeMemberDefinitions(stduint record_id);
+	bool ParseConstructorInitializers(stduint record_id);
+	bool ParseConstructorCall(Value& destination, bool list_initialization);
+	bool EmitConstructorCall(Value& destination, uni::Vector<Value>& arguments, bool list_initialization);
+	bool ParseObjectInitializer(Value& destination, bool zero_initialize = false,
+		bool copy_initialization = false);
+	bool DefaultInitializeObject(Value& destination);
+	bool RequiresConstruction(const Type& type, unsigned depth = 0) const;
+	bool EmitRecordCopy(Value source, const Value& destination);
+	bool CheckTrivialRecordCopy(const Type& type, unsigned depth = 0);
 	bool LayoutRecord(stduint record_id);
+	bool CheckAggregateInitialization(const Type& type);
 	bool AppendCloverTypeDefinition(stduint record_id);
 	bool BuildRecordName(RecordSymbol& record);
 	clover::TypeReference CloverObjectType(const Type& type) const;
@@ -622,7 +913,7 @@ private:
 	bool EnterScope();
 	void LeaveScope();
 	bool DeclareLocal(const uni::String& name, const Type& type,
-		ExpressionReference& address);
+		ExpressionReference& address, stduint alignment = 0);
 
 	AnalyzedBlock& CurrentBlock();
 	ExpressionReference NewValue(clover::Type type);
@@ -631,7 +922,8 @@ private:
 	bool ParseLiteral(stdsint& immediate, Type& type, stdsint& immediate_high);
 	bool EmitLoad(Value& value);
 	bool EmitStore(Value source, const Value& destination, bool initializing = false);
-	bool LowerMember(Value base, const uni::String& name, Value& result);
+	bool LowerMember(Value base, const uni::String& name, Value& result,
+		stduint member_index = stduint(-1));
 	bool LowerPointerMember(Value pointer, const uni::String& name, Value& result);
 	bool EmitUnary(char operation, Value operand, Value& result);
 	bool EmitBinary(const char* operation, Value left, Value right, Value& result);
@@ -640,9 +932,16 @@ private:
 	bool EmitComparison(clover::ICmpPredicate predicate,
 		Value left, Value right, Value& result);
 	bool ToRValue(Value& value);
+	bool DiscardValue(Value& value);
 	bool EmitCall(Value callee, Value& result);
+	bool AnalyzeDefaultArgument(stduint argument_id);
+	bool RegisterDefaultArguments(Declarator& declaration, stduint symbol_index);
+	stduint FindDefaultBinding(stduint symbol_index, bool namespace_only = false) const;
+	bool HasDefaultArguments(stduint symbol_index, stduint supplied, bool namespace_only = false) const;
+	bool EmitDefaultArguments(stduint symbol_index, uni::Vector<Value>& arguments,
+		bool namespace_only = false);
 	bool SelectFunctionOverload(const uni::Vector<stduint>& candidates,
-		const uni::Vector<Value>& arguments, stduint& selected);
+		const uni::Vector<Value>& arguments, stduint& selected, bool namespace_only = false);
 	bool ConvertToInt(Value& value);
 	bool ConvertInteger(Value& value, const Type& destination);
 	bool ConvertIntegers(Value& left, Value& right);
@@ -654,6 +953,7 @@ private:
 	bool ParsePrimary(Value& value);
 	bool ParsePostfix(Value& value);
 	bool ParseUnary(Value& value);
+	bool ParseSizeof(Value& value);
 	bool ParseMultiplicative(Value& value);
 	bool ParseAdditive(Value& value);
 	bool ParseShift(Value& value);
@@ -668,29 +968,52 @@ private:
 	bool ParseAssignment(Value& value);
 	bool ParseExpression(Value& value);
 
-	bool ParseType(Type& type);
+	bool ParseType(Type& type, const DeclarationSpecifiers* specifiers = nullptr,
+		bool defer_unnamed_members = false);
 	bool ParseDeclarationSpecifiers(DeclarationSpecifiers& specifiers);
 	bool ApplyConstexprObject(Type& type, const DeclarationSpecifiers& specifiers);
+	bool CheckConstantObjectType(const Type& type, unsigned depth = 0);
 	bool ParseConstantInitializer(const Type& type, Value& value,
-		ConstantValue& constant, bool required, bool array_bound = false);
+		ConstantValue& constant, bool required, bool array_bound = false,
+		bool list_initialization = false, bool infer_type = false, bool bit_field_width = false,
+		bool static_initializer = false);
+	bool ParseListInitializer(const Type& destination, Value& value,
+		ConstantValue& constant, bool require_constant);
+	bool CheckListInitialization(Value& source, const Type& destination,
+		const ConstantValue& constant);
+	bool ParseLocalAggregateInitializer(const Type& type, Value& destination,
+		bool zero_initialize = false, const Value* first = nullptr,
+		const ConstantValue* first_constant = nullptr, bool opening_consumed = false,
+		bool anonymous_elision = false);
+	bool ParseConstantAggregateInitializer(Value& destination, ConstantValue& constant,
+		const uni::String& symbol = uni::String(), bool copy_initialization = false,
+		bool static_initializer = false);
+	bool AppendConstantAggregateFragments(const ConstantValue& constant,
+		uni::Vector<clover::GlobalInitializerFragment>& fragments);
 	bool EvaluateConstantValue(const AnalyzedFunction& source, stduint block,
-		ExpressionReference value, ConstantValue& result, ConstantFailure& failure);
+		ExpressionReference value, ConstantValue& result, ConstantFailure& failure,
+		const Type* aggregate_type = nullptr, const uni::String& symbol = uni::String(),
+		bool static_initializer = false);
 	bool ParseDeclarator(const Type& base_type, Declarator& declaration,
-		bool allow_unnamed = false, unsigned depth = 0);
+		bool allow_unnamed = false, unsigned depth = 0, bool allow_initializer = false,
+		bool allow_incomplete_array = false);
 	bool ParseDeclaratorLayers(uni::Vector<DeclaratorLayer>& layers,
-		uni::String& name, bool allow_unnamed, bool& reference, unsigned depth = 0);
+		uni::String& name, stduint& owner_record_id, bool allow_unnamed, unsigned depth = 0,
+		bool allow_initializer = false, bool allow_incomplete_array = false);
 	stduint InternFunctionType(const FunctionType& signature);
 	const FunctionType* FunctionSignature(const Type& type) const;
 	bool ConvertForAssignment(Value& source, const Type& destination);
 	bool ParseParameters(uni::Vector<uni::String>& names,
-		uni::Vector<Type>& types, bool& is_variadic, unsigned depth);
+		uni::Vector<Type>& types, uni::Vector<stduint>& defaults, bool& is_variadic, unsigned depth);
 	bool AddSymbol(const uni::String& name, const Type& type,
 		stduint& symbol_index, bool namespace_visible = true,
-		const DeclarationSpecifiers& specifiers = DeclarationSpecifiers());
+		const DeclarationSpecifiers& specifiers = DeclarationSpecifiers(),
+		FunctionKind function_kind = FunctionKind::Ordinary);
 	bool AddObject(const uni::String& name, const Type& type,
 		stdsint initializer, const uni::String& initializer_symbol,
 		stduint& object_index, stdsint initializer_high = 0,
-		const DeclarationSpecifiers& specifiers = DeclarationSpecifiers());
+		const DeclarationSpecifiers& specifiers = DeclarationSpecifiers(), bool namespace_visible = true,
+		stduint namespace_id = stduint(-1));
 	bool BindParameters(const uni::Vector<uni::String>& names,
 		const uni::Vector<Type>& types);
 	bool ParseFunction(const Declarator& declaration);
@@ -705,7 +1028,7 @@ private:
 		const uni::Vector<Type>& arguments, const FunctionType& signature,
 		uni::String& linkage_name);
 	bool ParseNamespace();
-	bool ParseExternalDeclaration();
+	bool ParseExternalDeclaration(bool implicit_extern = false);
 
 	bool ParseDeclaration();
 	bool ParseStaticLocal(const uni::String& name, const Type& type,

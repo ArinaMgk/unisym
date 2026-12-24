@@ -28,6 +28,85 @@ namespace clover::frontend_c_internal {
 
 using namespace uni::lango;
 
+// Byte-oriented bit-field accesses are shared by the C and C++ lowering paths.
+template<class Emit>
+Value NormalizeBitFieldValue(Value value, unsigned width, bool is_signed, Emit emit) {
+	unsigned bits = value.type == Type::I64 ? 64 : value.type == Type::I32 ? 32 :
+		value.type == Type::I16 ? 16 : value.type == Type::I8 ? 8 : 1;
+	if (width >= bits) return value;
+	Type original = value.type;
+	if (bits < 32) {
+		value = emit(Opcode::ZExt, Type::I32, value, {}, 0);
+		bits = 32;
+	}
+	Value shift = emit(Opcode::Const, value.type, {}, {}, bits - width);
+	value = emit(Opcode::Shl, value.type, value, shift, 0);
+	value = emit(is_signed ? Opcode::AShr : Opcode::LShr, value.type, value, shift, 0);
+	return original == value.type ? value : emit(Opcode::Trunc, original, value, {}, 0);
+}
+
+template<class Emit>
+Value ReadLValue(Type type, Value address, Type index_type, unsigned width,
+	unsigned bit_offset, bool is_signed, Emit emit) {
+	Type work_type = type == Type::I1 ? Type::I8 : type;
+	Value value = emit(Opcode::Const, work_type, {}, {}, 0);
+	for (unsigned copied = 0; copied < width;) {
+		unsigned bit = bit_offset + copied, shift = bit % 8;
+		unsigned count = minof(8 - shift, width - copied);
+		Value byte_address = address;
+		if (bit / 8) {
+			Value offset = emit(Opcode::Const, index_type, {}, {}, bit / 8);
+			byte_address = emit(Opcode::PtrAdd, Type::I8, address, offset, 0);
+		}
+		Value part = emit(Opcode::Load, Type::I8, byte_address, {}, 0);
+		if (shift) part = emit(Opcode::LShr, Type::I8, part,
+			emit(Opcode::Const, Type::I8, {}, {}, shift), 0);
+		part = emit(Opcode::And, Type::I8, part,
+			emit(Opcode::Const, Type::I8, {}, {}, (1u << count) - 1), 0);
+		if (work_type != Type::I8) part = emit(Opcode::ZExt, work_type, part, {}, 0);
+		if (copied) part = emit(Opcode::Shl, work_type, part,
+			emit(Opcode::Const, work_type, {}, {}, copied), 0);
+		value = emit(Opcode::Or, work_type, value, part, 0);
+		copied += count;
+	}
+	if (type == Type::I1) value = emit(Opcode::Trunc, type, value, {}, 0);
+	return NormalizeBitFieldValue(value, width, is_signed, emit);
+}
+
+template<class Emit>
+Value WriteLValue(Value value, Value address, Type index_type, unsigned width,
+	unsigned bit_offset, bool is_signed, Emit emit) {
+	value = NormalizeBitFieldValue(value, width, is_signed, emit);
+	Value work = value.type == Type::I1 ? emit(Opcode::ZExt, Type::I8, value, {}, 0) : value;
+	for (unsigned copied = 0; copied < width;) {
+		unsigned bit = bit_offset + copied, shift = bit % 8;
+		unsigned count = minof(8 - shift, width - copied);
+		unsigned mask = ((1u << count) - 1) << shift;
+		Value byte_address = address;
+		if (bit / 8) {
+			Value offset = emit(Opcode::Const, index_type, {}, {}, bit / 8);
+			byte_address = emit(Opcode::PtrAdd, Type::I8, address, offset, 0);
+		}
+		Value part = work;
+		if (copied) part = emit(Opcode::LShr, work.type, part,
+			emit(Opcode::Const, work.type, {}, {}, copied), 0);
+		if (part.type != Type::I8) part = emit(Opcode::Trunc, Type::I8, part, {}, 0);
+		if (shift) part = emit(Opcode::Shl, Type::I8, part,
+			emit(Opcode::Const, Type::I8, {}, {}, shift), 0);
+		if (mask != 255) {
+			part = emit(Opcode::And, Type::I8, part,
+				emit(Opcode::Const, Type::I8, {}, {}, mask), 0);
+			Value previous = emit(Opcode::Load, Type::I8, byte_address, {}, 0);
+			previous = emit(Opcode::And, Type::I8, previous,
+				emit(Opcode::Const, Type::I8, {}, {}, 255 ^ mask), 0);
+			part = emit(Opcode::Or, Type::I8, previous, part, 0);
+		}
+		emit(Opcode::Store, Type::I8, part, byte_address, 0);
+		copied += count;
+	}
+	return value;
+}
+
 // Result returned while recursively lowering one AST expression.
 struct LoweredValue {
 	Value value;

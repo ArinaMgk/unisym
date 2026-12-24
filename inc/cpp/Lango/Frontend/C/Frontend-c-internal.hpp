@@ -713,6 +713,8 @@ namespace frontend_c_detail {
 
 	unsigned IntegerTypeBits(const FrontendCType& type,
 		const FrontendCTargetInfo& target);
+	FrontendCType SizeType(const FrontendCTargetInfo& target);
+	FrontendCType PointerIntegerType(const FrontendCTargetInfo& target, bool is_signed);
 	FrontendCType PromoteIntegerType(FrontendCType type,
 		const FrontendCTargetInfo& target);
 	FrontendCType CommonIntegerType(FrontendCType left, FrontendCType right,

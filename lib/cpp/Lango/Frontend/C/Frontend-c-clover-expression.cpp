@@ -314,28 +314,16 @@ namespace clover::frontend_c_internal {
 	Value FunctionBuilder::ReadLValue(const LoweredValue& object) {
 		if (!object.is_bit_field)
 			return EmitLoad(CloverType(object.type), object.value, object.alignment);
-		Type type = CloverType(object.type);
-		Type work_type = type == Type::I1 ? Type::I8 : type;
-		Value value = EmitTypedConst(work_type, 0);
-		for (unsigned copied = 0; copied < object.type.bit_field_width;) {
-			unsigned bit = object.bit_offset + copied;
-			unsigned shift = bit % 8;
-			unsigned count = minof(8 - shift, object.type.bit_field_width - copied);
-			Value address = EmitByteOffset(object.value, bit / 8);
-			Value part = EmitLoad(Type::I8, address, 1);
-			if (shift) part = EmitResult(Opcode::LShr, Type::I8,
-				part, EmitTypedConst(Type::I8, shift));
-			part = EmitResult(Opcode::And, Type::I8, part,
-				EmitTypedConst(Type::I8, (1u << count) - 1));
-			if (work_type != Type::I8)
-				part = EmitConversion(Opcode::ZExt, work_type, part);
-			if (copied) part = EmitResult(Opcode::Shl, work_type,
-				part, EmitTypedConst(work_type, copied));
-			value = EmitResult(Opcode::Or, work_type, value, part);
-			copied += count;
-		}
-		if (type == Type::I1) value = EmitConversion(Opcode::Trunc, type, value);
-		return NormalizeBitFieldValue(value, object.type);
+		auto emit = [this](Opcode opcode, Type type, Value left, Value right, stdsint immediate) {
+			if (opcode == Opcode::Const) return EmitTypedConst(type, immediate);
+			if (opcode == Opcode::Load) return EmitLoad(type, left, 1);
+			if (opcode == Opcode::PtrAdd) return EmitByteOffset(left, right);
+			return right.type == Type::Void ? EmitConversion(opcode, type, left) :
+				EmitResult(opcode, type, left, right);
+		};
+		return frontend_c_internal::ReadLValue(CloverType(object.type), object.value,
+			target->pointer_bits == 32 ? Type::I32 : Type::I64,
+			object.type.bit_field_width, object.bit_offset, object.type.is_signed, emit);
 	}
 
 	Value FunctionBuilder::WriteLValue(const LoweredValue& object, Value value) {
@@ -343,32 +331,17 @@ namespace clover::frontend_c_internal {
 			EmitStore(value, object.value, object.alignment);
 			return value;
 		}
-		value = NormalizeBitFieldValue(value, object.type);
-		Value work = value.type == Type::I1 ?
-			EmitConversion(Opcode::ZExt, Type::I8, value) : value;
-		for (unsigned copied = 0; copied < object.type.bit_field_width;) {
-			unsigned bit = object.bit_offset + copied;
-			unsigned shift = bit % 8;
-			unsigned count = minof(8 - shift, object.type.bit_field_width - copied);
-			unsigned mask = ((1u << count) - 1) << shift;
-			Value address = EmitByteOffset(object.value, bit / 8);
-			Value part = work;
-			if (copied) part = EmitResult(Opcode::LShr, work.type,
-				part, EmitTypedConst(work.type, copied));
-			if (part.type != Type::I8) part = EmitConversion(Opcode::Trunc, Type::I8, part);
-			if (shift) part = EmitResult(Opcode::Shl, Type::I8,
-				part, EmitTypedConst(Type::I8, shift));
-			if (mask != 255) {
-				part = EmitResult(Opcode::And, Type::I8, part, EmitTypedConst(Type::I8, mask));
-				Value previous = EmitLoad(Type::I8, address, 1);
-				previous = EmitResult(Opcode::And, Type::I8, previous,
-					EmitTypedConst(Type::I8, 255 ^ mask));
-				part = EmitResult(Opcode::Or, Type::I8, previous, part);
-			}
-			EmitStore(part, address, 1);
-			copied += count;
-		}
-		return value;
+		auto emit = [this](Opcode opcode, Type type, Value left, Value right, stdsint immediate) {
+			if (opcode == Opcode::Const) return EmitTypedConst(type, immediate);
+			if (opcode == Opcode::Load) return EmitLoad(type, left, 1);
+			if (opcode == Opcode::Store) { EmitStore(left, right, 1); return left; }
+			if (opcode == Opcode::PtrAdd) return EmitByteOffset(left, right);
+			return right.type == Type::Void ? EmitConversion(opcode, type, left) :
+				EmitResult(opcode, type, left, right);
+		};
+		return frontend_c_internal::WriteLValue(value, object.value,
+			target->pointer_bits == 32 ? Type::I32 : Type::I64,
+			object.type.bit_field_width, object.bit_offset, object.type.is_signed, emit);
 	}
 
 	bool FunctionBuilder::EmitRecordCopy(Value destination,

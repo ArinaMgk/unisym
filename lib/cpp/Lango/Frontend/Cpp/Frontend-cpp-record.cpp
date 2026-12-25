@@ -128,7 +128,7 @@ stdint Parser::FindRecord(const char* name) const {
 }
 
 bool Parser::IsTypeStart() {
-	if (Is("typename") || Is("const") || Is("volatile") || Is("void") || Is("bool") || Is("char") || Is("short") ||
+	if (Is("typename") || Is("const") || Is("volatile") || Is("auto") || Is("void") || Is("bool") || Is("char") || Is("short") ||
 		Is("int") || Is("long") || Is("signed") || Is("unsigned") ||
 		Is("float") || Is("double") || Is("struct") ||
 		Is("class") || Is("union") || Is("enum") || Is("para_list"))
@@ -150,6 +150,10 @@ bool Parser::IsTypeStart() {
 				namespace_id = target.index;
 				qualified = true;
 				continue;
+			}
+			if (FindRecordTemplate(component.reference(), namespace_id) >= 0) {
+				position = saved_position;
+				return true;
 			}
 			if (Is("<")) for (stduint index = 0; index < alias_templates.Count(); index++) {
 				const AliasTemplateSymbol& alias = alias_templates.begin()[index];
@@ -179,13 +183,11 @@ bool Parser::IsTypeStart() {
 	}
 	if (Current() && Current()->kind == frontend_c_preprocessor::TokenKind::Identifier)
 		for (const TemplateParameterSymbol& parameter : active_template_parameters)
-			if (!StrCompare(parameter.name.reference(), Current()->spelling.reference()))
+			if (!parameter.is_value && !StrCompare(parameter.name.reference(), Current()->spelling.reference()))
 				return true;
 	if (Current() && Current()->kind == frontend_c_preprocessor::TokenKind::Identifier) {
 		uni::String template_name = Current()->spelling;
-		if (position + 1 < tokens.Count() &&
-			!StrCompare(tokens.begin()[position + 1].spelling.reference(), "<") &&
-			FindRecordTemplate(template_name.reference(), CurrentNamespace()) >= 0)
+		if (FindRecordTemplate(template_name.reference(), CurrentNamespace()) >= 0)
 			return true;
 	}
 	stduint saved_position = position;
@@ -412,6 +414,139 @@ bool Parser::CheckObjectType(const Type& type) {
 		Error("object requires a complete supported type", DiagnosticStage::Semantic);
 }
 
+bool Parser::CheckObjectMaterialization(const Type& type) {
+	Type object_type = type;
+	while (object_type.IsArray())
+		if (!object_type.RemoveArray(object_type)) return false;
+	if (!object_type.IsRecord() || object_type.record_id > records.Count()) return true;
+	const RecordSymbol& record = records[object_type.record_id - 1];
+	if (record.is_abstract)
+		return Error("cannot create an object of an abstract class", DiagnosticStage::Semantic);
+	return true;
+}
+
+bool Parser::IsDerivedFrom(stduint derived_record_id, stduint base_record_id) const {
+	if (!derived_record_id || !base_record_id || derived_record_id > records.Count() ||
+		base_record_id > records.Count() || derived_record_id == base_record_id) return false;
+	for (unsigned depth = 0; depth < 128 && derived_record_id <= records.Count(); depth++) {
+		const RecordSymbol& derived = records.begin()[derived_record_id - 1];
+		if (derived.bases.Count() != 1) return false;
+		derived_record_id = derived.bases.begin()[0].record_id;
+		if (derived_record_id == base_record_id) return true;
+	}
+	return false;
+}
+
+bool Parser::ParseRecordBases(stduint record_id) {
+	if (!Match(":")) return true;
+	if (records[record_id - 1].kind == RecordKind::Union)
+		return Error("union cannot have base classes", DiagnosticStage::Semantic);
+	MemberAccess default_access = records[record_id - 1].kind == RecordKind::Class ?
+		MemberAccess::Private : MemberAccess::Public;
+	for (;;) {
+		bool virtual_base = false;
+		MemberAccess access = default_access;
+		bool qualifiers = true;
+		while (qualifiers) {
+			if (Match("virtual")) virtual_base = true;
+			else if (Is("public") || Is("protected") || Is("private")) {
+				access = Is("public") ? MemberAccess::Public : Is("protected") ?
+					MemberAccess::Protected : MemberAccess::Private;
+				position++;
+			}
+			else qualifiers = false;
+		}
+		if (virtual_base)
+			return Error("virtual base classes are not supported in this batch", DiagnosticStage::Semantic);
+		Type base_type;
+		if (!ParseType(base_type) || !base_type.IsRecord() || base_type.IsConst() || base_type.IsVolatile())
+			return Error("base specifier requires an unqualified class or struct type", DiagnosticStage::Semantic);
+		if (base_type.record_id == record_id)
+			return Error("a record cannot derive from itself", DiagnosticStage::Semantic);
+		const RecordSymbol& base = records[base_type.record_id - 1];
+		if (base.kind == RecordKind::Union || !base.complete)
+			return Error("base class must be a complete class or struct", DiagnosticStage::Semantic);
+		for (const RecordBase& previous : records[record_id - 1].bases)
+			if (previous.record_id == base_type.record_id)
+				return Error("duplicate direct base class", DiagnosticStage::Semantic);
+		if (records[record_id - 1].bases.Count())
+			return Error("multiple base classes are not supported in this batch", DiagnosticStage::Semantic);
+		RecordBase relation;
+		relation.record_id = base_type.record_id;
+		relation.access = access;
+		if (!records[record_id - 1].bases.Append(relation))
+			return Error("not enough memory while recording base class", DiagnosticStage::Semantic);
+		if (!Match(",")) break;
+	}
+	return Is("{") ? true : Error("expected '{' after base specifier list");
+}
+
+bool Parser::FinalizeRecordVirtuals(stduint record_id) {
+	RecordSymbol& record = records[record_id - 1];
+	record.virtual_functions.Clear();
+	for (const RecordBase& relation : record.bases) {
+		const RecordSymbol& base = records[relation.record_id - 1];
+		for (stduint function_index : base.virtual_functions)
+			if (!record.virtual_functions.Append(function_index))
+				return Error("not enough memory while inheriting virtual functions",
+					DiagnosticStage::Semantic);
+	}
+	for (stduint function_index = 0; function_index < symbols.Count(); function_index++) {
+		FunctionSymbol& function = symbols[function_index];
+		if (function.owner_record_id != record_id || function.function_kind != FunctionKind::Ordinary)
+			continue;
+		stduint matched_slot = stduint(-1);
+		for (stduint slot = 0; slot < record.virtual_functions.Count(); slot++) {
+			stduint inherited_index = record.virtual_functions[slot] - 1;
+			const FunctionSymbol& inherited = symbols[inherited_index];
+			const FunctionType* inherited_signature = FunctionSignature(inherited.type);
+			const FunctionType* current_signature = FunctionSignature(function.type);
+			bool same_parameters = inherited_signature && current_signature &&
+				inherited_signature->is_const_member == current_signature->is_const_member &&
+				inherited_signature->is_variadic == current_signature->is_variadic &&
+				inherited_signature->parameter_types.Count() == current_signature->parameter_types.Count();
+			for (stduint parameter = 0; same_parameters &&
+				parameter < inherited_signature->parameter_types.Count(); parameter++)
+				same_parameters = inherited_signature->parameter_types.begin()[parameter].IsSame(
+					current_signature->parameter_types.begin()[parameter]);
+			if (!StrCompare(inherited.source_name.reference(), function.source_name.reference()) && same_parameters) {
+				matched_slot = slot;
+				Type inherited_return, current_return;
+				if (!inherited.type.RemoveFunction(inherited_return) ||
+					!function.type.RemoveFunction(current_return) || !inherited_return.IsSame(current_return))
+					return Error("covariant virtual return types are not supported in this batch",
+						DiagnosticStage::Semantic);
+				if (inherited.is_final)
+					return Error("cannot override a final virtual function", DiagnosticStage::Semantic);
+				function.overridden_function = inherited_index + 1;
+				break;
+			}
+		}
+		if (function.is_override && matched_slot == stduint(-1))
+			return Error("member function marked override does not override a base function",
+				DiagnosticStage::Semantic);
+		if (function.is_final && !function.is_virtual && matched_slot == stduint(-1))
+			return Error("final member function must be virtual", DiagnosticStage::Semantic);
+		if (matched_slot != stduint(-1)) {
+			function.is_virtual = true;
+			record.virtual_functions[matched_slot] = function_index + 1;
+		}
+		else if (function.is_virtual) {
+			if (!record.virtual_functions.Append(function_index + 1))
+				return Error("not enough memory while recording virtual function",
+					DiagnosticStage::Semantic);
+		}
+	}
+	record.has_virtual_functions = record.virtual_functions.Count() != 0;
+	record.is_abstract = false;
+	for (stduint function_index : record.virtual_functions)
+		if (symbols[function_index - 1].is_pure_virtual) {
+			record.is_abstract = true;
+			break;
+		}
+	return true;
+}
+
 bool Parser::ParseRecordDefinition(Type& type, const DeclarationSpecifiers* specifiers,
 	bool defer_unnamed_members) {
 	RecordKind kind = Is("union") ? RecordKind::Union : Is("class") ?
@@ -488,9 +623,12 @@ bool Parser::ParseRecordDefinition(Type& type, const DeclarationSpecifiers* spec
 	stduint record_id = (stduint)previous + 1;
 	if ((records[record_id - 1].kind == RecordKind::Union) != (kind == RecordKind::Union))
 		return Error("record redeclared with a different kind", DiagnosticStage::Semantic);
+	if (specifiers && specifiers->is_virtual)
+		return Error("virtual specifier requires a member function", DiagnosticStage::Semantic);
 	type = Type();
 	type.kind = TypeKind::Record;
 	type.record_id = record_id;
+	if (Is(":") && !ParseRecordBases(record_id)) return false;
 	if (!Match("{")) {
 		if (!ResolveTypeAlias({ NameKind::Record, record_id - 1 }, type)) return false;
 		if (specifiers && specifiers->is_packed)
@@ -505,7 +643,8 @@ bool Parser::ParseRecordDefinition(Type& type, const DeclarationSpecifiers* spec
 		records[record_id - 1].explicit_alignment = specifiers->alignment;
 	}
 	records[record_id - 1].being_defined = true;
-	if (!ParseRecordMembers(record_id) || !LayoutRecord(record_id)) return false;
+	if (!ParseRecordMembers(record_id) || !FinalizeRecordVirtuals(record_id) ||
+		!LayoutRecord(record_id)) return false;
 	records[record_id - 1].being_defined = false;
 	for (stduint enclosing = owner; enclosing; enclosing = records[enclosing - 1].owner_record_id)
 		if (records[enclosing - 1].being_defined) return true;
@@ -550,12 +689,12 @@ bool Parser::ParseRecordMembers(stduint record_id) {
 			bool constructor = Is("(");
 			position = saved_position;
 			if (constructor) {
+				if (specifiers.is_virtual || specifiers.is_override || specifiers.is_final)
+					return Error("constructor cannot have virtual function specifiers", DiagnosticStage::Semantic);
 				if (!ParseConstructor(record_id, access, specifiers)) return false;
 				continue;
 			}
 		}
-		if (Is("virtual"))
-			return Error("virtual member functions are not supported", DiagnosticStage::Semantic);
 		Type base_type;
 		stduint record_begin = records.Count();
 		if (!ParseType(base_type, &specifiers)) return false;
@@ -612,6 +751,18 @@ bool Parser::ParseRecordMembers(stduint record_id) {
 			declaration.specifiers = specifiers;
 			member.type = declaration.type;
 			member.name = declaration.name;
+			while (Is("override") || Is("final")) {
+				if (Match("override")) {
+					if (declaration.specifiers.is_override)
+						return Error("duplicate override specifier", DiagnosticStage::Semantic);
+					declaration.specifiers.is_override = true;
+				}
+				else {
+					if (declaration.specifiers.is_final)
+						return Error("duplicate final specifier", DiagnosticStage::Semantic);
+					declaration.specifiers.is_final = true;
+				}
+			}
 			if (Match(":")) {
 				if (!member.type.IsInteger())
 					return Error("bit-field requires an integral or enumeration type", DiagnosticStage::Semantic);
@@ -630,6 +781,11 @@ bool Parser::ParseRecordMembers(stduint record_id) {
 			if (previous_member.kind == NameKind::RecordTypeAlias)
 				return Error("member declaration conflicts with a class type alias", DiagnosticStage::Semantic);
 			if (member.type.IsFunction()) {
+				if ((declaration.specifiers.is_override || declaration.specifiers.is_final) &&
+					(declaration.specifiers.is_static || declaration.function_kind != FunctionKind::Ordinary))
+					return Error("override and final require a non-static member function", DiagnosticStage::Semantic);
+				if (declaration.specifiers.is_virtual && declaration.specifiers.is_static)
+					return Error("virtual cannot be combined with static", DiagnosticStage::Semantic);
 				if (previous_member.kind == NameKind::Member)
 					return Error("member function conflicts with a data member", DiagnosticStage::Semantic);
 				if (!StrCompare(member.name.reference(), records.begin()[record_id - 1].source_name.reference()))
@@ -637,18 +793,27 @@ bool Parser::ParseRecordMembers(stduint record_id) {
 				if (Is("{")) declaration.specifiers.is_inline = true;
 				if (!member.name.getByteCount())
 					return Error("member function requires a name", DiagnosticStage::Semantic);
-				if (Is("const") || Is("volatile") || Is("&") || Is("&&"))
-					return Error("qualified member functions are not supported", DiagnosticStage::Semantic);
+				if (Is("volatile") || Is("&") || Is("&&"))
+					return Error("volatile and ref-qualified member functions are not supported", DiagnosticStage::Semantic);
 				if (Match("=")) {
-					if (!Require("delete", "expected delete after '=' in member function definition")) return false;
-					if (!Is(";")) return Error("expected ';' after deleted member function definition");
-					declaration.specifiers.is_deleted = true;
+					if (Match("0")) {
+						if (!declaration.specifiers.is_virtual && !declaration.specifiers.is_override)
+							return Error("pure-specifier requires a virtual member function", DiagnosticStage::Semantic);
+						declaration.specifiers.is_virtual = true;
+						declaration.specifiers.is_pure_virtual = true;
+					}
+					else if (!Require("delete", "expected delete or 0 after '=' in member function declaration")) return false;
+					if (declaration.specifiers.is_pure_virtual) {
+						if (!Is(";")) return Error("pure virtual member function cannot have a body");
+					}
+					else if (!Is(";")) return Error("expected ';' after deleted member function definition");
+					if (!declaration.specifiers.is_pure_virtual) declaration.specifiers.is_deleted = true;
 				}
 				stduint previous_owner = current_method_owner;
 				current_method_owner = record_id;
 				stduint symbol_index;
 				bool added = AddSymbol(member.name, member.type, symbol_index,
-					true, declaration.specifiers);
+					true, declaration.specifiers, declaration.function_kind, declaration.operator_kind);
 				current_method_owner = previous_owner;
 				if (!added) return false;
 				if (!RegisterDefaultArguments(declaration, symbol_index)) return false;
@@ -703,6 +868,8 @@ bool Parser::ParseRecordMembers(stduint record_id) {
 bool Parser::CheckAggregateInitialization(const Type& type) {
 	if (!CheckObjectType(type) || !type.IsRecord()) return false;
 	const RecordSymbol& record = records.begin()[type.record_id - 1];
+	if (record.bases.Count() || record.has_virtual_functions)
+		return Error("derived or polymorphic record is not an aggregate", DiagnosticStage::Semantic);
 	if (record.has_user_provided_constructor) return Error("record with a user-provided constructor is not an aggregate", DiagnosticStage::Semantic);
 	// C++17 [dcl.init.aggr]: aggregate eligibility applies to every data member, including union alternatives.
 	for (const RecordMember& member : record.members)
@@ -714,6 +881,37 @@ bool Parser::CheckAggregateInitialization(const Type& type) {
 bool Parser::LayoutRecord(stduint record_id) {
 	RecordSymbol& record = records[record_id - 1];
 	stduint size = 0, alignment = target.byte_bits;
+	record.has_vptr = record.has_virtual_functions &&
+		(!record.bases.Count() || !records[record.bases[0].record_id - 1].has_virtual_functions);
+	record.vptr_offset_bits = 0;
+	if (record.has_vptr) {
+		size = target.pointer_bits;
+		alignment = target.pointer_bits;
+	}
+	if (record.bases.Count()) {
+		RecordBase& base = record.bases[0];
+		const RecordSymbol& base_record = records[base.record_id - 1];
+		stduint base_alignment = base_record.alignment_bits;
+		// Clover embeds the base as a complete named type, so reserve its full size.
+		stduint base_size = base_record.size_bits;
+		if (record.has_vptr) {
+			stduint padding = (base_alignment - size % base_alignment) % base_alignment;
+			if (size > stduint(-1) - padding)
+				return Error("record layout is too large", DiagnosticStage::Semantic);
+			size += padding;
+		}
+		else size = 0;
+		base.offset_bits = size;
+		if (record.has_virtual_functions && !record.has_vptr && base_record.has_virtual_functions) {
+			if (base.offset_bits > stduint(-1) - base_record.vptr_offset_bits)
+				return Error("record layout is too large", DiagnosticStage::Semantic);
+			record.vptr_offset_bits = base.offset_bits + base_record.vptr_offset_bits;
+		}
+		if (base_alignment > alignment) alignment = base_alignment;
+		if (size > stduint(-1) - base_size)
+			return Error("record layout is too large", DiagnosticStage::Semantic);
+		size += base_size;
+	}
 	for (RecordMember& member : record.members) {
 		stduint member_size = TypeSizeBits(member.type);
 		stduint member_alignment = TypeAlignmentBytes(member.type) * target.byte_bits;
@@ -748,6 +946,7 @@ bool Parser::LayoutRecord(stduint record_id) {
 	}
 	// ISO C++ [class.size]: a complete empty class object has nonzero size.
 	if (!size) size = target.byte_bits;
+	record.non_virtual_size_bits = size;
 	if (record.explicit_alignment) {
 		if (record.explicit_alignment * target.byte_bits < alignment)
 			return Error("alignb cannot reduce record alignment", DiagnosticStage::Semantic);
@@ -758,6 +957,8 @@ bool Parser::LayoutRecord(stduint record_id) {
 		return Error("record layout is too large", DiagnosticStage::Semantic);
 	record.size_bits = size + padding;
 	record.alignment_bits = alignment;
+	if (record.has_virtual_functions && !BuildVTableName(record_id, record.vtable_name))
+		return Error("unsupported virtual table name", DiagnosticStage::Semantic);
 	record.complete = true;
 	return true;
 }
@@ -771,6 +972,30 @@ bool Parser::AppendCloverTypeDefinition(stduint record_id) {
 	definition.size_bits = record.size_bits;
 	definition.alignment_bits = record.alignment_bits;
 	stduint occupied = 0;
+	if (record.has_vptr) {
+		clover::TypeMember vptr;
+		vptr.type = clover::Type::Ptr;
+		vptr.offset_bits = record.vptr_offset_bits;
+		if (!definition.members.Append(vptr))
+			return Error("not enough memory while emitting virtual pointer", DiagnosticStage::Lowering);
+		occupied = record.vptr_offset_bits + target.pointer_bits;
+	}
+	if (record.bases.Count()) {
+		const RecordBase& source = record.bases.begin()[0];
+		if (source.offset_bits > occupied) {
+			clover::TypeMember padding;
+			padding.type.bit_width = source.offset_bits - occupied;
+			padding.offset_bits = occupied;
+			if (!definition.members.Append(padding))
+				return Error("not enough memory while emitting base padding", DiagnosticStage::Lowering);
+		}
+		clover::TypeMember base;
+		base.type.defined_name = records[source.record_id - 1].ir_name;
+		base.offset_bits = source.offset_bits;
+		if (!definition.members.Append(base))
+			return Error("not enough memory while emitting base class", DiagnosticStage::Lowering);
+		occupied = source.offset_bits + records[source.record_id - 1].size_bits;
+	}
 	for (const RecordMember& source : record.members) {
 		if (source.is_bit_field && !source.bit_width) continue;
 		if (record.kind != RecordKind::Union && source.offset_bits > occupied) {
@@ -800,6 +1025,43 @@ bool Parser::AppendCloverTypeDefinition(stduint record_id) {
 	}
 	return generated.type_definitions.Append(definition) ? true :
 		Error("not enough memory while emitting record type", DiagnosticStage::Lowering);
+}
+
+bool Parser::AppendCloverVTable(stduint record_id) {
+	const RecordSymbol& record = records[record_id - 1];
+	if (!record.has_virtual_functions) return true;
+	clover::Global global;
+	global.name = record.vtable_name;
+	global.type = clover::Type::Ptr;
+	global.type.array_depth = 1;
+	global.type.array_counts[0] = record.virtual_functions.Count() + 2;
+	global.alignment = target.pointer_bits / target.byte_bits;
+	global.is_read_only = true;
+	global.linkage = clover::Linkage::External;
+	global.binding = clover::SymbolBinding::Weak;
+	clover::GlobalInitializerFragment offset_to_top;
+	offset_to_top.type = target.pointer_bits == 32 ? clover::Type::I32 : clover::Type::I64;
+	if (!global.initializer_fragments.Append(offset_to_top))
+		return Error("not enough memory while emitting virtual table prefix", DiagnosticStage::Lowering);
+	clover::GlobalInitializerFragment type_info;
+	type_info.offset = target.pointer_bits / target.byte_bits;
+	type_info.type = clover::Type::Ptr;
+	if (!global.initializer_fragments.Append(type_info))
+		return Error("not enough memory while emitting virtual table prefix", DiagnosticStage::Lowering);
+	for (stduint slot = 0; slot < record.virtual_functions.Count(); slot++) {
+		stduint function_index = record.virtual_functions.begin()[slot] - 1;
+		if (function_index >= symbols.Count())
+			return Error("virtual table contains an invalid function", DiagnosticStage::Lowering);
+		clover::GlobalInitializerFragment entry;
+		entry.offset = (slot + 2) * (target.pointer_bits / target.byte_bits);
+		entry.type = clover::Type::Ptr;
+		if (!symbols[function_index].is_pure_virtual)
+			entry.initializer_symbol = symbols[function_index].linkage_name;
+		if (!global.initializer_fragments.Append(entry))
+			return Error("not enough memory while emitting virtual table entry", DiagnosticStage::Lowering);
+	}
+	return generated.globals.Append(global) ? true :
+		Error("not enough memory while emitting virtual table", DiagnosticStage::Lowering);
 }
 
 }

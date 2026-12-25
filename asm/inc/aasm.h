@@ -37,25 +37,19 @@
 #define aasm_isalnum(x)  ascii_isalnum((unsigned char)(x))
 #define aasm_isxdigit(x) ascii_isxdigit((unsigned char)(x))
 
-/*
- * isidstart matches any character that may start an identifier, and isidchar
- * matches any character that may appear at places other than the start of an
- * identifier. E.g. a period may only appear at the start of an identifier
- * (for local labels), whereas a number may appear anywhere *but* at the
- * start.
- */
+// Identifier starts allow '.', while digits are permitted only after the first character.
 
 #define isidstart(c) ( aasm_isalpha(c) || (c)=='_' || (c)=='.' || (c)=='?' \
 								  || (c)=='@' )
 #define isidchar(c)  ( isidstart(c) || aasm_isdigit(c) || \
 			   (c)=='$' || (c)=='#' || (c)=='~' )
 
-/* Ditto for numeric constants. */
+//  Ditto for numeric constants. 
 
 #define isnumstart(c)  ( aasm_isdigit(c) || (c)=='$' )
 #define isnumchar(c)   ( aasm_isalnum(c) || (c)=='_' )
 
-/* This returns the numeric value of a given 'digit'. */
+//  This returns the numeric value of a given 'digit'. 
 
 #define numvalue(c)  ((c)>='a' ? (c)-'a'+10 : (c)>='A' ? (c)-'A'+10 : (c)-'0')
 
@@ -79,32 +73,22 @@ typedef const unsigned char macros_t;
 # define unlikely(x)	(!!(x))
 #endif
 
-/* The container_of construct: if p is a pointer to member m of
-   container class c, then return a pointer to the container of which
-   *p is a member. */
+// Recover the containing object from a pointer to one of its members.
 #ifndef container_of
 #define container_of(p, c, m) ((c *)((char *)(p) - offsetof(c,m)))
 #endif
 
 
-/*
- * This declaration passes the "pass" number to all other modules
- * "pass0" assumes the values: 0, 0, ..., 0, 1, 2
- * where 0 = optimizing pass
- *       1 = pass 1
- *       2 = pass 2
- */
+// pass0 is 0 during optimization, then 1 and 2 for the final assembly passes.
 # ifdef _INC_CPP
 extern "C" {
 # endif
 
 extern int pass0;
-extern int passn;		/* Actual pass number */
-extern bool tasm_compatible_mode;
-extern int optimizing;
-extern int globalbits;          /* 16, 32 or 64-bit mode */
-extern int globalrel;		/* default to relative addressing? */
-extern int maxbits;		/* max bits supported by output */
+extern int passn;		//  Actual pass number 
+extern int globalbits;          //  16, 32 or 64-bit mode 
+extern int globalrel;		//  default to relative addressing? 
+extern int maxbits;		//  max bits supported by output 
 
 // version-relative
 extern const char aasm_version[];
@@ -269,6 +253,8 @@ struct AssemblerOptions {
 	bool WarningEnabled[ERR_WARN_MAX + 1];
 };
 
+extern AssemblerOptions assembler_options;
+
 bool ParseDebugFormat(AssemblerOptions& options, const char* name);
 bool ApplyDebugFormat(const AssemblerOptions& options);
 void ConfigureDebugInfo(const AssemblerOptions& options);
@@ -406,9 +392,9 @@ _ESYM_C struct outffmt of_macho;
 _ESYM_C struct outffmt of_macho64;
 _ESYM_C struct outffmt of_dbg;
 
-/* --- From standard.mac via macros.pl: --- */
+//  --- From standard.mac via macros.pl: --- 
 
-/* macros.c */
+//  macros.c 
 _ESYM_C const unsigned char aasm_stdmac[];
 _ESYM_C const unsigned char* const aasm_stdmac_after_tasm;
 _ESYM_C const unsigned char* aasm_stdmac_find_package(const char*);
@@ -530,23 +516,14 @@ extern "C" {
 
 	void standard_extension(char *inname, char *outname, rostr extension);
 	
-	/*
-	* Binary search routine. Returns index into `array' of an entry
-	* matching `string', or <0 if no match. `array' is taken to
-	* contain `size' elements.
-	*/
+	// Return the matching array index, or a negative value when not found.
 	int bsi(const char *string, const char **array, int size);
 	int bsii(const char *string, const char **array, int size);// insensitive
 
 	char *src_set_fname(char *newname);
 	int32_t src_set_linnum(int32_t newline);
 	int32_t src_get_linnum(void);
-	/*
-	* src_get may be used if you simply want to know the source file and line.
-	* It is also used if you maintain private status about the source location
-	* It return 0 if the information was the same as the last time you
-	* checked, -1 if the name changed and (new-old) if just the line changed.
-	*/
+	// Return 0 if unchanged, -1 if the file changed, or the line-number delta.
 	int src_get(int32_t *xline, char **xname);
 
 
@@ -554,7 +531,7 @@ extern "C" {
 
 	#ifndef OF_ONLY
 	#ifndef OF_ALL
-	#define OF_ALL                  /* default is to have all formats */
+	#define OF_ALL                  //  default is to have all formats 
 	#endif
 	#endif
 
@@ -578,7 +555,7 @@ extern "C" {
 
 	uint64_t realsize(enum out_type type, uint64_t size);
 
-	/* Do-nothing versions of all the debug routines */
+	//  Do-nothing versions of all the debug routines 
 	struct outffmt;
 	void null_debug_init(struct outffmt *of, void *id, FILE * fp);
 	void null_debug_linenum(const char *filename, int32_t linenumber, int32_t segto);
@@ -625,7 +602,7 @@ expr* EvaluateRelocExpression(scanner sc, void* scprivate,
 
 class Labelsys {
 public:
-	static void Initialize();
+	static void Initialize(AssemblySession& session);
 	static void Cleanup();
 	static bool Lookup(char* label, int32_t* segment, int64_t* offset);
 	static bool Inspect(char* label, const char** identity,

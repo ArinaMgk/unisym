@@ -51,6 +51,7 @@ void _HandlerIRQ_XART(byte art_id) {
 	auto* xart = XART.isSync(art_id) ? static_cast<UART_t*>(static_cast<USART_t*>(XART[art_id]))
 		: static_cast<UART_t*>(XART[art_id]);
 	if (!xart || !xart->isAble()) return;
+	if (xart->dma_active && xart->HandleDMAInterrupt()) return;
 
 	Reflocal(flags) = (*xart)[XARTReg::ISR];
 	Reflocal(cr1) = (*xart)[XARTReg::CR1];

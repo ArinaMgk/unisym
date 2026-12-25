@@ -23,7 +23,7 @@
 #include "../inc/cpp/endian"
 #include "../inc/cpp/Format/Code.hpp"
 
-#define LIST_MAX_LEN 216        /* something sensible */
+#define LIST_MAX_LEN 216        // Maximum listing-line length.
 #define LIST_INDENT  40
 #define LIST_HEXBIT  18
 
@@ -322,7 +322,7 @@ void AssemblyListing::SetOffset(int64_t offset)
 void AssemblyListing::Line(int type, const char* line)
 {
 	if (!State->File) return;
-	if (user_nolist) {          /* fbk - 9/2/00 */
+	if (user_nolist) {
 		State->LineNumber++;
 		return;
 	}
@@ -330,7 +330,7 @@ void AssemblyListing::Line(int type, const char* line)
 	if (State->InhibitStack && State->InhibitStack->Inhibiting) {
 		if (type == LIST_MACRO)
 			return;
-		else {                  /* pop the m i stack */
+		else {                  // Pop the macro-inhibit stack.
 			Implementation::MacroInhibit* temp = State->InhibitStack;
 			State->InhibitStack = temp->Next;
 			memf(temp);

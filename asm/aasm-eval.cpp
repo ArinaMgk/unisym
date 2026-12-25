@@ -28,8 +28,8 @@
 #define TEMPEXPRS_DELTA 128
 #define TEMPEXPR_DELTA 8
 
-static scanner scan;            /* Address of scanner routine */
-static lfunc labelfunc;         /* Address of label routine */
+static scanner scan;            // Token scanner callback.
+static lfunc labelfunc;         // Label lookup callback.
 
 static uni::CodeendInterface* codeend;
 
@@ -51,23 +51,20 @@ static int nreloc_records;
 static int reloc_records_size;
 static bool track_relocation;
 
-static struct tokenval *tokval; /* The current token */
-static int i;                   /* The t_type of tokval */
+static struct tokenval *tokval; // Current token.
+static int i;                   // Current token type.
 
 static void *scpriv;
-static struct location *location;         /* Pointer to current line's segment,offset */
+static struct location *location;         // Current segment and offset.
 static int *opflags;
 
 static struct eval_hints *hint;
 _ESYM_C
-_ESYM_C int in_abs_seg;          /* ABSOLUTE segment flag */
-_ESYM_C int32_t abs_seg;            /* ABSOLUTE segment */
-_ESYM_C int32_t abs_offset;         /* ABSOLUTE segment offset */
+_ESYM_C int in_abs_seg;          // Whether the current location is absolute.
+_ESYM_C int32_t abs_seg;            // Current ABSOLUTE segment base.
+_ESYM_C int32_t abs_offset;         // Current ABSOLUTE offset.
 
-/*
- * Unimportant cleanup is done to avoid confusing people who are trying
- * to debug real memory leaks
- */
+// Release temporary expressions and relocation records after evaluation.
 void eval_cleanup(void)
 {
     while (ntempexprs)
@@ -187,9 +184,7 @@ static EvalRelocExpression reloc_scale(EvalRelocExpression relocation,
     return relocation;
 }
 
-/*
- * Construct a temporary expression.
- */
+// Start a temporary expression buffer.
 static void begintemp(void)
 {
     tempexpr = NULL;
@@ -208,7 +203,7 @@ static void addtotemp(int32_t type, int64_t value)
 
 static expr *finishtemp(void)
 {
-    addtotemp(0L, 0L);          /* terminate */
+    addtotemp(0L, 0L);          // Terminate the expression.
     while (ntempexprs >= tempexprs_size) {
         tempexprs_size += TEMPEXPRS_DELTA;
         tempexprs = (expr**)aasm_realloc(tempexprs, tempexprs_size * sizeof(*tempexprs));
@@ -216,11 +211,7 @@ static expr *finishtemp(void)
     return tempexprs[ntempexprs++] = tempexpr;
 }
 
-/*
- * Add two vector datatypes. We have some bizarre behaviour on far-
- * absolute segment types: we preserve them during addition _only_
- * if one of the segments is a truly pure scalar.
- */
+// Add expression vectors while preserving far-absolute terms when required.
 static expr *add_vectors(expr * p, expr * q)
 {
     int preserve;
@@ -246,7 +237,7 @@ static expr *add_vectors(expr * p, expr * q)
         } else if (p->type < q->type) {
             addtotemp(p->type, p->value);
             lasttype = p++->type;
-        } else {                /* *p and *q have same type */
+        } else {                // Combine terms with the same type.
             int64_t sum = p->value + q->value;
             if (sum)
                 addtotemp(p->type, sum);
@@ -276,18 +267,7 @@ static expr *add_vectors(expr * p, expr * q)
     return result;
 }
 
-/*
- * Multiply a vector by a scalar. Strip far-absolute segment part
- * if present.
- *
- * Explicit treatment of UNKNOWN is not required in this routine,
- * since it will silently do the Right Thing anyway.
- *
- * If `affect_hints' is set, we also change the hint type to
- * NOTBASE if a MAKEBASE hint points at a register being
- * multiplied. This allows [eax*1+ebx] to hint EBX rather than EAX
- * as the base register.
- */
+// Scale expression terms and update the base-register hint when requested.
 static expr *scalar_mult(expr * vect, int64_t scalar, int affect_hints)
 {
     expr *p = vect;
@@ -329,11 +309,7 @@ static expr *unknown_expr(void)
     return result;
 }
 
-/*
- * The SEG operator: calculate the segment part of a relocatable
- * value. Return NULL, as usual, if an error occurs. Report the
- * error too.
- */
+// Evaluate SEG for a relocatable value, reporting errors and returning NULL on failure.
 static expr *segment_part(expr * e)
 {
     int32_t seg;
@@ -371,38 +347,7 @@ static expr *segment_part(expr * e)
     }
 }
 
-/*
- * Recursive-descent parser. Called with a single boolean operand,
- * which is true if the evaluation is critical (i.e. unresolved
- * symbols are an error condition). Must update the global `i' to
- * reflect the token after the parsed string. May return NULL.
- *
- * eval_evaluate() should report its own errors: on return it is assumed
- * that if NULL has been returned, the error has already been
- * reported.
- */
-
-/*
- * Grammar parsed is:
- *
- * expr  : bexpr [ WRT expr6 ]
- * bexpr : rexp0 or expr0 depending on relative-mode setting
- * rexp0 : rexp1 [ {||} rexp1...]
- * rexp1 : rexp2 [ {^^} rexp2...]
- * rexp2 : rexp3 [ {&&} rexp3...]
- * rexp3 : expr0 [ {=,==,<>,!=,<,>,<=,>=} expr0 ]
- * expr0 : expr1 [ {|} expr1...]
- * expr1 : expr2 [ {^} expr2...]
- * expr2 : expr3 [ {&} expr3...]
- * expr3 : expr4 [ {<<,>>} expr4...]
- * expr4 : expr5 [ {+,-} expr5...]
- * expr5 : expr6 [ {*,/,%,//,%%} expr6...]
- * expr6 : { ~,+,-,SEG } expr6
- *       | (bexpr)
- *       | symbol
- *       | $
- *       | number
- */
+// Recursive-descent parser: critical mode rejects unresolved symbols; errors precede NULL, with precedence from || to unary/primary operators.
 
 static expr *rexp0(int), *rexp1(int), *rexp2(int), *rexp3(int);
 
@@ -523,27 +468,27 @@ static expr *rexp3(int critical)
         case TOKEN_EQ:
         case TOKEN_NE:
             if (is_unknown(e))
-                v = -1;         /* means unknown */
+                v = -1;         // Unknown comparison result.
             else if (!is_really_simple(e) || reloc_value(e) != 0)
-                v = (j == TOKEN_NE);    /* unequal, so return true if NE */
+                v = (j == TOKEN_NE);    // Nonzero differences satisfy TOKEN_NE.
             else
-                v = (j == TOKEN_EQ);    /* equal, so return true if EQ */
+                v = (j == TOKEN_EQ);    // Zero differences satisfy TOKEN_EQ.
             break;
         default:
             if (is_unknown(e))
-                v = -1;         /* means unknown */
+                v = -1;         // Unknown comparison result.
 			else if (!is_really_simple(e)) {
 				//--auto clean flag
 				aasm_log(_LOG_ERROR, "`%s': operands differ by a non-scalar",
 					(j == TOKEN_LE ? "<=" : j == TOKEN_LT ? "<" : j == TOKEN_GE ? ">=" : ">"));
-                v = 0;          /* must set it to _something_ */
+                v = 0;          // Provide a defined result after reporting the error.
             } else {
                 int vv = reloc_value(e);
                 if (vv == 0)
                     v = (j == TOKEN_LE || j == TOKEN_GE);
                 else if (vv > 0)
                     v = (j == TOKEN_GE || j == TOKEN_GT);
-                else            /* vv < 0 */
+                else            // vv < 0
                     v = (j == TOKEN_LE || j == TOKEN_LT);
             }
             break;
@@ -785,18 +730,18 @@ static expr *expr5(int critical)
 
 static expr *eval_floatize(enum floatize type)
 {
-    uint8_t result[16], *p;	/* Up to 128 bits */
+    uint8_t result[16], *p;	// Up to 128 bits.
     static const struct {
 	int bytes, start, len;
     } formats[] = {
-	{  1, 0, 1 },		/* FLOAT_8 */
-	{  2, 0, 2 },		/* FLOAT_16 */
-	{  4, 0, 4 },		/* FLOAT_32 */
-	{  8, 0, 8 },		/* FLOAT_64 */
-	{ 10, 0, 8 },		/* FLOAT_80M */
-	{ 10, 8, 2 },		/* FLOAT_80E */
-	{ 16, 0, 8 },		/* FLOAT_128L */
-	{ 16, 8, 8 },		/* FLOAT_128H */
+	{  1, 0, 1 },		// FLOAT_8.
+	{  2, 0, 2 },		// FLOAT_16.
+	{  4, 0, 4 },		// FLOAT_32.
+	{  8, 0, 8 },		// FLOAT_64.
+	{ 10, 0, 8 },		// FLOAT_80M.
+	{ 10, 8, 2 },		// FLOAT_80E.
+	{ 16, 0, 8 },		// FLOAT_128L.
+	{ 16, 8, 8 },		// FLOAT_128H.
     };
     int sign = 1;
     int64_t val;
@@ -1001,7 +946,7 @@ static expr *expr6(int critical)
     case TOKEN_STR:
     case TOKEN_REG:
     case TOKEN_ID:
-    case TOKEN_INSN:		/* Opcodes that occur here are really labels */
+    case TOKEN_INSN:		// Instruction names are also accepted as labels here.
     case TOKEN_HERE:
     case TOKEN_BASE:
         begintemp();
@@ -1030,11 +975,7 @@ static expr *expr6(int critical)
 	case TOKEN_INSN:
         case TOKEN_HERE:
         case TOKEN_BASE:
-            /*
-             * If !location->known, this indicates that no
-             * symbol, Here or Base references are valid because we
-             * are in preprocess-only mode.
-             */
+            // Preprocess-only mode has no valid symbol, $ or $$ references.
 			if (!location->known) {
 				//--auto clean flag
 				aasm_log(_LOG_ERROR, "%s not supported in preprocess-only mode",
@@ -1045,7 +986,7 @@ static expr *expr6(int critical)
                 break;
             }
 
-            type = EXPR_SIMPLE; /* might get overridden by UNKNOWN */
+            type = EXPR_SIMPLE; // May become EXPR_UNKNOWN for unresolved symbols.
             if (i == TOKEN_BASE) {
                 label_seg = in_abs_seg ? abs_seg : location->segment;
                 label_ofs = 0;
@@ -1140,7 +1081,7 @@ expr *eval_evaluate(scanner sc, void *scprivate, struct tokenval *tv, int *fwref
     else
         i = tokval->t_type;
 
-    while (ntempexprs)          /* initialize temporary storage */
+    while (ntempexprs)          // Release prior temporary expressions.
         memf(tempexprs[--ntempexprs]);
 
     e = bexpr(critical);
@@ -1148,12 +1089,12 @@ expr *eval_evaluate(scanner sc, void *scprivate, struct tokenval *tv, int *fwref
         return NULL;
 
     if (i == TOKEN_WRT) {
-        i = scan(scpriv, tokval);       /* eat the WRT */
+        i = scan(scpriv, tokval);       // Consume WRT.
         f = expr6(critical);
         if (!f)
             return NULL;
     }
-    e = scalar_mult(e, 1L, false);      /* strip far-absolute segment part */
+    e = scalar_mult(e, 1L, false);      // Strip any far-absolute segment part.
     if (f) {
         expr *g;
         if (is_just_unknown(f))

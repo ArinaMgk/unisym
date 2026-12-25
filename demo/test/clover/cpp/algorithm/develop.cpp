@@ -9,6 +9,7 @@ missing_source_relative_header_query
 #undef CPP_CHECK_HEADER
 
 #include "../../../../../inc/cpp/unisym"
+#include "../../../../../inc/cpp/ISO_IEC_STD/array"
 #include "../../../../../inc/c/ISO_IEC_STD/stdarg.h"
 
 #define CPP_CHECK_VALUE 1
@@ -1903,7 +1904,436 @@ namespace default_argument_checks {
 	}
 }
 
+namespace value_template_checks {
+	template<class T, unsigned long N> struct Array {
+		T elements[N ? N : 1];
+		constexpr unsigned long Size() { return N; }
+		T& At(unsigned long index) { return elements[index]; }
+	};
+	template<class T, unsigned long N> using Buffer = Array<T, N>;
+	template<class T, int N> struct Choice { int selected; };
+	template<class T, int N> struct Choice<T*, N> { long selected; };
+	template<class T> struct Choice<T, 0> { char selected; };
+	template<int N> struct Number { constexpr int Get() { return N; } };
+	template<bool B> struct Flag { constexpr bool Get() { return B; } };
+	enum class Mode { First = 1, Second = 2 };
+	template<Mode M> struct Tag { constexpr Mode Get() { return M; } };
+	template<class T, T N> struct Typed { constexpr T Get() { return N; } };
+	template<int N> constexpr int Value() { return N; }
+	template<int N, class T> constexpr T Add(T value) { return value + N; }
+	template<class T> struct Nested { Array<int, 2> values; T element; };
+	template<int N> int Select(int value) { return N + 1; }
+	template<unsigned long N> int Select(double value) { return N + 2; }
+	template<class T> struct Wrap { T value; };
+	constexpr int Bound() { return 3; }
+}
+
+namespace pack_template_checks {
+	template<class... Types> constexpr unsigned long Count(Types... values) {
+		return sizeof...(Types) + sizeof...(values);
+	}
+	template<class... Types> constexpr unsigned long TypeCount() { return sizeof...(Types); }
+	template<class T, class... Types> constexpr unsigned long Offset(T value, Types... values) {
+		return value + sizeof...(values);
+	}
+	template<class T, unsigned long N> struct Triple {
+		T first, second, third;
+		constexpr unsigned long Size() { return N; }
+	};
+	template<class T, class... Args> Triple(T, Args...) -> Triple<T, 1 + sizeof...(Args)>;
+	constexpr unsigned long count = Count(1, 2.0, true);
+	constexpr Triple integers{1, 2, 3};
+}
+
+namespace auto_return_checks {
+	constexpr auto Add(int left, int right) { return left + right; }
+	auto Select(bool condition) {
+		if (condition) return 7;
+		return 9;
+	}
+	template<class T> constexpr auto Double(T value) { return value + value; }
+}
+
+namespace const_member_checks {
+	struct Counter {
+		int value;
+		constexpr int Read() const { return value; }
+		constexpr int Relay() const { return this->Read(); }
+		int& Get() { return value; }
+		const int& Get() const { return value; }
+		int Select() { return 1; }
+		int Select() const { return 2; }
+		int Add(int amount) const;
+		static int Size() { return sizeof(Counter); }
+	};
+	int Counter::Add(int amount) const { return value + amount; }
+	template<class T> struct Box {
+		T value;
+		constexpr T Read() const { return value; }
+	};
+	constexpr Counter fixed{11};
+	constexpr int folded = fixed.Relay();
+	constexpr Box<int> boxed{13};
+	constexpr int template_folded = boxed.Read();
+}
+
+namespace subscript_checks {
+	struct Buffer {
+		int values[3];
+		constexpr int& operator[](int index) { return values[index]; }
+		constexpr const int& operator[](int index) const { return values[index]; }
+		constexpr int Read(int index) const { return operator[](index); }
+	};
+	struct External {
+		int values[2];
+		int& operator[](int index);
+		const int& operator[](int index) const;
+	};
+	int& External::operator[](int index) { return values[index]; }
+	const int& External::operator[](int index) const { return values[index]; }
+	struct Matrix {
+		Buffer rows[2];
+		constexpr Buffer& operator[](int index) { return rows[index]; }
+		constexpr const Buffer& operator[](int index) const { return rows[index]; }
+	};
+	constexpr Buffer fixed{{3, 5, 7}};
+	constexpr int folded = fixed.Read(1);
+	constexpr int Modify() {
+		Buffer buffer{{1, 2, 3}};
+		buffer[1] += 4;
+		return buffer[1];
+	}
+	constexpr int modified = Modify();
+	constexpr uni::Array<int, 3> standard_array{{11, 13, 17}};
+	constexpr int template_folded = standard_array[2];
+}
+
+namespace member_operator_checks {
+	struct Number {
+		int value;
+		int operator+() { return value + 1; }
+		constexpr int operator+() const { return value; }
+		constexpr int operator-() const;
+		constexpr int& operator*() { return value; }
+		constexpr const int& operator*() const { return value; }
+		constexpr bool operator!() const { return !value; }
+		constexpr int operator~() const { return ~value; }
+		constexpr int operator+(int other) const { return value + other; }
+		double operator+(double other) const { return value + other; }
+		constexpr int operator+(const Number& other) const { return value + other.value; }
+		constexpr int operator-(int other) const { return value - other; }
+		constexpr int operator*(int other) const { return value * other; }
+		constexpr int operator/(int other) const { return value / other; }
+		constexpr int operator%(int other) const { return value % other; }
+		constexpr int operator&(int other) const { return value & other; }
+		constexpr int operator|(int other) const { return value | other; }
+		constexpr int operator^(int other) const { return value ^ other; }
+		constexpr int operator<<(int other) const { return value << other; }
+		constexpr int operator>>(int other) const { return value >> other; }
+		constexpr bool operator==(const Number& other) const { return value == other.value; }
+		constexpr bool operator!=(const Number& other) const { return value != other.value; }
+		constexpr bool operator<(const Number& other) const { return value < other.value; }
+		constexpr bool operator<=(const Number& other) const { return value <= other.value; }
+		constexpr bool operator>(const Number& other) const { return value > other.value; }
+		constexpr bool operator>=(const Number& other) const { return value >= other.value; }
+		constexpr int Relay(int other) const { return operator+(other); }
+	};
+	constexpr int Number::operator-() const { return -value; }
+	template<class T> struct Box {
+		T value;
+		constexpr T operator+(T other) const { return value + other; }
+		constexpr const T& operator*() const { return value; }
+	};
+	struct CompareResult {
+		int operator==(int other) const { return other + 7; }
+		int operator!() const { return 9; }
+	};
+	struct Link {
+		Number number;
+		Number& operator*() { return number; }
+		const Number& operator*() const { return number; }
+	};
+	constexpr Number fixed{12};
+	constexpr Number smaller{5};
+	constexpr int arithmetic = (fixed + 5) + (fixed - 5) + (fixed * 5) + (fixed / 5) + (fixed % 5);
+	constexpr int bitwise = (fixed & 5) + (fixed | 5) + (fixed ^ 5) + (fixed << 1) + (fixed >> 1);
+	constexpr int unary = +fixed - (-fixed) + (~fixed) + *fixed;
+	constexpr bool comparisons = !(fixed == smaller) && fixed != smaller && smaller < fixed &&
+		smaller <= fixed && fixed > smaller && fixed >= smaller;
+	constexpr Box<int> boxed{7};
+	constexpr int template_value = boxed + *boxed;
+	constexpr int Modify() {
+		Number number{3};
+		*number = 7;
+		return number + 2;
+	}
+	constexpr int modified = Modify();
+}
+
+namespace record_return_checks {
+	struct Small { int value; unsigned flags : 3; };
+	struct Large { int values[5]; Small child; };
+	struct Mixed { double real; int number; };
+	union Choice { int number; double real; };
+	constexpr int anchor = 31;
+	struct Pointer { const int* address; int value; };
+	constexpr Small Make(int value) {
+		if (value > 0) { Small result{value, 3}; return result; }
+		Small result{0, 1};
+		return result;
+	}
+	constexpr Small Relay(int value) { return Make(value); }
+	constexpr Large MakeLarge(int value) {
+		Large result{{1, 2, 3, 4, 5}, {value, 5}};
+		result.values[2] += value;
+		return result;
+	}
+	constexpr Mixed MakeMixed(int value) { Mixed result{2.5, value}; return result; }
+	constexpr Choice MakeChoice(int value) { Choice result{value}; return result; }
+	constexpr Pointer MakePointer() { Pointer result{&anchor, 7}; return result; }
+	constexpr auto MakeArray() {
+		uni::Array<unsigned char, 256> result{};
+		for (int index = 0; index < 256; ++index) {
+			char c = static_cast<char>(index);
+			result[index] = c >= 'A' && c <= 'Z' ? c + 32 : c;
+		}
+		return result;
+	}
+	template<class T> constexpr auto MakeBox(T value) {
+		member_operator_checks::Box<T> box{value};
+		return box;
+	}
+	constexpr auto small = Relay(11);
+	constexpr Large large = MakeLarge(7);
+	constexpr auto copied = large.child;
+	constexpr Choice choice = MakeChoice(17);
+	constexpr auto pointer = MakePointer();
+	constexpr auto table = MakeArray();
+	constexpr auto boxed = MakeBox(23);
+	constexpr int Read(const Small& value) { return value.value; }
+	constexpr int temporary_read = Read(Make(29));
+	constexpr int Modify() {
+		Large first = MakeLarge(7);
+		Large second = first;
+		second.values[2] = 99;
+		return first.values[2] + second.child.value;
+	}
+	constexpr int modified = Modify();
+}
+
+namespace named_cast_checks {
+	enum class Code : unsigned { Ready = 7 };
+	struct Record { int value; };
+	template<class T> struct Box { T value; };
+	constexpr int number = static_cast<int>(7.75);
+	constexpr long double wide = static_cast<long double>(number);
+	constexpr unsigned code = static_cast<unsigned>(Code::Ready);
+	constexpr Code recovered = static_cast<Code>(7);
+	constexpr int* null_value = static_cast<int*>(0);
+	constexpr Box<Box<int>> nested{{11}};
+	constexpr int nested_value = static_cast<const Box<Box<int>>&>(nested).value.value;
+	constexpr int Modify() {
+		int value = 3;
+		const int& fixed = value;
+		const_cast<int&>(fixed) = 9;
+		return value;
+	}
+	constexpr int modified = Modify();
+	constexpr Record fixed{13};
+	constexpr int identity = dynamic_cast<const Record&>(fixed).value;
+	constexpr const int* preserved = const_cast<const int*>(&fixed.value);
+	constexpr int guarded = true ? 17 : *reinterpret_cast<int*>(0);
+	int Select(int value) { return value + 1; }
+	double Select(double value) { return value + 2; }
+}
+
+namespace nested_namespace_checks {
+	int seed = 5;
+	namespace branch { int seed = 7; }
+}
+namespace nested_namespace_checks::branch::leaf {
+	using Integer = int;
+	struct Item { Integer value; };
+	Integer value = 7;
+	int Read() { return value + seed; }
+}
+namespace nested_namespace_checks {
+	namespace branch { namespace leaf { int extra = 3; } }
+	int outside = 11;
+	namespace sibling::leaf { int Read() { return seed; } }
+}
+namespace nested_namespace_checks::branch::leaf {
+	int Read(int amount) { return Read() + amount + extra; }
+}
+
 int main() {
+	{
+		using namespace nested_namespace_checks::branch::leaf;
+		Item item{Read(2)};
+		if (Read() != 14 || item.value != 19 || extra != 3 ||
+			nested_namespace_checks::outside != 11 ||
+			::nested_namespace_checks::sibling::leaf::Read() != 5) return 194;
+	}
+	if (record_return_checks::small.value != 11 || record_return_checks::small.flags != 3 ||
+		record_return_checks::large.values[2] != 10 || record_return_checks::copied.value != 7 ||
+		record_return_checks::choice.number != 17 || *record_return_checks::pointer.address != 31 ||
+		record_return_checks::modified != 17 || record_return_checks::boxed.value != 23 ||
+		record_return_checks::temporary_read != 29) return 193;
+	for (int index = 0; index < 256; ++index) {
+		unsigned char expected = index >= 'A' && index <= 'Z' ? index + 32 : index;
+		if (record_return_checks::table[index] != expected) return 193;
+	}
+	int record_input = 19;
+	record_return_checks::Large record_large = record_return_checks::MakeLarge(record_input);
+	record_return_checks::Mixed record_mixed = record_return_checks::MakeMixed(record_input);
+	record_return_checks::Small (*record_factory)(int) = record_return_checks::Make;
+	record_return_checks::Small record_small = record_factory(record_input);
+	if (record_large.values[2] != 22 || record_large.child.value != 19 ||
+		record_mixed.real != 2.5 || record_mixed.number != 19 || record_small.value != 19 ||
+		record_return_checks::Read(record_return_checks::Make(record_input)) != 19) return 193;
+	if (named_cast_checks::number != 7 || named_cast_checks::wide != 7.0L ||
+		named_cast_checks::code != 7 || named_cast_checks::null_value != 0 ||
+		named_cast_checks::recovered != named_cast_checks::Code::Ready ||
+		named_cast_checks::nested_value != 11 || named_cast_checks::modified != 9 ||
+		named_cast_checks::identity != 13 || *named_cast_checks::preserved != 13 ||
+		named_cast_checks::guarded != 17) return 192;
+	int cast_value = 5;
+	const volatile int* cast_fixed = &cast_value;
+	*const_cast<int*>(cast_fixed) = 7;
+	const_cast<int&>(*cast_fixed) += 2;
+	int** cast_pointer = 0;
+	const int* const* cast_qualified = static_cast<const int* const*>(cast_pointer);
+	if (cast_qualified != 0 || static_cast<bool>(&cast_value) != true) return 192;
+	void* cast_erased = &cast_value;
+	if (*static_cast<int*>(cast_erased) != 9) return 192;
+	__UINTPTR_TYPE__ cast_address = reinterpret_cast<__UINTPTR_TYPE__>(&cast_value);
+	int* cast_restored = reinterpret_cast<int*>(cast_address);
+	unsigned char* cast_bytes = reinterpret_cast<unsigned char*>(cast_restored);
+	if (cast_restored != &cast_value || cast_bytes[0] != 9) return 192;
+	reinterpret_cast<unsigned int&>(cast_value) = 11;
+	if (cast_value != 11) return 192;
+	int cast_calls = 0;
+	if (static_cast<int>((++cast_calls, 7.5)) != 7 || cast_calls != 1) return 192;
+	static_cast<void>(++cast_calls);
+	if (cast_calls != 2) return 192;
+	named_cast_checks::Record cast_record{19};
+	const named_cast_checks::Record* cast_record_pointer = dynamic_cast<const named_cast_checks::Record*>(&cast_record);
+	dynamic_cast<named_cast_checks::Record&>(cast_record).value = 23;
+	if (cast_record_pointer->value != 23) return 192;
+	int (*cast_callback)(int) = static_cast<int (*)(int)>(named_cast_checks::Select);
+	long (*cast_other_callback)(long) = reinterpret_cast<long (*)(long)>(cast_callback);
+	cast_callback = reinterpret_cast<int (*)(int)>(cast_other_callback);
+	if (cast_callback(5) != 6) return 192;
+	const int cast_array[2] = {3, 7};
+	if (const_cast<int (&)[2]>(cast_array)[1] != 7) return 192;
+	member_operator_checks::Number operator_number{12};
+	member_operator_checks::Number operator_smaller{5};
+	member_operator_checks::Number operator_equal{12};
+	const member_operator_checks::Number& operator_fixed = operator_number;
+	if (+operator_number != 13 || +operator_fixed != 12 || -operator_number != -12 ||
+		*operator_fixed != 12 || !operator_fixed || ~operator_fixed != -13) return 191;
+	if (operator_number + 5 != 17 || operator_number - 5 != 7 || operator_number * 5 != 60 ||
+		operator_number / 5 != 2 || operator_number % 5 != 2 || operator_number + 0.5 != 12.5 ||
+		operator_number + operator_smaller != 17 || operator_number.Relay(3) != 15) return 191;
+	if ((operator_number & 5) != 4 || (operator_number | 5) != 13 || (operator_number ^ 5) != 9 ||
+		(operator_number << 1) != 24 || (operator_number >> 1) != 6) return 191;
+	if (!(operator_number == operator_equal) || operator_number != operator_equal ||
+		!(operator_number > operator_smaller) || !(operator_number >= operator_equal) ||
+		!(operator_smaller < operator_number) || !(operator_equal <= operator_number)) return 191;
+	if (operator_number.operator+(3) != 15 || operator_number.operator-() != -12 ||
+		operator_number.operator*(2) != 24 || operator_number.operator==(operator_equal) != true) return 191;
+	int& operator_reference = *operator_number;
+	operator_reference = 19;
+	member_operator_checks::Link operator_link{{3}};
+	(*operator_link).value = 23;
+	member_operator_checks::CompareResult operator_result;
+	if (*operator_fixed != 19 || &*operator_number != &operator_number.value ||
+		(*operator_link).value != 23 || (operator_result == 2) != 9 || (!operator_result) != 9) return 191;
+	if (member_operator_checks::arithmetic != 88 || member_operator_checks::bitwise != 56 ||
+		member_operator_checks::unary != 23 || !member_operator_checks::comparisons ||
+		member_operator_checks::template_value != 14 || member_operator_checks::modified != 9) return 191;
+	int operator_shift_order = 0;
+	int operator_shifted = (operator_shift_order = 1, operator_fixed) <<
+		(operator_shift_order = operator_shift_order * 10 + 2, 1);
+	if (operator_shift_order != 12 || operator_shifted != 38) return 191;
+	subscript_checks::Buffer subscript_buffer{{1, 2, 3}};
+	const subscript_checks::Buffer& subscript_const = subscript_buffer;
+	subscript_buffer[1] = 9;
+	subscript_buffer.operator[](2) = 11;
+	int& subscript_reference = subscript_buffer[1];
+	subscript_reference++;
+	if (subscript_const[1] != 10 || subscript_const.operator[](2) != 11 ||
+		&subscript_buffer[1] != &subscript_buffer.values[1] ||
+		subscript_checks::folded != 5 || subscript_checks::modified != 6 ||
+		subscript_checks::template_folded != 17) return 190;
+	subscript_checks::External subscript_external{{3, 4}};
+	const subscript_checks::External* subscript_pointer = &subscript_external;
+	subscript_external[0] += 2;
+	if ((*subscript_pointer)[0] != 5 || subscript_pointer->operator[](1) != 4) return 190;
+	subscript_checks::Matrix subscript_matrix{};
+	const subscript_checks::Matrix& subscript_fixed_matrix = subscript_matrix;
+	subscript_matrix[1][2] = 23;
+	if (subscript_fixed_matrix[1][2] != 23) return 190;
+	int subscript_index = 0;
+	int subscript_receiver = 0;
+	subscript_checks::Buffer* subscript_buffers = &subscript_buffer;
+	subscript_buffers[subscript_receiver++][subscript_index++] = 29;
+	if (subscript_receiver != 1 || subscript_index != 1 || subscript_buffer[0] != 29) return 190;
+	int subscript_order = 0;
+	(subscript_order = subscript_order * 10 + 1, subscript_buffer)
+		[(subscript_order = subscript_order * 10 + 2, 1)] = (subscript_order = subscript_order * 10 + 3, 31);
+	if (subscript_order != 312 || subscript_buffer[1] != 31) return 190;
+	const_member_checks::Counter const_receiver{3};
+	const const_member_checks::Counter& fixed_receiver = const_receiver;
+	const const_member_checks::Counter* receiver_pointer = &const_receiver;
+	const_receiver.Get() = 7;
+	if (const_receiver.Select() != 1 || fixed_receiver.Select() != 2 || receiver_pointer->Get() != 7 ||
+		fixed_receiver.Add(2) != 9 || const_receiver.Relay() != 7 || fixed_receiver.Size() != sizeof(const_receiver) ||
+		const_member_checks::folded != 11 || const_member_checks::template_folded != 13) return 189;
+	if (auto_return_checks::Add(2, 3) != 5 || auto_return_checks::Select(true) != 7 ||
+		auto_return_checks::Select(false) != 9 || auto_return_checks::Double(4) != 8) return 188;
+	if (pack_template_checks::Count() != 0 || pack_template_checks::Count(1, 2.0, true) != 6 ||
+		pack_template_checks::Count<int, double>(1, 2) != 4 || pack_template_checks::count != 6 ||
+		pack_template_checks::TypeCount() != 0 || pack_template_checks::TypeCount<int, char>() != 2 ||
+		pack_template_checks::Offset(7, 1, 2.0) != 9) return 187;
+	pack_template_checks::Triple triple{3, 5, 7};
+	pack_template_checks::Triple<int, 3>* triple_type = &triple;
+	if (triple_type->Size() != 3 || triple.first + triple.second + triple.third != 15 ||
+		pack_template_checks::integers.third != 3) return 187;
+	int deduction_calls = 0;
+	pack_template_checks::Triple once{++deduction_calls, ++deduction_calls, ++deduction_calls};
+	if (deduction_calls != 3 || once.first != 1 || once.second != 2 || once.third != 3) return 187;
+	value_template_checks::Array<int, 3> value_array{};
+	value_template_checks::Buffer<int, 1 + 2> value_alias{};
+	value_template_checks::Array<int, 0> value_empty{};
+	value_template_checks::Array<value_template_checks::Array<int, 2>, 3> value_nested{};
+	value_template_checks::Choice<int*, 2> value_partial;
+	value_template_checks::Choice<int, 0> value_fixed;
+	value_template_checks::Number<-3> value_negative;
+	value_template_checks::Flag<true> value_flag;
+	value_template_checks::Tag<value_template_checks::Mode::Second> value_enum;
+	value_template_checks::Typed<unsigned char, 7> value_typed;
+	value_template_checks::Array<int, (8 >> 1)> value_shift{};
+	value_template_checks::Array<int, (3 > 2 ? 2 : 1)> value_compare{};
+	value_template_checks::Array<int, value_template_checks::Bound()> value_bound{};
+	value_template_checks::Array<int, value_template_checks::Value<3>() + 2> value_expression{};
+	value_template_checks::Nested<value_template_checks::Array<int, 3>> value_group{};
+	value_template_checks::Wrap<value_template_checks::Buffer<int, 2>> value_wrapped{};
+	value_array.At(2) = 11;
+	value_template_checks::Array<int, 3U>* value_same = &value_alias;
+	value_same->At(2) = value_array.At(2);
+	value_nested.At(1).At(0) = 13;
+	if (value_alias.At(2) != 11 || value_array.Size() != 3 || value_empty.Size() != 0 ||
+		sizeof(value_empty) != sizeof(int) || value_nested.At(1).At(0) != 13) return 186;
+	if (sizeof(value_partial.selected) != sizeof(long) || sizeof(value_fixed.selected) != 1 ||
+		value_negative.Get() != -3 || !value_flag.Get() ||
+		value_enum.Get() != value_template_checks::Mode::Second || value_typed.Get() != 7) return 186;
+	if (value_shift.Size() != 4 || value_compare.Size() != 2 || value_bound.Size() != 3 ||
+		value_template_checks::Value<-5>() != -5 || value_template_checks::Add<3>(4) != 7) return 186;
+	if (value_expression.Size() != 5 || value_group.values.Size() != 2 ||
+		value_group.element.Size() != 3 || value_template_checks::Add<2, int>(3.5) != 5) return 186;
+	if (value_wrapped.value.Size() != 2 || value_template_checks::Select<3>(1) != 4 ||
+		value_template_checks::Select<3>(1.0) != 5) return 186;
 	if (default_argument_checks::Check() != 0) return 185;
 	if (nested_record_checks::object.Read() != 11 || nested_record_checks::selected != 13 ||
 		nested_record_checks::Read(&nested_record_checks::object.node) != 3 ||

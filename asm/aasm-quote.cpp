@@ -33,7 +33,7 @@ char *aasm_quote(char *str, size_t len)
 
 	sq_ok = dq_ok = true;
 	ep = str+len;
-	qlen = 0;			/* Length if we need `...` quotes */
+	qlen = 0;			// Encoded length when backtick quoting is needed.
 	for (p = str; p < ep; p++) {
 	c = *p;
 	switch (c) {
@@ -66,7 +66,7 @@ char *aasm_quote(char *str, size_t len)
 		default:
 			c1 = (p+1 < ep) ? p[1] : 0;
 			if (c1 >= '0' && c1 <= '7')
-			uc = 0377; /* Must use the full form */
+				uc = 0377; // Force the full escape form.
 			else
 			uc = c;
 			if (uc > 077)
@@ -84,13 +84,13 @@ char *aasm_quote(char *str, size_t len)
 	}
 
 	if (sq_ok || dq_ok) {
-	/* Use '...' or "..." */
+	// Use single or double quotes when possible.
 	nstr = (char*)malc(len+3);
 	nstr[0] = nstr[len+1] = sq_ok ? '\'' : '\"';
 	nstr[len+2] = '\0';
 	MemCopyN(nstr+1, str, len);
 	} else {
-	/* Need to use `...` quoted syntax */
+	// Use backticks when the string needs escapes.
 	nstr = (char*)malc(qlen+3);
 	q = nstr;
 	*q++ = '`';
@@ -138,7 +138,7 @@ char *aasm_quote(char *str, size_t len)
 		if (c < ' ' || c > '~') {
 			c1 = (p+1 < ep) ? p[1] : 0;
 			if (c1 >= '0' && c1 <= '7')
-			uc = 0377; /* Must use the full form */
+				uc = 0377; // Force the full escape form.
 			else
 			uc = c;
 			*q++ = '\\';
@@ -180,15 +180,7 @@ static bool append_utf8(char*& output, uint64 value)
 	return true;
 }
 
-/*
- * Do an *in-place* dequoting of the specified string, returning the
- * resulting length (which may be containing embedded nulls.)
- *
- * In-place replacement is possible since the unquoted length is always
- * shorter than or equal to the quoted length.
- *
- * *ep points to the final quote, or to the null if improperly quoted.
- */
+// Decode in place, return the byte length, and set ep to the closing quote or terminator.
 size_t aasm_unquote(char* str, char** ep)
 {
 	char bq;
@@ -204,7 +196,7 @@ size_t aasm_unquote(char* str, char** ep)
 	switch (bq) {
 	case '\'':
 	case '\"':
-	/* '...' or "..." string */
+	// Single- and double-quoted strings have no escape processing here.
 		while ((c = *p) && c != bq) {
 			p++;
 			*q++ = c;
@@ -213,7 +205,7 @@ size_t aasm_unquote(char* str, char** ep)
 		break;
 
 	case '`': {
-	/* `...` string */
+	// Backtick strings support escape sequences.
 		static const uni::EscapeSequenceRules rules =
 			uni::EscapeSequenceRules::AASM();
 		const char* end = (const char*)StrIndexChar(p, '\0');
@@ -246,7 +238,7 @@ size_t aasm_unquote(char* str, char** ep)
 	}
 
 	default:
-	/* Not a quoted string, just return the input... */
+	// Return the input unchanged when it is not quoted.
 		p = q = (char*)StrIndexChar(str, '\0');
 		break;
 	}
@@ -256,10 +248,7 @@ size_t aasm_unquote(char* str, char** ep)
 	return q - str;
 }
 
-/*
- * Find the end of a quoted string; returns the pointer to the terminating
- * character (either the ending quote or the null character, if unterminated.)
- */
+// Return the closing quote, or the string terminator if the quote is missing.
 char* aasm_skip_string(char* str)
 {
 	char bq;
@@ -272,13 +261,13 @@ char* aasm_skip_string(char* str)
 
 	bq = str[0];
 	if (bq == '\'' || bq == '\"') {
-	/* '...' or "..." string */
+	// Single- and double-quoted strings end at the matching quote.
 		for (p = str + 1; *p && *p != bq; p++)
 			;
 		return p;
 	}
 	else if (bq == '`') {
-		/* `...` string */
+		// Backtick strings may contain escaped backticks.
 		p = str + 1;
 		state = st_start;
 
@@ -290,27 +279,22 @@ char* aasm_skip_string(char* str)
 					state = st_backslash;
 					break;
 				case '`':
-					return p - 1;	/* Found the end */
+					return p - 1;	// Found the closing backtick.
 				default:
 					break;
 				}
 				break;
 
 			case st_backslash:
-			/*
-			 * Note: for the purpose of finding the end of the string,
-			 * all successor states to st_backslash are functionally
-			 * equivalent to st_start, since either a backslash or
-			 * a backquote will force a return to the st_start state.
-			 */
+			// The escaped character cannot terminate the string.
 				state = st_start;
 				break;
 			}
 		}
-		return p;		/* Unterminated string... */
+		return p;		// Unterminated string.
 	}
 	else {
-		return str;		/* Not a string... */
+		return str;		// Not a quoted string.
 	}
 }
 

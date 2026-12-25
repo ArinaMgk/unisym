@@ -140,6 +140,8 @@ bool Parser::EmitLoad(Value& value) {
 }
 
 bool Parser::EmitStore(Value source, const Value& destination, bool initializing) {
+	if (!initializing && destination.is_temporary)
+		return Error("assignment requires an object lvalue, not a temporary subobject", DiagnosticStage::Semantic);
 	if (destination.type.IsVaList())
 		return Error("para_list initialization and assignment require a cursor copy builtin", DiagnosticStage::Semantic);
 	if (destination.type.IsFunction())
@@ -182,6 +184,101 @@ bool Parser::EmitStore(Value source, const Value& destination, bool initializing
 		!CurrentBlock().nodes.Append(instruction))
 		return Error("not enough memory while storing local variable",
 			DiagnosticStage::Lowering);
+	return true;
+}
+
+bool Parser::EmitVirtualCallTarget(const ExpressionReference& receiver,
+	const Type& receiver_type, stduint function_index, ExpressionReference& call_target) {
+	if (!receiver_type.IsRecord() || receiver_type.record_id > records.Count() ||
+		receiver.type != clover::Type::Ptr)
+		return Error("virtual call requires a pointer to a record", DiagnosticStage::Semantic);
+	const RecordSymbol& record = records[receiver_type.record_id - 1];
+	if (!record.has_virtual_functions || !record.vtable_name.getByteCount())
+		return Error("virtual call has no virtual table", DiagnosticStage::Semantic);
+	if (!function_index || function_index > symbols.Count())
+		return Error("invalid virtual function identity", DiagnosticStage::Lowering);
+
+	stduint slot = stduint(-1);
+	for (stduint candidate = 0; candidate < record.virtual_functions.Count(); candidate++) {
+		stduint current = record.virtual_functions.begin()[candidate];
+		while (current) {
+			if (current == function_index) {
+				slot = candidate;
+				break;
+			}
+			if (current > symbols.Count()) break;
+			current = symbols[current - 1].overridden_function;
+		}
+		if (slot != stduint(-1)) break;
+	}
+	if (slot == stduint(-1))
+		return Error("virtual function has no table slot", DiagnosticStage::Lowering);
+
+	Type offset_type = Type::FromCArithmeticType(
+		frontend_c_detail::PointerIntegerType(data_layout, true));
+	Type byte_type;
+	byte_type.integer_rank = IntegerRank::Char;
+	byte_type.is_unsigned = true;
+	ExpressionReference vptr_address = receiver;
+	if (record.vptr_offset_bits) {
+		if (record.vptr_offset_bits % target.byte_bits)
+			return Error("virtual pointer is not byte aligned", DiagnosticStage::Lowering);
+		Value offset;
+		if (!EmitConstant((stdsint)(record.vptr_offset_bits / target.byte_bits), offset, offset_type)) return false;
+		AnalyzedNode address;
+		address.source_token = position;
+		address.kind = SyntaxKind::PtrAdd;
+		address.source_type = byte_type;
+		address.has_object_type = true;
+		address.type = clover::Type::I8;
+		address.has_result = true;
+		address.result = NewValue(clover::Type::Ptr);
+		if (!address.operands.Append(receiver) || !address.operands.Append(offset.value) ||
+			!CurrentBlock().nodes.Append(address))
+			return Error("not enough memory while addressing virtual pointer", DiagnosticStage::Lowering);
+		vptr_address = address.result;
+	}
+
+	AnalyzedNode vtable_load;
+	vtable_load.source_token = position;
+	vtable_load.kind = SyntaxKind::Load;
+	vtable_load.source_type.kind = TypeKind::Void;
+	vtable_load.source_type.AddPointer();
+	vtable_load.type = clover::Type::Ptr;
+	vtable_load.has_result = true;
+	vtable_load.result = NewValue(clover::Type::Ptr);
+	vtable_load.alignment = target.pointer_bits / target.byte_bits;
+	if (!vtable_load.operands.Append(vptr_address) || !CurrentBlock().nodes.Append(vtable_load))
+		return Error("not enough memory while loading virtual table pointer", DiagnosticStage::Lowering);
+
+	Value slot_offset;
+	stduint pointer_bytes = target.pointer_bits / target.byte_bits;
+	if (!EmitConstant((stdsint)((slot + 2) * pointer_bytes), slot_offset, offset_type)) return false;
+	AnalyzedNode function_address;
+	function_address.source_token = position;
+	function_address.kind = SyntaxKind::PtrAdd;
+	function_address.source_type = byte_type;
+	function_address.has_object_type = true;
+	function_address.type = clover::Type::I8;
+	function_address.has_result = true;
+	function_address.result = NewValue(clover::Type::Ptr);
+	if (!function_address.operands.Append(vtable_load.result) ||
+		!function_address.operands.Append(slot_offset.value) ||
+		!CurrentBlock().nodes.Append(function_address))
+		return Error("not enough memory while addressing virtual function", DiagnosticStage::Lowering);
+
+	AnalyzedNode function_load;
+	function_load.source_token = position;
+	function_load.kind = SyntaxKind::Load;
+	function_load.source_type.kind = TypeKind::Void;
+	function_load.source_type.AddPointer();
+	function_load.type = clover::Type::Ptr;
+	function_load.has_result = true;
+	function_load.result = NewValue(clover::Type::Ptr);
+	function_load.alignment = target.pointer_bits / target.byte_bits;
+	if (!function_load.operands.Append(function_address.result) || !CurrentBlock().nodes.Append(function_load))
+		return Error("not enough memory while loading virtual function", DiagnosticStage::Lowering);
+	call_target = function_load.result;
 	return true;
 }
 
@@ -256,6 +353,8 @@ bool Parser::ConvertForAssignment(Value& source, const Type& destination) {
 		Type source_type = source.type;
 		Type target_type = referred;
 		bool target_const = target_type.IsConst();
+		if (source.is_temporary && (!target_const || target_type.IsVolatile()))
+			return Error("temporary cannot bind to a non-const or volatile lvalue reference", DiagnosticStage::Semantic);
 		if (source_type.IsConst() && !target_const)
 			return Error("reference cannot discard const qualification",
 				DiagnosticStage::Semantic);
@@ -263,6 +362,11 @@ bool Parser::ConvertForAssignment(Value& source, const Type& destination) {
 			return Error("reference cannot discard volatile qualification", DiagnosticStage::Semantic);
 		if (source.under_aligned)
 			return Error("reference cannot bind to an under-aligned object", DiagnosticStage::Semantic);
+		if (!source_type.IsSame(target_type) && source_type.IsRecord() && target_type.IsRecord() &&
+			IsDerivedFrom(source_type.record_id, target_type.record_id)) {
+			if (!AdjustToBase(source, target_type.record_id)) return false;
+			source_type = source.type;
+		}
 		source_type.RemoveTopLevelCV();
 		target_type.RemoveTopLevelCV();
 		if (!source_type.IsSame(target_type))
@@ -309,9 +413,89 @@ bool Parser::ConvertForAssignment(Value& source, const Type& destination) {
 		source.is_null_pointer_constant = false;
 		return true;
 	}
+	if (CanConvertDerivedPointerTo(source.type, destination)) {
+		Type target_object;
+		if (!destination.RemovePointer(target_object) || !AdjustToBase(source, target_object.record_id)) return false;
+		source.type = destination;
+		return true;
+	}
 	if (!source.type.CanConvertPointerTo(destination))
 		return Error("incompatible pointer types", DiagnosticStage::Semantic);
 	source.type = destination;
+	return true;
+}
+
+bool Parser::CanConvertDerivedPointerTo(const Type& source, const Type& destination) const {
+	Type source_object, target_object;
+	return source.IsPointer() && destination.IsPointer() &&
+		source.RemovePointer(source_object) && destination.RemovePointer(target_object) &&
+		source_object.IsRecord() && target_object.IsRecord() &&
+		IsDerivedFrom(source_object.record_id, target_object.record_id) &&
+		(!source_object.IsConst() || target_object.IsConst()) &&
+		(!source_object.IsVolatile() || target_object.IsVolatile());
+}
+
+bool Parser::AdjustToBase(Value& object, stduint base_record_id) {
+	bool pointer = object.type.IsPointer();
+	Type derived_type = object.type;
+	if (pointer && !derived_type.RemovePointer(derived_type)) return false;
+	if (!derived_type.IsRecord() || !IsDerivedFrom(derived_type.record_id, base_record_id))
+		return derived_type.IsRecord() && derived_type.record_id == base_record_id;
+	stduint derived_record_id = derived_type.record_id;
+	stduint offset_bits = 0;
+	for (unsigned depth = 0; derived_record_id != base_record_id && depth < 128; depth++) {
+		const RecordSymbol& record = records.begin()[derived_record_id - 1];
+		if (record.bases.Count() != 1) return Error("base conversion requires a single inheritance path",
+			DiagnosticStage::Semantic);
+		const RecordBase& base = record.bases.begin()[0];
+		if (base.access != MemberAccess::Public && active_method_owner != derived_record_id &&
+			!(base.access == MemberAccess::Protected &&
+				IsDerivedFrom(active_method_owner, derived_record_id)))
+			return Error("base conversion is inaccessible", DiagnosticStage::Semantic);
+		if (offset_bits > stduint(-1) - base.offset_bits)
+			return Error("base subobject offset is too large", DiagnosticStage::Lowering);
+		offset_bits += base.offset_bits;
+		derived_record_id = base.record_id;
+	}
+	if (derived_record_id != base_record_id || offset_bits % target.byte_bits)
+		return Error("invalid base subobject layout", DiagnosticStage::Lowering);
+	if (pointer && !ToRValue(object)) return false;
+	if (offset_bits) {
+		Type offset_type = Type::FromCArithmeticType(
+			frontend_c_detail::PointerIntegerType(data_layout, true));
+		Value offset;
+		if (!EmitConstant((stdsint)(offset_bits / target.byte_bits), offset, offset_type)) return false;
+		Type byte_type;
+		byte_type.integer_rank = IntegerRank::Char;
+		byte_type.is_unsigned = true;
+		AnalyzedNode address;
+		address.source_token = position;
+		address.kind = SyntaxKind::PtrAdd;
+		address.source_type = byte_type;
+		address.has_object_type = true;
+		address.type = clover::Type::I8;
+		address.has_result = true;
+		address.result = NewValue(clover::Type::Ptr);
+		if (!address.operands.Append(object.value) || !address.operands.Append(offset.value) ||
+			!CurrentBlock().nodes.Append(address))
+			return Error("not enough memory while adjusting to base subobject", DiagnosticStage::Lowering);
+		object.value = address.result;
+	}
+	Type base_type;
+	base_type.kind = TypeKind::Record;
+	base_type.record_id = base_record_id;
+	if (derived_type.IsConst()) base_type.AddConst();
+	if (derived_type.IsVolatile()) base_type.AddVolatile();
+	if (pointer) {
+		stduint pointee_alignment = TypeAlignmentBytes(base_type);
+		if (!base_type.AddPointer()) return Error("not enough memory while forming base pointer", DiagnosticStage::Lowering);
+		object.type = base_type;
+		object.is_lvalue = false;
+		object.alignment = 0;
+		object.pointee_alignment = pointee_alignment;
+	}
+	else object.type = base_type;
+	object.is_null_pointer_constant = false;
 	return true;
 }
 
@@ -324,6 +508,10 @@ bool Parser::LowerMember(Value base, const uni::String& name, Value& result, std
 	if (member_index == stduint(-1)) {
 		found = LookupRecordName(name.reference(), base.type.record_id);
 		if (found.kind == NameKind::LookupFailure) return Error("not enough memory while resolving member path");
+		if (found.inherited_base) {
+			if (!record.bases.Count() || !AdjustToBase(base, record.bases.begin()[0].record_id)) return false;
+			return LowerMember(base, name, result);
+		}
 		if (found.kind == NameKind::Member) {
 			for (stduint step : found.member_path) {
 				Value child;
@@ -336,37 +524,45 @@ bool Parser::LowerMember(Value base, const uni::String& name, Value& result, std
 	}
 	const RecordMember* member = member_index < record.members.Count() ? &record.members.begin()[member_index] : nullptr;
 	if (!member) {
+		result = Value();
 		for (stduint index = symbols.Count(); index; index--) {
 			const FunctionSymbol& method = symbols.begin()[index - 1];
 			if (method.function_kind != FunctionKind::Ordinary || method.owner_record_id != base.type.record_id ||
 				StrCompare(method.source_name.reference(), name.reference())) continue;
-			if (!method.is_static_member && (base.type.IsConst() || base.type.IsVolatile()))
-				return Error("unqualified member function called on const or volatile object",
-					DiagnosticStage::Semantic);
-			if (!method.is_static_member && base.under_aligned)
-				return Error("member function receiver is under-aligned", DiagnosticStage::Semantic);
-			stduint context = active_method_owner;
-			while (context && context != method.owner_record_id) context = records[context - 1].owner_record_id;
-			if (method.access != MemberAccess::Public && !context)
-				return Error(method.access == MemberAccess::Private ?
-					"member function is private" : "member function is protected",
-					DiagnosticStage::Semantic);
-			result = Value();
+			if (!result.function_candidates.Append(index - 1))
+				return Error("not enough memory while collecting member overloads");
 			result.type = method.type;
 			result.valid = true;
 			result.is_lvalue = true;
 			result.direct_function = index;
-			if (!method.is_static_member) {
-				result.method_receiver = base.value;
-				result.has_method_receiver = true;
+		}
+		if (result.function_candidates.Count()) {
+			if (result.function_candidates.Count() == 1) {
+				const FunctionSymbol& method = symbols[result.direct_function - 1];
+				stduint caller = active_method_owner;
+				stduint context = caller;
+				while (context && context != method.owner_record_id) context = records[context - 1].owner_record_id;
+				bool accessible = context || (method.access == MemberAccess::Protected &&
+					IsDerivedFrom(caller, method.owner_record_id));
+				if (method.access != MemberAccess::Public && !accessible)
+					return Error(method.access == MemberAccess::Private ? "member function is private" :
+						"member function is protected", DiagnosticStage::Semantic);
 			}
+			result.method_receiver = base.value;
+			result.method_receiver_type = base.type;
+			result.has_method_receiver = result.function_candidates.Count() > 1 ||
+				!symbols[result.direct_function - 1].is_static_member;
+			result.under_aligned = base.under_aligned;
 			return true;
 		}
 		return Error("record has no such member", DiagnosticStage::Semantic);
 	}
-	stduint context = active_method_owner;
+	stduint caller = active_method_owner;
+	stduint context = caller;
 	while (context && context != base.type.record_id) context = records[context - 1].owner_record_id;
-	if (member->access != MemberAccess::Public && !context)
+	bool accessible = context || (member->access == MemberAccess::Protected &&
+		IsDerivedFrom(caller, base.type.record_id));
+	if (member->access != MemberAccess::Public && !accessible)
 		return Error(member->access == MemberAccess::Private ?
 			"data member is private" : "data member is protected", DiagnosticStage::Semantic);
 	ExpressionReference address = base.value;
@@ -640,6 +836,189 @@ bool Parser::ConvertExplicitCast(Value& value, const Type& destination) {
 	return Error("invalid C-style cast", DiagnosticStage::Semantic);
 }
 
+bool Parser::ConvertExplicitCast(Value& value, const Type& destination, CastKind kind) {
+	if (destination.IsArray() || destination.IsFunction() || destination.IsRecord() ||
+		destination.kind == TypeKind::AutoReturn || destination.kind == TypeKind::TemplateParameter)
+		return Error("unsupported named cast target", DiagnosticStage::Semantic);
+	if (kind == CastKind::Static && destination.IsVoid()) {
+		if (value.has_method_receiver || value.function_candidates.Count() > 1 || value.template_candidates.Count())
+			return Error("static_cast<void> requires a resolved expression", DiagnosticStage::Semantic);
+		return ConvertExplicitCast(value, destination);
+	}
+	if (!value.valid || value.type.IsVoid() || value.has_method_receiver)
+		return Error("named cast requires an object or function expression", DiagnosticStage::Semantic);
+
+	// C++17 [expr.const.cast]: function signatures are not cv-qualification components.
+	auto similar = [](Type from, Type to) {
+		stduint from_function = 0, to_function = 0;
+		for (stduint index = 0; index < from.layers.Count(); index++)
+			if (from.layers[index].kind == TypeLayerKind::Function) from_function = index + 1;
+		for (stduint index = 0; index < to.layers.Count(); index++)
+			if (to.layers[index].kind == TypeLayerKind::Function) to_function = index + 1;
+		if (!from_function) from.is_const = from.is_volatile = false;
+		if (!to_function) to.is_const = to.is_volatile = false;
+		for (stduint index = from_function; index < from.layers.Count(); index++)
+			from.layers[index].is_const = from.layers[index].is_volatile = false;
+		for (stduint index = to_function; index < to.layers.Count(); index++)
+			to.layers[index].is_const = to.layers[index].is_volatile = false;
+		return from.IsSame(to);
+	};
+	// C++17 [conv.qual]: check corresponding levels even when reinterpretation changes the base type.
+	auto preserves_qualification = [](Type from, Type to) {
+		bool intermediate_const = true;
+		for (;;) {
+			if ((from.IsConst() && !to.IsConst()) || (from.IsVolatile() && !to.IsVolatile())) return false;
+			if (((!from.IsConst() && to.IsConst()) || (!from.IsVolatile() && to.IsVolatile())) &&
+				!intermediate_const) return false;
+			Type from_inner, to_inner;
+			if (from.IsPointer() && to.IsPointer()) {
+				intermediate_const = intermediate_const && to.IsConst();
+				from.RemovePointer(from_inner);
+				to.RemovePointer(to_inner);
+			}
+			else if (from.IsArray() && to.IsArray()) {
+				from.RemoveArray(from_inner);
+				to.RemoveArray(to_inner);
+			}
+			else return true;
+			from = from_inner;
+			to = to_inner;
+		}
+	};
+	auto constant_check = [&]() {
+		AnalyzedBlock empty;
+		stduint block = function.blocks.Count();
+		if (!function.blocks.Append(empty)) return Error("not enough memory for named cast check");
+		AnalyzedNode check;
+		check.kind = SyntaxKind::Block;
+		check.source_token = position;
+		check.then_block = block;
+		check.forbidden_constant_cast = true;
+		return CurrentBlock().nodes.Append(check) || Error("not enough memory for named cast check");
+	};
+	if (destination.IsReference()) {
+		Type referred;
+		if (!destination.RemoveReference(referred) || !value.is_lvalue || value.is_temporary || value.type.bit_field_width ||
+			value.type.IsFunction() || referred.IsFunction())
+			return Error("named reference cast requires a non-bit-field object lvalue", DiagnosticStage::Semantic);
+		if (kind == CastKind::Const) {
+			if (!similar(value.type, referred))
+				return Error("const_cast requires similar object types", DiagnosticStage::Semantic);
+		}
+		else {
+			if (!preserves_qualification(value.type, referred))
+				return Error("named cast cannot discard cv-qualification", DiagnosticStage::Semantic);
+			if (kind == CastKind::Dynamic) {
+				if (!value.type.IsRecord() || !referred.IsRecord() ||
+					!CheckObjectType(value.type) || !CheckObjectType(referred))
+					return Error("dynamic_cast requires complete record types", DiagnosticStage::Semantic);
+				if (!similar(value.type, referred))
+					return Error("this dynamic_cast requires inheritance and runtime type information", DiagnosticStage::Semantic);
+			}
+			else if (kind == CastKind::Static && !similar(value.type, referred) &&
+				!(value.type.IsRecord() && referred.IsRecord() &&
+					IsDerivedFrom(value.type.record_id, referred.record_id)))
+				return Error("invalid static_cast reference conversion", DiagnosticStage::Semantic);
+		}
+		if (kind == CastKind::Reinterpret && !constant_check()) return false;
+		if (kind != CastKind::Reinterpret && value.under_aligned)
+			return Error("reference cannot bind to an under-aligned object", DiagnosticStage::Semantic);
+		if (kind == CastKind::Static && value.type.IsRecord() && referred.IsRecord() &&
+			value.type.record_id != referred.record_id &&
+			!AdjustToBase(value, referred.record_id)) return false;
+		value.type = referred;
+		value.is_null_pointer_constant = false;
+		value.discarded_read = true;
+		value.under_aligned = value.under_aligned || (value.alignment &&
+			value.alignment < TypeAlignmentBytes(referred));
+		return true;
+	}
+	Type target_type = destination;
+	target_type.RemoveTopLevelCV();
+	if (kind == CastKind::Static && value.function_candidates.Count() > 1 && target_type.IsPointer()) {
+		Type signature;
+		target_type.RemovePointer(signature);
+		stduint selected = stduint(-1);
+		for (stduint candidate : value.function_candidates)
+			if (symbols[candidate].type.IsSame(signature)) {
+				if (selected != stduint(-1))
+					return Error("ambiguous function address in static_cast", DiagnosticStage::Semantic);
+				selected = candidate;
+			}
+		if (selected == stduint(-1))
+			return Error("no matching function address in static_cast", DiagnosticStage::Semantic);
+		value.function_candidates.Clear();
+		if (!value.function_candidates.Append(selected)) return Error("not enough memory for cast function address");
+	}
+	if (!ToRValue(value)) return false;
+	if (kind == CastKind::Static) {
+		if ((target_type.IsInteger() || target_type.IsFloating()) && value.type.IsInteger())
+			return ConvertExplicitCast(value, target_type);
+		if (target_type.IsArithmetic() && value.type.IsArithmetic())
+			return ConvertExplicitCast(value, target_type);
+		if (target_type.kind == TypeKind::Enum && !target_type.layers.Count() && value.type.IsArithmetic())
+			return ConvertExplicitCast(value, target_type);
+		if (target_type.kind == TypeKind::Bool && !target_type.layers.Count() && value.type.IsPointer())
+			return ToCondition(value);
+		if (target_type.IsPointer()) {
+			if ((value.type.IsInteger() && value.is_null_pointer_constant) ||
+				value.type.CanConvertPointerTo(target_type) ||
+				CanConvertDerivedPointerTo(value.type, target_type))
+				return ConvertForAssignment(value, target_type);
+			Type from, to;
+			if (value.type.RemovePointer(from) && target_type.RemovePointer(to) && from.IsVoid() &&
+				!to.IsFunction() && preserves_qualification(from, to)) {
+				if (!constant_check()) return false;
+				value.type = target_type;
+				value.pointee_alignment = 1;
+				return true;
+			}
+		}
+		return Error("invalid static_cast conversion", DiagnosticStage::Semantic);
+	}
+	if (kind == CastKind::Reinterpret &&
+		((target_type.IsPointer() && value.type.IsInteger()) ||
+		(target_type.kind == TypeKind::Int && !target_type.layers.Count() && value.type.IsPointer()))) {
+		if (!target_type.IsPointer() && TypeSizeBits(target_type) < target.pointer_bits)
+			return Error("reinterpret_cast integer type cannot represent the target pointer", DiagnosticStage::Semantic);
+		if (!ConvertExplicitCast(value, target_type)) return false;
+		// Even a zero integer reinterpreted as a pointer is not a core constant expression.
+		CurrentBlock().nodes[CurrentBlock().nodes.Count() - 1].forbidden_constant_cast = true;
+		return true;
+	}
+	if (kind == CastKind::Reinterpret && value.type.IsInteger() && target_type.IsInteger() &&
+		value.type.IsSame(target_type)) {
+		value.is_null_pointer_constant = false;
+		return constant_check();
+	}
+	Type from, to;
+	if (!value.type.RemovePointer(from) || !target_type.RemovePointer(to))
+		return Error("named cast requires compatible pointer or reference types", DiagnosticStage::Semantic);
+	if (kind == CastKind::Const) {
+		if (from.IsFunction() || to.IsFunction() || !similar(value.type, target_type))
+			return Error("const_cast requires similar object pointer types", DiagnosticStage::Semantic);
+	}
+	else {
+		if (!preserves_qualification(from, to))
+			return Error("named cast cannot discard cv-qualification", DiagnosticStage::Semantic);
+		if (kind == CastKind::Dynamic) {
+			if (!from.IsRecord() || !to.IsRecord() || !CheckObjectType(from) || !CheckObjectType(to))
+				return Error("dynamic_cast requires pointers to complete record types", DiagnosticStage::Semantic);
+			if (!similar(from, to))
+				return Error("this dynamic_cast requires inheritance and runtime type information", DiagnosticStage::Semantic);
+		}
+		else {
+			if (from.IsFunction() != to.IsFunction())
+				return Error("reinterpret_cast between object and function pointers is not supported", DiagnosticStage::Semantic);
+			if (!constant_check()) return false;
+			value.pointee_alignment = 1;
+		}
+	}
+	value.type = target_type;
+	value.is_null_pointer_constant = false;
+	return true;
+}
+
 bool Parser::ToCondition(Value& value) {
 	if (!ToRValue(value)) return false;
 	if (value.type.IsInteger() && value.type.kind == TypeKind::Bool) return true;
@@ -664,6 +1043,10 @@ bool Parser::ToCondition(Value& value) {
 }
 
 bool Parser::EmitUnary(char operation, Value operand, Value& result) {
+	if (operand.type.IsRecord()) {
+		char spelling[2] = { operation, 0 };
+		return EmitCall(spelling, operand, nullptr, result);
+	}
 	if (operation == '!') {
 		Value zero;
 		return ToCondition(operand) && EmitConstant(0, zero, operand.type) &&
@@ -701,6 +1084,7 @@ bool Parser::EmitUnary(char operation, Value operand, Value& result) {
 }
 
 bool Parser::EmitBinary(const char* operation, Value left, Value right, Value& result) {
+	if (left.type.IsRecord()) return EmitCall(operation, left, &right, result);
 	bool shift_left = !StrCompare(operation, "<<");
 	bool shift_right = !StrCompare(operation, ">>");
 	bool remainder = !StrCompare(operation, "%");
@@ -862,6 +1246,19 @@ bool Parser::EmitIncrement(Value operand, bool increment, bool return_updated, V
 
 bool Parser::EmitComparison(clover::ICmpPredicate predicate,
 	Value left, Value right, Value& result) {
+	if (left.type.IsRecord()) {
+		const char* operation;
+		switch (predicate) {
+		case clover::ICmpPredicate::EQ: operation = "=="; break;
+		case clover::ICmpPredicate::NE: operation = "!="; break;
+		case clover::ICmpPredicate::SLT: operation = "<"; break;
+		case clover::ICmpPredicate::SLE: operation = "<="; break;
+		case clover::ICmpPredicate::SGT: operation = ">"; break;
+		case clover::ICmpPredicate::SGE: operation = ">="; break;
+		default: return Error("invalid overloaded comparison", DiagnosticStage::Semantic);
+		}
+		return EmitCall(operation, left, &right, result);
+	}
 	if (!ToRValue(left) || !ToRValue(right)) return false;
 	if ((left.type.IsInteger() && left.type.scoped_enum) || (right.type.IsInteger() && right.type.scoped_enum)) {
 		if (!left.type.IsInteger() || !right.type.IsInteger() ||
@@ -886,10 +1283,12 @@ bool Parser::EmitComparison(clover::ICmpPredicate predicate,
 		else if (right.type.IsPointer() && left.type.IsInteger()) {
 			if (!ConvertForAssignment(left, right.type)) return false;
 		}
-		else if (right.type.CanConvertPointerTo(left.type)) {
+		else if (right.type.CanConvertPointerTo(left.type) ||
+			CanConvertDerivedPointerTo(right.type, left.type)) {
 			if (!ConvertForAssignment(right, left.type)) return false;
 		}
-		else if (left.type.CanConvertPointerTo(right.type)) {
+		else if (left.type.CanConvertPointerTo(right.type) ||
+			CanConvertDerivedPointerTo(left.type, right.type)) {
 			if (!ConvertForAssignment(left, right.type)) return false;
 		}
 		else return Error("incompatible pointer comparison", DiagnosticStage::Semantic);
@@ -1055,10 +1454,44 @@ bool Parser::EmitDefaultArguments(stduint symbol_index, uni::Vector<Value>& argu
 	return true;
 }
 
+bool Parser::EmitCall(const char* operation, Value receiver, const Value* argument, Value& result) {
+	uni::String name = "operator";
+	name += operation;
+	Value callee;
+	if (!LowerMember(receiver, name, callee)) return false;
+	uni::Vector<Value> arguments;
+	if (argument && !arguments.Append(*argument))
+		return Error("not enough memory for operator argument", DiagnosticStage::Semantic);
+	return EmitCall(callee, arguments, result);
+}
+
 bool Parser::EmitCall(Value callee, Value& result) {
+	// C++17 [expr.call]: evaluate an indirect callee before its arguments.
+	if (!callee.has_method_receiver && !callee.template_candidates.Count() &&
+		callee.function_candidates.Count() <= 1 && !callee.type.IsFunction() && !ToRValue(callee)) return false;
+	if (!Require("(", "expected '(' before call arguments")) return false;
+	bool saved_template_argument = parsing_template_argument;
+	parsing_template_argument = false;
+	uni::Vector<Value> arguments;
+	bool parsed = [&]() {
+		if (!Is(")")) {
+			for (;;) {
+				Value argument;
+				if (!ParseAssignment(argument)) return false;
+				if (!arguments.Append(argument)) return Error("not enough memory while parsing arguments");
+				if (!Match(",")) break;
+			}
+		}
+		return Require(")", "expected ')' after function arguments");
+	}();
+	parsing_template_argument = saved_template_argument;
+	return parsed && EmitCall(callee, arguments, result);
+}
+
+bool Parser::EmitCall(Value callee, uni::Vector<Value>& arguments, Value& result) {
 	if (callee.has_method_receiver && !callee.direct_function)
 		return Error("invalid member function call", DiagnosticStage::Semantic);
-	bool overloaded = callee.function_candidates.Count() > 1 ||
+	bool overloaded = callee.function_candidates.Count() > 1 || callee.has_method_receiver ||
 		callee.template_candidates.Count() != 0;
 	Type function_type = callee.type;
 	FunctionType signature;
@@ -1071,37 +1504,67 @@ bool Parser::EmitCall(Value callee, Value& result) {
 		if (!found) return Error("invalid function signature", DiagnosticStage::Semantic);
 		signature = *found;
 	}
-	if (!Require("(", "expected '(' before call arguments")) return false;
-	uni::Vector<Value> arguments;
-	if (!Is(")")) {
-		for (;;) {
-			Value argument;
-			if (!ParseAssignment(argument)) return false;
-			if (!arguments.Append(argument)) return Error("not enough memory while parsing arguments");
-			if (!Match(",")) break;
-		}
-	}
-	if (!Require(")", "expected ')' after function arguments")) return false;
 	for (stduint index = 0; index < callee.template_candidates.Count(); index++) {
 		stduint specialization;
 		bool viable;
 		if (!TryTemplateInstance(callee.template_candidates.begin()[index],
-			arguments, specialization, viable)) return false;
+			arguments, callee.explicit_template_arguments, specialization, viable)) return false;
 		if (viable && !callee.function_candidates.Append(specialization))
 			return Error("not enough memory while collecting instantiated overloads",
 				DiagnosticStage::Semantic);
 	}
 	if (overloaded) {
 		stduint selected;
-		if (!SelectFunctionOverload(callee.function_candidates, arguments, selected, callee.namespace_defaults)) return false;
+		if (!SelectFunctionOverload(callee.function_candidates, arguments, selected, callee.namespace_defaults,
+			callee.has_method_receiver ? &callee.method_receiver_type : nullptr)) return false;
 		callee.direct_function = selected + 1;
 		callee.type = symbols[selected].type;
 		if (symbols[selected].is_template_instance &&
 			!AnalyzeTemplateInstance(selected)) return false;
+		callee.type = symbols[selected].type;
 		function_type = callee.type;
 		const FunctionType* found = FunctionSignature(function_type);
 		if (!found) return Error("invalid selected function signature", DiagnosticStage::Semantic);
 		signature = *found;
+	}
+	if (callee.direct_function) {
+		const FunctionSymbol& method = symbols[callee.direct_function - 1];
+		if (method.owner_record_id) {
+			stduint caller = active_method_owner;
+			stduint context = caller;
+			while (context && context != method.owner_record_id) context = records[context - 1].owner_record_id;
+			bool accessible = context || (method.access == MemberAccess::Protected &&
+				IsDerivedFrom(caller, method.owner_record_id));
+			if (method.access != MemberAccess::Public && !accessible)
+				return Error(method.access == MemberAccess::Private ? "member function is private" :
+					"member function is protected", DiagnosticStage::Semantic);
+			if (method.is_static_member) callee.has_method_receiver = false;
+			else if (!callee.has_method_receiver)
+				return Error("non-static member function requires an object", DiagnosticStage::Semantic);
+			else if (callee.under_aligned)
+				return Error("member function receiver is under-aligned", DiagnosticStage::Semantic);
+			if (callee.has_method_receiver && callee.method_receiver_type.IsRecord() &&
+				callee.method_receiver_type.record_id != method.owner_record_id) {
+				Value receiver;
+				receiver.type = callee.method_receiver_type;
+				receiver.value = callee.method_receiver;
+				receiver.valid = receiver.is_lvalue = true;
+				receiver.alignment = TypeAlignmentBytes(receiver.type);
+				receiver.under_aligned = callee.under_aligned;
+				if (!AdjustToBase(receiver, method.owner_record_id)) return false;
+				callee.method_receiver = receiver.value;
+				callee.method_receiver_type = receiver.type;
+				callee.under_aligned = receiver.under_aligned;
+			}
+		}
+	}
+	bool virtual_call = false;
+	ExpressionReference virtual_target;
+	if (callee.direct_function && callee.has_method_receiver &&
+		symbols[callee.direct_function - 1].is_virtual) {
+		if (!EmitVirtualCallTarget(callee.method_receiver, callee.method_receiver_type,
+			callee.direct_function, virtual_target)) return false;
+		virtual_call = true;
 	}
 	if (callee.direct_function && symbols[callee.direct_function - 1].is_deleted)
 		return Error("use of deleted function", DiagnosticStage::Semantic);
@@ -1109,7 +1572,9 @@ bool Parser::EmitCall(Value callee, Value& result) {
 	Type return_type;
 	if (!function_type.RemoveFunction(return_type))
 		return Error("invalid called function type", DiagnosticStage::Semantic);
-	if (return_type.IsRecord()) return Error("record return values are not supported", DiagnosticStage::Semantic);
+	if (return_type.kind == TypeKind::AutoReturn)
+		return Error("function with undeduced auto return type cannot be called yet", DiagnosticStage::Semantic);
+	if (return_type.IsRecord() && !CheckTrivialRecordCopy(return_type)) return false;
 	for (const Type& parameter : signature.parameter_types)
 		if (parameter.IsRecord() && !parameter.IsReference()) return Error("record parameters are not supported", DiagnosticStage::Semantic);
 	if (arguments.Count() < signature.parameter_types.Count())
@@ -1146,14 +1611,16 @@ bool Parser::EmitCall(Value callee, Value& result) {
 	instruction.source_token = position;
 	instruction.kind = SyntaxKind::Call;
 	instruction.source_type = return_type;
-	instruction.type = ValueType(ABIType(return_type));
+	instruction.type = return_type.IsRecord() ? clover::Type::Ptr : ValueType(ABIType(return_type));
+	instruction.has_object_type = return_type.IsRecord();
+	if (return_type.IsRecord()) instruction.alignment = TypeAlignmentBytes(return_type);
 	instruction.is_variadic_call = signature.is_variadic;
 	if (signature.is_variadic) instruction.fixed_argument_count =
 		signature.parameter_types.Count() + (callee.has_method_receiver ? 1 : 0);
-	if (callee.direct_function) instruction.callee = symbols[callee.direct_function - 1].linkage_name;
+	if (callee.direct_function && !virtual_call) instruction.callee = symbols[callee.direct_function - 1].linkage_name;
 	else {
 		instruction.has_callee_value = true;
-		instruction.callee_value = callee.value;
+		instruction.callee_value = virtual_call ? virtual_target : callee.value;
 	}
 	instruction.has_result = instruction.type != clover::Type::Void;
 	if (instruction.has_result) instruction.result = NewValue(instruction.type);
@@ -1177,6 +1644,12 @@ bool Parser::EmitCall(Value callee, Value& result) {
 	result.type = ABIType(return_type);
 	result.value = instruction.result;
 	result.valid = true;
+	if (return_type.IsRecord()) {
+		result.type = return_type;
+		result.is_lvalue = result.is_temporary = true;
+		result.alignment = TypeAlignmentBytes(return_type);
+		return true;
+	}
 	if (return_type.IsReference()) {
 		if (!return_type.RemoveReference(result.type)) return Error("invalid reference return type", DiagnosticStage::Lowering);
 		result.is_lvalue = true;
@@ -1191,6 +1664,23 @@ bool Parser::ParsePrimary(Value& value) {
 	value = Value();
 	const frontend_c_preprocessor::Token* token = Current();
 	if (!token) return Error("expected expression");
+	if (Is("static_cast") || Is("const_cast") || Is("reinterpret_cast") || Is("dynamic_cast")) {
+		CastKind kind = Is("static_cast") ? CastKind::Static : Is("const_cast") ? CastKind::Const :
+			Is("reinterpret_cast") ? CastKind::Reinterpret : CastKind::Dynamic;
+		position++;
+		if (!Require("<", "expected '<' after named cast")) return false;
+		Type base;
+		Declarator type_name;
+		if (!ParseType(base) || !ParseDeclarator(base, type_name, true)) return false;
+		if (type_name.name.getByteCount()) return Error("named cast requires a type-id");
+		if (!MatchTemplateClose()) return Error("expected '>' after named cast type");
+		if (!Require("(", "expected '(' before named cast operand")) return false;
+		bool saved_template_argument = parsing_template_argument;
+		parsing_template_argument = false;
+		bool parsed = ParseExpression(value) && Require(")", "expected ')' after named cast operand");
+		parsing_template_argument = saved_template_argument;
+		return parsed && ConvertExplicitCast(value, type_name.type, kind);
+	}
 	if (Is("para_ento") || Is("para_next") || Is("para_endo")) {
 		bool start = Is("para_ento"), next = Is("para_next");
 		stduint builtin_token = position++;
@@ -1253,17 +1743,21 @@ bool Parser::ParsePrimary(Value& value) {
 		return true;
 	}
 	if (Match("(")) {
+		bool saved_template_argument = parsing_template_argument;
+		parsing_template_argument = false;
 		if (IsTypeStart()) {
 			Type base_type;
 			Declarator type_name;
 			if (!ParseType(base_type) || !ParseDeclarator(base_type, type_name, true) ||
 				type_name.name.getByteCount() ||
 				!Require(")", "expected ')' after cast type")) return false;
+			parsing_template_argument = saved_template_argument;
 			if (!ParseUnary(value)) return false;
 			return ConvertExplicitCast(value, type_name.type);
 		}
-		if (!ParseExpression(value)) return false;
-		return Require(")", "expected ')' after expression");
+		bool parsed = ParseExpression(value) && Require(")", "expected ')' after expression");
+		parsing_template_argument = saved_template_argument;
+		return parsed;
 	}
 	if (token->kind == frontend_c_preprocessor::TokenKind::PPNumber ||
 		token->kind == frontend_c_preprocessor::TokenKind::CharacterConstant ||
@@ -1306,8 +1800,17 @@ bool Parser::ParsePrimary(Value& value) {
 		return Error("expected literal, object, or function");
 
 	QualifiedName name;
-	if (!ReadQualifiedName(name)) return false;
+	if (!ReadQualifiedName(name, true)) return false;
 	value.namespace_defaults = name.explicitly_qualified;
+	if (!name.explicitly_qualified)
+		for (stduint index = 0; index < active_template_parameters.Count(); index++) {
+			const TemplateParameterSymbol& parameter = active_template_parameters[index];
+			if (!parameter.is_value || StrCompare(parameter.name.reference(), name.source_name.reference())) continue;
+			if (active_template_arguments.Count() != active_template_parameters.Count())
+				return Error("non-type template parameter requires a concrete argument here", DiagnosticStage::Semantic);
+			const TemplateArgument& argument = active_template_arguments[index];
+			return EmitConstant((stdsint)argument.bits, value, argument.type);
+		}
 	NameLookup enumeration = LookupQualifiedName(name);
 	if (enumeration.kind == NameKind::Enumerator) {
 		const EnumeratorSymbol& item = enumerators[enumeration.index];
@@ -1416,6 +1919,10 @@ bool Parser::ParsePrimary(Value& value) {
 		for (stduint index : found.template_candidates)
 			if (!value.template_candidates.Append(index))
 				return Error("not enough memory while collecting function templates");
+		if (Is("<") && value.template_candidates.Count()) {
+			if (!ParseTemplateTypeArguments(value.explicit_template_arguments)) return false;
+			value.function_candidates.Clear();
+		}
 		if (!value.function_candidates.Count() && !value.template_candidates.Count())
 			return Error("function name has no visible declaration", DiagnosticStage::Semantic);
 		if (value.function_candidates.Count())
@@ -1489,6 +1996,20 @@ bool Parser::ParsePostfix(Value& value) {
 			continue;
 		}
 		if (Match("[")) {
+			if (value.type.IsRecord()) {
+				Value callee, index;
+				uni::String name = "operator[]";
+				if (!LowerMember(value, name, callee)) return false;
+				bool saved_template_argument = parsing_template_argument;
+				parsing_template_argument = false;
+				bool parsed = ParseExpression(index) && Require("]", "expected ']' after array subscript");
+				parsing_template_argument = saved_template_argument;
+				if (!parsed) return false;
+				uni::Vector<Value> arguments;
+				if (!arguments.Append(index)) return Error("not enough memory for operator[] argument");
+				if (!EmitCall(callee, arguments, value)) return false;
+				continue;
+			}
 			Type element_type;
 			stduint alignment = value.alignment;
 			bool under_aligned = value.under_aligned;
@@ -1501,8 +2022,11 @@ bool Parser::ParsePostfix(Value& value) {
 			}
 			if (!CheckObjectType(element_type)) return false;
 			Value index;
-			if (!ParseExpression(index) || !Require("]", "expected ']' after array subscript") ||
-				!ConvertToInt(index)) return false;
+			bool saved_template_argument = parsing_template_argument;
+			parsing_template_argument = false;
+			bool parsed = ParseExpression(index) && Require("]", "expected ']' after array subscript");
+			parsing_template_argument = saved_template_argument;
+			if (!parsed || !ConvertToInt(index)) return false;
 			AnalyzedNode instruction;
 			instruction.source_token = position;
 			instruction.kind = SyntaxKind::PtrAdd;
@@ -1533,7 +2057,8 @@ bool Parser::ParsePostfix(Value& value) {
 		bool through_pointer = Match("->");
 		if (!through_pointer) Match(".");
 		uni::String name;
-		if (!ReadIdentifier(name, "expected member name after member operator")) return false;
+		OperatorKind operator_kind;
+		if (!ReadIdentifier(name, "expected member name after member operator", &operator_kind)) return false;
 		if (through_pointer) {
 			if (!LowerPointerMember(value, name, value)) return false;
 		}
@@ -1547,6 +2072,31 @@ bool Parser::ParsePostfix(Value& value) {
 
 bool Parser::ParseSizeof(Value& value) {
 	position++;
+	if (Match("...")) {
+		if (!Require("(", "expected '(' after sizeof...")) return false;
+		uni::String name;
+		if (!ReadIdentifier(name, "expected parameter pack name") ||
+			!Require(")", "expected ')' after parameter pack name")) return false;
+		stduint pack_id = 0;
+		for (const TemplateParameterSymbol& parameter : active_template_parameters)
+			if (parameter.is_pack && !StrCompare(parameter.name.reference(), name.reference())) pack_id = parameter.id;
+		if (!pack_id && active_template_instance_symbol < symbols.Count()) {
+			const FunctionSymbol& symbol = symbols.begin()[active_template_instance_symbol];
+			if (symbol.template_index && symbol.template_index <= function_templates.Count()) {
+				const Declarator& declaration = function_templates.begin()[symbol.template_index - 1].declaration;
+				for (stduint index = 0; index < declaration.parameter_names.Count(); index++)
+					if (declaration.parameter_types.begin()[index].is_pack_expansion &&
+						!StrCompare(declaration.parameter_names.begin()[index].reference(), name.reference()))
+						pack_id = declaration.parameter_types.begin()[index].template_parameter_id;
+			}
+		}
+		if (!pack_id || pack_id > active_template_arguments.Count() ||
+			!active_template_arguments[pack_id - 1].is_pack)
+			return Error("sizeof... requires a bound parameter pack", DiagnosticStage::Semantic);
+		Type size_type = Type::FromCArithmeticType(frontend_c_detail::SizeType(data_layout));
+		return EmitConstant((stdsint)active_template_arguments[pack_id - 1].pack_types.Count(), value, size_type);
+	}
+
 	if (!function.blocks.Count()) {
 		AnalyzedBlock root;
 		if (!function.blocks.Append(root)) return Error("not enough memory while analyzing sizeof");
@@ -1561,7 +2111,9 @@ bool Parser::ParseSizeof(Value& value) {
 	current_block = begin;
 	Type operand_type;
 	bool parsed;
+	bool saved_template_argument = parsing_template_argument;
 	if (Match("(")) {
+		parsing_template_argument = false;
 		if (IsTypeStart()) {
 			Type base;
 			Declarator declaration;
@@ -1590,6 +2142,7 @@ bool Parser::ParseSizeof(Value& value) {
 	function.blocks.Remove(begin, function.blocks.Count() - begin);
 	next_value = saved_next;
 	unevaluated_operand = saved_unevaluated;
+	parsing_template_argument = saved_template_argument;
 	if (!parsed) return false;
 	Type referred;
 	if (operand_type.RemoveReference(referred)) operand_type = referred;
@@ -1610,6 +2163,7 @@ bool Parser::ParseUnary(Value& value) {
 		Value operand;
 		if (!ParseUnary(operand) || !operand.valid || !operand.is_lvalue)
 			return Error("address-of requires an lvalue", DiagnosticStage::Semantic);
+		if (operand.is_temporary) return Error("cannot take the address of a temporary", DiagnosticStage::Semantic);
 		if (operand.type.bit_field_width)
 			return Error("cannot take the address of a bit-field", DiagnosticStage::Semantic);
 		if (operand.type.IsFunction()) {
@@ -1630,7 +2184,9 @@ bool Parser::ParseUnary(Value& value) {
 	}
 	if (Match("*")) {
 		Value pointer;
-		if (!ParseUnary(pointer) || !ToRValue(pointer)) return false;
+		if (!ParseUnary(pointer)) return false;
+		if (pointer.type.IsRecord()) return EmitUnary('*', pointer, value);
+		if (!ToRValue(pointer)) return false;
 		Type object_type;
 		if (!pointer.type.RemovePointer(object_type))
 			return Error("dereference requires a pointer", DiagnosticStage::Semantic);
@@ -1683,11 +2239,11 @@ bool Parser::ParseAdditive(Value& value) {
 
 bool Parser::ParseShift(Value& value) {
 	if (!ParseAdditive(value)) return false;
-	while (Is("<<") || Is(">>")) {
+	while (Is("<<") || (!parsing_template_argument && Is(">>"))) {
 		uni::String operation = Current()->spelling;
 		position++;
 		// C++17 [expr.shift]: the left operand is sequenced before the right operand.
-		if (!ConvertToInt(value)) return false;
+		if (!value.type.IsRecord() && !ConvertToInt(value)) return false;
 		Value right, result;
 		if (!ParseAdditive(right) || !EmitBinary(operation.reference(), value, right, result))
 			return false;
@@ -1698,7 +2254,7 @@ bool Parser::ParseShift(Value& value) {
 
 bool Parser::ParseRelational(Value& value) {
 	if (!ParseShift(value)) return false;
-	while (Is("<") || Is("<=") || Is(">") || Is(">=")) {
+	while (Is("<") || Is("<=") || Is(">=") || (!parsing_template_argument && Is(">"))) {
 		uni::String operation = Current()->spelling;
 		position++;
 		Value right, result;
@@ -1886,8 +2442,10 @@ bool Parser::ParseConditional(Value& value) {
 		common_type = Type::FromCArithmeticType(frontend_c_detail::CommonArithmeticType(
 			then_value.type.CArithmeticType(), else_value.type.CArithmeticType(), data_layout));
 	else if (then_value.type.IsPointer() && else_value.type.IsPointer()) {
-		if (then_value.type.CanConvertPointerTo(else_value.type)) common_type = else_value.type;
-		else if (else_value.type.CanConvertPointerTo(then_value.type)) common_type = then_value.type;
+		if (then_value.type.CanConvertPointerTo(else_value.type) ||
+			CanConvertDerivedPointerTo(then_value.type, else_value.type)) common_type = else_value.type;
+		else if (else_value.type.CanConvertPointerTo(then_value.type) ||
+			CanConvertDerivedPointerTo(else_value.type, then_value.type)) common_type = then_value.type;
 		else return Error("conditional operands have incompatible pointer types",
 			DiagnosticStage::Semantic);
 	}
@@ -1976,6 +2534,7 @@ bool Parser::ParseConditional(Value& value) {
 	if (lvalue_result) {
 		value.type = common_type;
 		value.is_lvalue = true;
+		value.is_temporary = then_value.is_temporary || else_value.is_temporary;
 		value.discarded_read = then_value.discarded_read && else_value.discarded_read;
 		value.under_aligned = then_value.pointee_under_aligned || else_value.pointee_under_aligned;
 		stduint left_alignment = then_value.pointee_alignment;

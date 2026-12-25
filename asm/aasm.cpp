@@ -154,18 +154,6 @@ bool terminate_after_phase = false;
 bool treat_warn_as_erro = false;
 bool enable_warning = true;
 bool endian_little = true;
-bool using_debug_info = false;
-
-#define FILENAME_MAX 260
-char inname[FILENAME_MAX];
-char outname[FILENAME_MAX];
-char listname[FILENAME_MAX];
-char errname[FILENAME_MAX];
-// Dependency:
-bool depend_emit_phony = false;
-bool depend_missing_ok = false;
-const char* depend_target = NULL;
-const char* depend_file = NULL;
 
 FILE* outfile = NULL;
 time_t official_compile_time;
@@ -174,29 +162,25 @@ time_t official_compile_time;
 // ---- maybe suppressible warnings ----
 // Entry zero isn't an actual warning, but it used for -w+error/-Werror.
 //TODO: <Bitmap>
-bool warning_on[ERR_WARN_MAX + 1]; /* Current state */
-bool warning_on_global[ERR_WARN_MAX + 1]; /* Command-line state */
+bool warning_on[ERR_WARN_MAX + 1]; // Current warning state.
 
 extern const struct warning warnings[ERR_WARN_MAX + 1];
 extern int opt_verbose_info;
-bool stopoptions = false;
-Preproc* preproc;
-bool tasm_compatible_mode = false;
 int pass0, passn;
 int maxbits = 0;
 int globalrel = 0;
-int optimizing = -1;            /* number of optimization passes to take */
-int64_t global_offset_changed;      /* referenced in labels.c */
-int in_abs_seg;                 /* Flag we are in ABSOLUTE seg */
-int32_t abs_seg;                   /* ABSOLUTE segment basis */
-int32_t abs_offset;                /* ABSOLUTE offset */
+int64_t global_offset_changed;      // Shared pass-convergence counter.
+int in_abs_seg;                 // Whether the current location is absolute.
+int32_t abs_seg;                   // Current ABSOLUTE segment base.
+int32_t abs_offset;                // Current ABSOLUTE offset.
 //bool want_usage;
-int user_nolist = 0;            /* fbk 9/2/00 */
+int user_nolist = 0;            // Suppress listing output when requested.
 
-static AssemblerOptions assembler_options;
 static AssemblySession assembly_session;
 
 }
+
+AssemblerOptions assembler_options;
 
 _ESYM_C void getcrt(_Need_free char** const pname, stduint* const plineno)
 {
@@ -218,14 +202,18 @@ static void emit_dependencies(StrList* list)
 	FILE* deps;
 	int linepos, len;
 	StrList* l, * nl;
+	const char* target = assembler_options.DependencyTarget ?
+		assembler_options.DependencyTarget : assembler_options.OutputName;
 
-	if (depend_file && StrCompare(depend_file, "-")) {
-		deps = fopen(depend_file, "w");
+	if (assembler_options.DependencyFile &&
+		StrCompare(assembler_options.DependencyFile, "-")) {
+		deps = fopen(assembler_options.DependencyFile, "w");
 		if (!deps) {
 			//--auto clean flag
 			log_0file = 1;
 			want_usage = 1;
-			aasm_log(_LOG_ERROR, "unable to write dependency file `%s'", depend_file);
+			aasm_log(_LOG_ERROR, "unable to write dependency file `%s'",
+				assembler_options.DependencyFile);
 			return;
 		}
 	}
@@ -233,7 +221,7 @@ static void emit_dependencies(StrList* list)
 		deps = stdout;
 	}
 
-	linepos = fprintf(deps, "%s:", depend_target);
+	linepos = fprintf(deps, "%s:", target);
 	for (l = list; l; l = l->next) {
 		len = StrLength(l->str);
 		if (linepos + len > 62) {
@@ -246,7 +234,7 @@ static void emit_dependencies(StrList* list)
 	fprintf(deps, "\n\n");
 
 	for (l = list; l; l = nl) {
-		if (depend_emit_phony)
+		if (assembler_options.EmitPhonyDependencies)
 			fprintf(deps, "%s:\n\n", l->str);
 
 		nl = l->next;
@@ -268,9 +256,9 @@ void ProcessResponseFile(AssemblerOptions& options, FILE* rfile)
 	prevarg = (char*)malc(ARG_BUF_DELTA);
 	prevarg[0] = '\0';
 
-	while (1) {                 /* Loop to handle all lines in file */
+	while (1) {                 // Read one response-file line.
 		p = buffer;
-		while (1) {             /* Loop to handle long lines */
+		while (1) {             // Grow the buffer until the line is complete.
 			q = fgets(p, bufsize - (p - buffer), rfile);
 			if (!q)
 				break;
@@ -294,10 +282,7 @@ void ProcessResponseFile(AssemblerOptions& options, FILE* rfile)
 			return;
 		}
 
-		/*
-		 * Play safe: remove CRs, LFs and any spurious ^Zs, if any of
-		 * them are present at the end of the line.
-		 */
+		// Strip trailing line endings and DOS end-of-file markers.
 		*(p = &buffer[StrSpanExclude(buffer, "\r\n\032")]) = '\0';
 
 		while (p > buffer && ascii_isspace(p[-1]))
@@ -395,26 +380,6 @@ static void InitializeAssemblerOptions(AssemblerOptions& options)
 		uni::lango::DefaultArchend(), uni::DefaultCodeend());
 }
 
-static void SyncLegacyOptions(const AssemblerOptions& options)
-{
-	StrCopyN(inname, options.InputName, FILENAME_MAX);
-	StrCopyN(outname, options.OutputName, FILENAME_MAX);
-	StrCopyN(listname, options.ListName, FILENAME_MAX);
-	StrCopyN(errname, options.ErrorName, FILENAME_MAX);
-	optimizing = options.OptimizationLevel;
-	using_debug_info = options.EnableDebugInfo;
-	tasm_compatible_mode = options.TasmCompatible;
-	stopoptions = options.StopOptionParsing;
-	depend_emit_phony = options.EmitPhonyDependencies;
-	depend_missing_ok = options.AllowMissingDependencies;
-	depend_target = options.DependencyTarget;
-	depend_file = options.DependencyFile;
-	preproc = options.Preprocessor;
-	uni::SelectCodeend(options.Target.Codeend());
-	MemCopyN(warning_on_global, options.WarningEnabled,
-		(ERR_WARN_MAX + 1) * sizeof(bool));
-}
-
 static void InitializeAssemblySession(AssemblySession& session,
 	AssemblerOptions& options)
 {
@@ -497,7 +462,7 @@ int main(int argc, char** argv) {
 			assembler_options.Target.DefaultBits(),
 			assembler_options.Target.Archend().DumpArchend().shortname);
 	}
-	SyncLegacyOptions(assembler_options);
+	uni::SelectCodeend(assembler_options.Target.Codeend());
 	InitializeAssemblySession(assembly_session, assembler_options);
 	Preprocessor::SetAssemblySession(&assembly_session);
 	if (terminate_after_phase) {
@@ -509,7 +474,7 @@ int main(int argc, char** argv) {
 	}
 
 	uni::CodeendInterface& codeend = assembler_options.Target.Codeend();
-	if (!using_debug_info)
+	if (!assembler_options.EnableDebugInfo)
 		uni::DisableDebugFormat(codeend);
 
 	if (codeend.StandardMacros())
@@ -522,25 +487,22 @@ int main(int argc, char** argv) {
 	depend_ptr = (assembler_options.DependencyFile ||
 		(assembler_options.Mode == AssemblyMode::Dependency))
 		? &assembly_session.Dependencies : NULL;
-	if (!depend_target)
-		depend_target = outname;
-
 	switch (assembler_options.Mode) {
 	case AssemblyMode::Dependency:
 	{
 		char* line;
 
-		if (depend_missing_ok)
-			pp_include_path(NULL);	/* "assume generated" */
+		if (assembler_options.AllowMissingDependencies)
+			pp_include_path(NULL);	// Treat missing includes as generated dependencies.
 
-		preproc->reset(inname, 0, eval_evaluate, &aasmlist.Legacy(),
+		assembler_options.Preprocessor->reset(assembler_options.InputName, 0, eval_evaluate, &aasmlist.Legacy(),
 			depend_ptr);
-		if (outname[0] == '\0')
-			codeend.PrepareFilename(inname, outname);
+		if (assembler_options.OutputName[0] == '\0')
+			codeend.PrepareFilename(assembler_options.InputName, assembler_options.OutputName);
 		outfile = NULL;
-		while ((line = preproc->getline()))
+		while ((line = assembler_options.Preprocessor->getline()))
 			memf(line);
-		preproc->cleanup(0);
+		assembler_options.Preprocessor->cleanup(0);
 	}
 	break;
 
@@ -551,12 +513,12 @@ int main(int argc, char** argv) {
 		int32_t prior_linnum = 0;
 		int lineinc = 0;
 
-		if (*outname) {
-			outfile = fopen(outname, "w");
+		if (*assembler_options.OutputName) {
+			outfile = fopen(assembler_options.OutputName, "w");
 			if (!outfile) {
 				//--auto clean flag
 				log_0file = 1;
-				aasm_log(_LOG_FATAL, "unable to open output file `%s'", outname);
+				aasm_log(_LOG_FATAL, "unable to open output file `%s'", assembler_options.OutputName);
 			}
 		}
 		else
@@ -564,14 +526,12 @@ int main(int argc, char** argv) {
 
 		assembly_session.Location.known = false;
 
-		/* pass = 1; */
-		preproc->reset(inname, 3, eval_evaluate, &aasmlist.Legacy(),
+		// pass = 1;
+		assembler_options.Preprocessor->reset(assembler_options.InputName, 3, eval_evaluate, &aasmlist.Legacy(),
 			depend_ptr);
 
-		while ((line = preproc->getline())) {
-			/*
-			 * We generate %line directives if needed for later programs
-			 */
+		while ((line = assembler_options.Preprocessor->getline())) {
+			// Emit %line directives when source locations change.
 			int32_t linnum = prior_linnum += lineinc;
 			int altline = src_get(&linnum, &file_name);
 			if (altline) {
@@ -589,31 +549,31 @@ int main(int argc, char** argv) {
 			memf(line);
 		}
 		memf(file_name);
-		preproc->cleanup(0);
+		assembler_options.Preprocessor->cleanup(0);
 		if (outfile)
 			fclose(outfile);
 		if (outfile && terminate_after_phase)
-			remove(outname);
+			remove(assembler_options.OutputName);
 	}
 	break;
 
 	case AssemblyMode::Assemble:
 	{
-		codeend.PrepareFilename(inname, outname);
+		codeend.PrepareFilename(assembler_options.InputName, assembler_options.OutputName);
 
 		bool text_output =
 			(codeend.DumpCodeend().flags & uni::CodeendFlag::Text) !=
 			uni::CodeendFlag::None;
-		outfile = fopen(outname, text_output ? "w" : "wb");
+		outfile = fopen(assembler_options.OutputName, text_output ? "w" : "wb");
 		assembly_session.OutputFile = outfile;
 		if (!outfile) {
 			//--auto clean flag
 			log_0file = 1;
-			aasm_log(_LOG_FATAL, "unable to open output file `%s'", outname);
+			aasm_log(_LOG_FATAL, "unable to open output file `%s'", assembler_options.OutputName);
 		}
 
 		// Some formats define labels during initialization.
-		Labelsys::Initialize();
+		Labelsys::Initialize(assembly_session);
 
 		codeend.Initialize(outfile, {
 			assembler_options.Target.Archend().DumpArchend().architecture,
@@ -630,7 +590,7 @@ int main(int argc, char** argv) {
 		assembly_session.DebugOutput = &debug_output;
 
 		Assembler assembler(assembly_session);
-		assembler.AssembleFile(inname, depend_ptr);
+		assembler.AssembleFile(assembler_options.InputName, depend_ptr);
 
 		if (!terminate_after_phase) {
 			if (!CommitAssemblyTarget(assembly_session))
@@ -639,14 +599,14 @@ int main(int argc, char** argv) {
 		if (!terminate_after_phase) {
 			if (!assembly_session.ActiveDebuginfo->Finalize())
 				ReportDebugFailure(*assembly_session.ActiveDebuginfo, "unable to finalize debug information");
-			codeend.Cleanup(using_debug_info);
+			codeend.Cleanup(assembler_options.EnableDebugInfo);
 			Labelsys::Cleanup();
 		}
 		else {
 			// Codeend cleanup normally owns the file closure.
 			fclose(outfile);
 
-			remove(outname);
+			remove(assembler_options.OutputName);
 		}
 	}
 	break;
@@ -686,8 +646,8 @@ void no_pp_reset(char* file, int pass, evalfunc eval, ListGen* listgen, StrList*
 		aasm_log(_LOG_FATAL, "unable to open input file `%s'", file);//:no_pp_err
 	}
 	no_pp_list = listgen;
-	(void)pass;                 /* placate compilers */
-	(void)eval;                 /* placate compilers */
+	(void)pass;                 // Silence unused-parameter warnings.
+	(void)eval;                 // Silence unused-parameter warnings.
 
 	if (deplist) {
 		StrList* sl = (StrList*)malc(StrLength(file) + 1 + sizeof sl->next);
@@ -706,10 +666,10 @@ char* no_pp_getline(void)
 	buffer = (char*)malc(BUF_DELTA);
 	src_set_linnum(src_get_linnum() + no_pp_lineinc);
 
-	while (1) {                 /* Loop to handle %line */
+	while (1) {                 // Read until a usable source line is found.
 
 		p = buffer;
-		while (1) {             /* Loop to handle long lines */
+		while (1) {             // Grow the buffer until the line is complete.
 			q = fgets(p, bufsize - (p - buffer), no_pp_fp);
 			if (!q)
 				break;
@@ -730,10 +690,7 @@ char* no_pp_getline(void)
 			return NULL;
 		}
 
-		/*
-		 * Play safe: remove CRs, LFs and any spurious ^Zs, if any of
-		 * them are present at the end of the line.
-		 */
+		// Strip trailing line endings and DOS end-of-file markers.
 		buffer[StrSpanExclude(buffer, "\r\n\032")] = '\0';
 
 		if (!StrCompareNInsensitive(buffer, "%line", 5)) {

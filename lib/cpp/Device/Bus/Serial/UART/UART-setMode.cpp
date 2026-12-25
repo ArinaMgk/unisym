@@ -793,6 +793,7 @@ namespace uni {
 		GIC.enInterrupt(request, false);
 		if (isAble()) {
 			StopDMA();
+			if (dma_active || dma_pending) return false;
 			if (!enAble(false)) return false;
 			self[XARTReg::CR1] = 0;
 			self[XARTReg::CR2] = 0;
@@ -807,6 +808,10 @@ namespace uni {
 		tx_buffer = { 0, 0 };
 		rx_buffer = { 0, 0 };
 		dma_paused = 0;
+		dma_done = dma_circular = dma_stop_paths = 0;
+		dma_idle = dma_sync = dma_wire_done = dma_transmit_only = false;
+		dma_rx_cycle = dma_rx_reported = 0;
+		++dma_generation;
 		error = nullptr;
 		self.baudrate = 0;
 		return true;

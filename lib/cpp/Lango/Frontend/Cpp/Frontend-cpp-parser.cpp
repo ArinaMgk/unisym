@@ -25,6 +25,36 @@ namespace uni::lango::frontend_cpp_internal {
 
 namespace {
 
+	struct OperatorDefinition {
+		OperatorKind kind;
+		const char* spelling;
+		const char* unary_encoding; // Null means that zero explicit parameters are invalid.
+		const char* binary_encoding; // Null means that one explicit parameter is invalid.
+	};
+
+	// C++17 [over.oper] and Itanium ABI 5.1.3 share this declaration and linkage table.
+	const OperatorDefinition operator_definitions[] = {
+		{ OperatorKind::Subscript, "[]", nullptr, "ix" },
+		{ OperatorKind::Add, "+", "ps", "pl" },
+		{ OperatorKind::Subtract, "-", "ng", "mi" },
+		{ OperatorKind::Multiply, "*", "de", "ml" },
+		{ OperatorKind::LogicalNot, "!", "nt", nullptr },
+		{ OperatorKind::Complement, "~", "co", nullptr },
+		{ OperatorKind::Divide, "/", nullptr, "dv" },
+		{ OperatorKind::Remainder, "%", nullptr, "rm" },
+		{ OperatorKind::BitAnd, "&", nullptr, "an" },
+		{ OperatorKind::BitOr, "|", nullptr, "or" },
+		{ OperatorKind::BitXor, "^", nullptr, "eo" },
+		{ OperatorKind::ShiftLeft, "<<", nullptr, "ls" },
+		{ OperatorKind::ShiftRight, ">>", nullptr, "rs" },
+		{ OperatorKind::Equal, "==", nullptr, "eq" },
+		{ OperatorKind::NotEqual, "!=", nullptr, "ne" },
+		{ OperatorKind::Less, "<", nullptr, "lt" },
+		{ OperatorKind::LessEqual, "<=", nullptr, "le" },
+		{ OperatorKind::Greater, ">", nullptr, "gt" },
+		{ OperatorKind::GreaterEqual, ">=", nullptr, "ge" }
+	};
+
 	void AppendUnsigned(uni::String& output, stduint value) {
 		char digits[32];
 		stduint count = 0;
@@ -74,6 +104,48 @@ namespace {
 			return true;
 		}
 		return false;
+	}
+
+	bool AppendItaniumType(const Type& type,
+		const uni::Vector<RecordSymbol>& records,
+		const uni::Vector<EnumSymbol>& enums,
+		const uni::Vector<NamespaceSymbol>& namespaces,
+		const uni::Vector<FunctionType>& function_types, uni::String& output,
+		uni::Vector<uni::String>* substitutions);
+
+	bool AppendItaniumType(const TemplateArgument& argument,
+		const uni::Vector<RecordSymbol>& records,
+		const uni::Vector<EnumSymbol>& enums,
+		const uni::Vector<NamespaceSymbol>& namespaces,
+		const uni::Vector<FunctionType>& function_types, uni::String& output,
+		uni::Vector<uni::String>* substitutions) {
+		if (argument.is_pack) {
+			output << 'J';
+			for (const Type& element : argument.pack_types)
+				if (!AppendItaniumType(element, records, enums, namespaces, function_types, output, substitutions)) return false;
+			output << 'E';
+			return true;
+		}
+		if (!argument.is_value)
+			return AppendItaniumType(argument.type, records, enums, namespaces, function_types, output, substitutions);
+		if (argument.parameter_id) return false;
+		// Itanium ABI 5.1.6: integral arguments use L <type> [n] <decimal> E.
+		output << 'L';
+		if (!AppendItaniumType(argument.type, records, enums, namespaces, function_types, output, nullptr)) return false;
+		uint64 magnitude = argument.bits;
+		if (argument.type.kind != TypeKind::Bool && !argument.type.is_unsigned && (magnitude >> 63)) {
+			output << 'n';
+			magnitude = uint64(0) - magnitude;
+		}
+		char digits[32];
+		unsigned count = 0;
+		do {
+			digits[count++] = '0' + magnitude % 10;
+			magnitude /= 10;
+		} while (magnitude);
+		while (count) output << digits[--count];
+		output << 'E';
+		return true;
 	}
 
 	bool AppendItaniumType(const Type& type,
@@ -160,7 +232,7 @@ namespace {
 				AppendItaniumComponent(enclosing.source_name, component, &enclosing);
 				if (enclosing.is_template_instance) {
 					component << 'I';
-					for (const Type& argument : enclosing.template_arguments)
+					for (const TemplateArgument& argument : enclosing.template_arguments)
 						if (!AppendItaniumType(argument, records, enums, namespaces, function_types, component, substitutions)) return false;
 					component << 'E';
 				}
@@ -176,7 +248,7 @@ namespace {
 				AppendItaniumComponent(source_name, output, record);
 				if (record && record->is_template_instance) {
 					output << 'I';
-					for (const Type& argument : record->template_arguments)
+					for (const TemplateArgument& argument : record->template_arguments)
 						if (!AppendItaniumType(argument, records, enums, namespaces, function_types,
 							output, substitutions)) return false;
 					output << 'E';
@@ -205,7 +277,7 @@ namespace {
 				AppendItaniumComponent(source_name, output, record);
 				if (record && record->is_template_instance) {
 					output << 'I';
-					for (const Type& argument : record->template_arguments)
+					for (const TemplateArgument& argument : record->template_arguments)
 						if (!AppendItaniumType(argument, records, enums, namespaces, function_types,
 							output, substitutions)) return false;
 					output << 'E';
@@ -248,7 +320,8 @@ namespace {
 		const uni::Vector<RecordSymbol>& records,
 		const uni::Vector<EnumSymbol>& enums,
 		const uni::Vector<FunctionType>& function_types, stduint owner_record_id,
-		uni::String& linkage_name, FunctionKind kind = FunctionKind::Ordinary) {
+		uni::String& linkage_name, FunctionKind kind = FunctionKind::Ordinary,
+		OperatorKind operator_kind = OperatorKind::None) {
 		if (style == NameMangleStyle::None) {
 			linkage_name = source_name;
 			return true;
@@ -261,6 +334,8 @@ namespace {
 			for (stduint id = namespace_id; id; id = namespaces.begin()[id].parent)
 				if (!path.Append(namespaces.begin()[id].name)) return false;
 			linkage_name = "_ZN";
+			// Itanium ABI 5.1.2: member cv-qualifiers precede the nested name.
+			if (signature.is_const_member) linkage_name << 'K';
 			uni::String prefix = "N";
 			for (stduint index = path.Count(); index; index--) {
 				AppendItaniumComponent(path[index - 1], linkage_name);
@@ -278,7 +353,7 @@ namespace {
 				AppendItaniumComponent(owner.source_name, component, &owner);
 				if (owner.is_template_instance) {
 					component << 'I';
-					for (const Type& argument : owner.template_arguments)
+					for (const TemplateArgument& argument : owner.template_arguments)
 						if (!AppendItaniumType(argument, records, enums, namespaces, function_types, component, &substitutions)) return false;
 					component << 'E';
 				}
@@ -289,6 +364,14 @@ namespace {
 				if (!substitutions.Append(key)) return false;
 			}
 			if (kind == FunctionKind::Constructor) linkage_name += "C1";
+			else if (operator_kind != OperatorKind::None) {
+				const char* encoding = nullptr;
+				for (const OperatorDefinition& definition : operator_definitions)
+					if (definition.kind == operator_kind)
+						encoding = signature.parameter_types.Count() ? definition.binary_encoding : definition.unary_encoding;
+				if (!encoding) return false;
+				linkage_name += encoding;
+			}
 			else AppendItaniumComponent(source_name, linkage_name);
 			linkage_name << 'E';
 		}
@@ -317,14 +400,14 @@ namespace {
 }
 
 bool Parser::BuildTemplateLinkageName(const FunctionTemplateSymbol& function_template,
-	const uni::Vector<Type>& arguments, const FunctionType& signature,
+	const uni::Vector<TemplateArgument>& arguments, const FunctionType& signature,
 	uni::String& linkage_name) {
+	(void)signature;
 	const FunctionType* pattern_signature =
 		FunctionSignature(function_template.declaration.type);
 	Type pattern_return;
 	if (!pattern_signature ||
 		!function_template.declaration.type.RemoveFunction(pattern_return) ||
-		pattern_signature->parameter_types.Count() != signature.parameter_types.Count() ||
 		arguments.Count() != function_template.parameters.Count()) return false;
 	uni::Vector<uni::String> namespace_path;
 	for (stduint namespace_id = function_template.namespace_id; namespace_id;
@@ -343,12 +426,20 @@ bool Parser::BuildTemplateLinkageName(const FunctionTemplateSymbol& function_tem
 	}
 	uni::String template_name_key = "template-name";
 	if (!substitutions.Append(template_name_key)) return false;
-	for (const Type& argument : arguments)
+	for (const TemplateArgument& argument : arguments)
 		if (!AppendItaniumType(argument, records, enums, namespaces, function_types,
 			linkage_name, &substitutions)) return false;
 	linkage_name << 'E';
 	if (namespace_path.Count()) linkage_name << 'E';
 	auto append_pattern = [&](auto&& append, const Type& pattern) -> bool {
+		if (pattern.is_pack_expansion) {
+			Type element = pattern;
+			element.is_pack_expansion = false;
+			linkage_name += "Dp";
+			if (!append(append, element)) return false;
+			uni::String expansion_key = "pack-expansion";
+			return substitutions.Append(expansion_key);
+		}
 		if (pattern.kind != TypeKind::TemplateParameter)
 			return AppendItaniumType(pattern, records, enums, namespaces, function_types,
 				linkage_name, nullptr);
@@ -413,7 +504,10 @@ bool Parser::BuildTemplateLinkageName(const FunctionTemplateSymbol& function_tem
 		else linkage_name += encoded;
 		return substitutions.Append(encoded);
 	};
-	if (!append_pattern(append_pattern, pattern_return)) return false;
+	if (pattern_return.kind != TypeKind::AutoReturn &&
+		!append_pattern(append_pattern, pattern_return)) return false;
+	if (!pattern_signature->parameter_types.Count() && !pattern_signature->is_variadic)
+		linkage_name << 'v';
 	for (const Type& parameter : pattern_signature->parameter_types)
 		if (!append_pattern(append_pattern, parameter)) return false;
 	if (pattern_signature->is_variadic) linkage_name << 'z';
@@ -448,7 +542,8 @@ bool Parser::Require(const char* spelling, const char* message) {
 
 bool Parser::ParseDeclarationSpecifiers(DeclarationSpecifiers& specifiers) {
 	specifiers = DeclarationSpecifiers();
-	while (Is("static") || Is("extern") || Is("inline") || Is("constexpr") || Is("alignb") || Is("packed")) {
+	while (Is("static") || Is("extern") || Is("inline") || Is("constexpr") || Is("virtual") ||
+		Is("alignb") || Is("packed")) {
 		if (Match("static")) {
 			if (specifiers.is_static)
 				return Error("duplicate static specifier", DiagnosticStage::Semantic);
@@ -467,6 +562,11 @@ bool Parser::ParseDeclarationSpecifiers(DeclarationSpecifiers& specifiers) {
 			if (specifiers.is_constexpr)
 				return Error("duplicate constexpr specifier", DiagnosticStage::Semantic);
 			specifiers.is_constexpr = true;
+		}
+		else if (Match("virtual")) {
+			if (specifiers.is_virtual)
+				return Error("duplicate virtual specifier", DiagnosticStage::Semantic);
+			specifiers.is_virtual = true;
 		}
 		else if (Match("packed")) {
 			if (specifiers.is_packed) return Error("duplicate packed specifier");
@@ -488,7 +588,24 @@ bool Parser::ParseDeclarationSpecifiers(DeclarationSpecifiers& specifiers) {
 	return true;
 }
 
-bool Parser::ReadIdentifier(uni::String& name, const char* message) {
+bool Parser::ReadIdentifier(uni::String& name, const char* message, OperatorKind* operator_kind) {
+	if (operator_kind) {
+		*operator_kind = OperatorKind::None;
+		if (Match("operator")) {
+			for (const OperatorDefinition& definition : operator_definitions) {
+				if (definition.kind == OperatorKind::Subscript) {
+					if (!Match("[")) continue;
+					if (!Require("]", "expected ']' in operator[] name")) return false;
+				}
+				else if (!Match(definition.spelling)) continue;
+				name = "operator";
+				name += definition.spelling;
+				*operator_kind = definition.kind;
+				return true;
+			}
+			return Error("unsupported operator function name", DiagnosticStage::Semantic);
+		}
+	}
 	const frontend_c_preprocessor::Token* token = Current();
 	if (!token || token->kind != frontend_c_preprocessor::TokenKind::Identifier)
 		return Error(message);
@@ -538,24 +655,90 @@ bool Parser::MatchTemplateClose() {
 	return false;
 }
 
-bool Parser::ParseTemplateTypeArguments(uni::Vector<Type>& arguments) {
+bool Parser::ParseTemplateTypeArguments(uni::Vector<TemplateArgument>& arguments,
+	const uni::Vector<TemplateParameterSymbol>* parameters) {
 	if (!Require("<", "expected '<' before template arguments")) return false;
+	// Nested instantiation can reallocate the owning template table.
+	uni::Vector<TemplateParameterSymbol> declared;
+	if (parameters) declared = *parameters;
 	if (!Is(">") && !Is(">>")) for (;;) {
-		Type base_type;
-		Declarator argument;
-		if (!ParseType(base_type) || !ParseDeclarator(base_type, argument, true)) return false;
-		if (argument.name.getByteCount())
-			return Error("template type argument cannot declare a name");
-		if (!arguments.Append(argument.type))
-			return Error("not enough memory while parsing template arguments",
-				DiagnosticStage::Semantic);
-		if (!Match(",")) break;
+		stduint index = arguments.Count();
+		if (parameters && index >= declared.Count())
+			return Error("too many template arguments", DiagnosticStage::Semantic);
+		TemplateArgument argument;
+		argument.is_value = parameters ? declared[index].is_value : !IsTypeStart();
+		if (!argument.is_value) {
+			Type base_type;
+			Declarator declaration;
+			if (!ParseType(base_type)) return false;
+			if (pending_template_closers) declaration.type = base_type;
+			else if (!ParseDeclarator(base_type, declaration, true)) return false;
+			if (declaration.name.getByteCount()) return Error("template type argument cannot declare a name");
+			argument.type = declaration.type;
+		}
+		else {
+			Type expected = parameters ? declared[index].type : Type();
+			if (expected.kind == TypeKind::TemplateParameter && parameters) {
+				stduint parameter = expected.template_parameter_id;
+				if (parameter && parameter <= arguments.Count() && !arguments[parameter - 1].is_value)
+					expected = arguments[parameter - 1].type;
+			}
+			bool dependent = false;
+			for (const TemplateParameterSymbol& parameter : active_template_parameters) {
+				if (!parameter.is_value || !Is(parameter.name.reference()) ||
+					active_template_arguments.Count() == active_template_parameters.Count()) continue;
+				argument.type = parameter.type;
+				argument.parameter_id = parameter.id;
+				position++;
+				dependent = true;
+				break;
+			}
+			if (!dependent) {
+				AnalyzedFunction saved_function = function;
+				unsigned saved_next = next_value;
+				stduint saved_block = current_block;
+				Value value;
+				ConstantValue constant;
+				bool parsed = ParseConstantInitializer(Type(), value, constant, false, false, false, true,
+					false, false, true);
+				function = saved_function;
+				next_value = saved_next;
+				current_block = saved_block;
+				if (!parsed) return false;
+				if (!value.type.IsInteger() || !constant.available || constant.requires_static_folding)
+					return Error("non-type template argument must be an integral constant expression", DiagnosticStage::Semantic);
+				if (!parameters) expected = value.type;
+				expected.RemoveTopLevelCV();
+				if (!expected.IsInteger())
+					return Error("non-type template parameter requires an integer or enum type", DiagnosticStage::Semantic);
+				Type source_type = value.type;
+				source_type.RemoveTopLevelCV();
+				if ((expected.kind == TypeKind::Enum && !expected.IsSame(source_type)) ||
+					(value.type.scoped_enum && !expected.IsSame(source_type)))
+					return Error("non-type template argument has incompatible enum type", DiagnosticStage::Semantic);
+				if (!CheckListInitialization(value, expected, constant)) return false;
+				frontend_c_detail::NumericConstant converted;
+				converted.type = value.type.CArithmeticType();
+				converted.bits = constant.bits;
+				if (!frontend_c_detail::ConvertNumericConstant(converted, expected.CArithmeticType(), data_layout))
+					return Error("invalid non-type template argument conversion", DiagnosticStage::Semantic);
+				argument.type = expected;
+				argument.bits = converted.bits;
+				unsigned width = frontend_c_detail::IntegerTypeBits(expected.CArithmeticType(), data_layout);
+				if (expected.kind != TypeKind::Bool && !expected.is_unsigned && width < 64 &&
+					(argument.bits & (uint64(1) << (width - 1))))
+					argument.bits |= ~((uint64(1) << width) - 1);
+			}
+		}
+		if (!arguments.Append(argument))
+			return Error("not enough memory while parsing template arguments", DiagnosticStage::Semantic);
+		if (pending_template_closers || !Match(",")) break;
 	}
 	return MatchTemplateClose() ? true : Error("expected '>' after template arguments");
 }
 
 bool Parser::ParseAliasTemplate(stduint alias_index,
-	const uni::Vector<Type>& arguments, Type& type) {
+	const uni::Vector<TemplateArgument>& arguments, Type& type) {
 	if (alias_index >= alias_templates.Count())
 		return Error("invalid alias template identity", DiagnosticStage::Semantic);
 	const AliasTemplateSymbol alias = alias_templates.begin()[alias_index];
@@ -569,7 +752,7 @@ bool Parser::ParseAliasTemplate(stduint alias_index,
 	uni::Vector<Local> saved_locals = locals;
 	uni::Vector<ScopeFrame> saved_scopes = scope_begins;
 	uni::Vector<TemplateParameterSymbol> saved_parameters = active_template_parameters;
-	uni::Vector<Type> saved_arguments = active_template_arguments;
+	uni::Vector<TemplateArgument> saved_arguments = active_template_arguments;
 	uni::Vector<stduint> saved_namespaces = namespace_stack;
 	stduint saved_position = position;
 	stduint saved_pending_closers = pending_template_closers;
@@ -620,6 +803,7 @@ bool Parser::ParseAliasTemplate(stduint alias_index,
 	active_using_lookup_limit = alias.visible_using_count;
 	restrict_template_lookup = true;
 	position = alias.rhs_begin;
+	pending_template_closers = 0;
 	Type alias_base;
 	Declarator alias_type;
 	bool parsed = ParseType(alias_base) && ParseDeclarator(alias_base, alias_type, true) &&
@@ -654,21 +838,26 @@ bool Parser::ParseAliasTemplate(stduint alias_index,
 	return true;
 }
 
-bool Parser::ReadQualifiedName(QualifiedName& name) {
+bool Parser::ReadQualifiedName(QualifiedName& name, bool allow_operator) {
 	name = QualifiedName();
 	bool qualified = MatchScopeResolution();
 	stduint namespace_id = qualified ? 0 : CurrentNamespace(), record_id = 0, enum_id = 0;
 	for (;;) {
 		uni::String component;
-		if (!ReadIdentifier(component, "expected identifier in qualified name")) return false;
+		OperatorKind operator_kind = OperatorKind::None;
+		if (!ReadIdentifier(component, "expected identifier in qualified name",
+			allow_operator ? &operator_kind : nullptr)) return false;
 		if (!MatchScopeResolution()) {
 			name.source_name = component;
+			name.operator_kind = operator_kind;
 			name.namespace_id = namespace_id;
 			name.owner_record_id = record_id;
 			name.owner_enum_id = enum_id;
 			name.explicitly_qualified = qualified;
 			return true;
 		}
+		if (operator_kind != OperatorKind::None)
+			return Error("operator name cannot be used as a scope qualifier", DiagnosticStage::Semantic);
 		if (enum_id) return Error("enumerator cannot be used as a scope qualifier", DiagnosticStage::Semantic);
 		NameLookup found = record_id ? LookupRecordName(component.reference(), record_id) :
 			qualified ? LookupName(component.reference(), namespace_id) : LookupName(component.reference());
@@ -743,6 +932,14 @@ NameLookup Parser::LookupRecordName(const char* name, stduint record_id) const {
 	if (found.kind != NameKind::None) return found;
 	stdint nested = FindRecord(name, record.namespace_id, record_id);
 	if (nested >= 0) return { NameKind::Record, (stduint)nested };
+	for (const RecordBase& base : record.bases) {
+		NameLookup inherited = LookupRecordName(name, base.record_id);
+		if (inherited.kind == NameKind::LookupFailure) return inherited;
+		if (inherited.kind != NameKind::None) {
+			inherited.inherited_base = true;
+			return inherited;
+		}
+	}
 	for (stduint index = 0; index < record.members.Count(); index++) {
 		const RecordMember& member = record.members.begin()[index];
 		if (!member.is_anonymous_record) continue;
@@ -1110,6 +1307,8 @@ bool Parser::ParseTypedef(stduint record_id, MemberAccess access) {
 		stduint declaration_token = position;
 		if (!ParseDeclarator(base_type, declaration) || !declaration.name.getByteCount())
 			return Error("expected typedef declarator");
+		if (declaration.operator_kind != OperatorKind::None)
+			return Error("typedef name must be an identifier", DiagnosticStage::Semantic);
 		for (stduint argument : declaration.parameter_defaults)
 			if (argument) return Error("typedef cannot specify default arguments", DiagnosticStage::Semantic);
 		if (Is("=")) return Error("typedef declaration cannot have an initializer");
@@ -1140,7 +1339,7 @@ bool Parser::ParseTypedef(stduint record_id, MemberAccess access) {
 			const FunctionType* signature = FunctionSignature(symbol.type);
 			if (!signature || !BuildFunctionLinkageName(symbol.source_name, *signature,
 				symbol.name_mangle_style, namespaces, symbol.namespace_id, records, enums,
-				function_types, symbol.owner_record_id, symbol.linkage_name, symbol.function_kind))
+				function_types, symbol.owner_record_id, symbol.linkage_name, symbol.function_kind, symbol.operator_kind))
 				return Error("unsupported unnamed record member name mangling", DiagnosticStage::Semantic);
 		}
 		// Linkage naming must not make the following typedef-names visible in the earlier class body.
@@ -1354,6 +1553,9 @@ void Parser::LeaveScope() {
 
 bool Parser::DeclareLocal(const uni::String& name, const Type& type,
 	ExpressionReference& address, stduint alignment) {
+	for (const TemplateParameterSymbol& parameter : active_template_parameters)
+		if (!StrCompare(parameter.name.reference(), name.reference()))
+			return Error("local declaration shadows a template parameter", DiagnosticStage::Semantic);
 	if (!CheckObjectType(type)) return false;
 	if (alignment && alignment < TypeAlignmentBytes(type))
 		return Error("alignb cannot reduce object alignment", DiagnosticStage::Semantic);
@@ -1437,10 +1639,11 @@ bool Parser::ParseType(Type& type, const DeclarationSpecifiers* specifiers,
 			if (++longs > 2 || shorts) return Error("conflicting integer length specifiers");
 			has_integer = true;
 		}
-		else if (Is("void") || Is("bool") || Is("char") || Is("int") || Is("float") || Is("double") || Is("para_list")) {
+		else if (Is("auto") || Is("void") || Is("bool") || Is("char") || Is("int") || Is("float") || Is("double") || Is("para_list")) {
 			if (has_base) return Error("conflicting type specifiers");
 			has_base = true;
-			if (Match("void")) type.kind = TypeKind::Void;
+			if (Match("auto")) type.kind = TypeKind::AutoReturn;
+			else if (Match("void")) type.kind = TypeKind::Void;
 			else if (Match("bool")) type.kind = TypeKind::Bool;
 			else if (Match("char")) type.integer_rank = IntegerRank::Char;
 			else if (Match("float")) type.kind = TypeKind::Float;
@@ -1668,7 +1871,7 @@ bool Parser::ParseType(Type& type, const DeclarationSpecifiers* specifiers,
 	if (token && token->kind == frontend_c_preprocessor::TokenKind::Identifier)
 		for (stduint index = 0; index < active_template_parameters.Count(); index++) {
 			const TemplateParameterSymbol& parameter = active_template_parameters.begin()[index];
-			if (StrCompare(parameter.name.reference(), token->spelling.reference())) continue;
+			if (parameter.is_value || StrCompare(parameter.name.reference(), token->spelling.reference())) continue;
 			bool prefix_const = type.is_const;
 			bool prefix_volatile = type.is_volatile;
 			position++;
@@ -1676,8 +1879,11 @@ bool Parser::ParseType(Type& type, const DeclarationSpecifiers* specifiers,
 				if (Match("const")) prefix_const = true;
 				else { position++; prefix_volatile = true; }
 			}
-			if (active_template_arguments.Count() == active_template_parameters.Count())
-				type = active_template_arguments.begin()[index];
+			if (active_template_arguments.Count() == active_template_parameters.Count()) {
+				if (parameter.is_pack)
+					return Error("type parameter pack requires an expansion", DiagnosticStage::Semantic);
+				type = active_template_arguments.begin()[index].type;
+			}
 			else {
 				type.kind = TypeKind::TemplateParameter;
 				type.template_parameter_id = parameter.id;
@@ -1710,8 +1916,8 @@ bool Parser::ParseType(Type& type, const DeclarationSpecifiers* specifiers,
 		if (ReadIdentifier(template_name, "expected template name") && Is("<")) {
 			stdint template_index = FindRecordTemplate(template_name.reference(), CurrentNamespace());
 			if (template_index >= 0) {
-				uni::Vector<Type> arguments;
-				if (!ParseTemplateTypeArguments(arguments)) return false;
+				uni::Vector<TemplateArgument> arguments;
+				if (!ParseTemplateTypeArguments(arguments, &record_templates[(stduint)template_index].parameters)) return false;
 				Type instantiated;
 				if (!InstantiateRecordTemplate((stduint)template_index, arguments, instantiated)) return false;
 				if (MatchScopeResolution()) {
@@ -1732,8 +1938,8 @@ bool Parser::ParseType(Type& type, const DeclarationSpecifiers* specifiers,
 				if (alias.namespace_id != CurrentNamespace() ||
 					StrCompare(alias.source_name.reference(), template_name.reference()) ||
 					(restrict_template_lookup && alias_index >= active_alias_template_lookup_limit)) continue;
-				uni::Vector<Type> arguments;
-				if (!ParseTemplateTypeArguments(arguments) ||
+				uni::Vector<TemplateArgument> arguments;
+				if (!ParseTemplateTypeArguments(arguments, &alias.parameters) ||
 					!ParseAliasTemplate(alias_index, arguments, type)) return false;
 				if (prefix_const) type.AddConst();
 				if (prefix_volatile) type.AddVolatile();
@@ -1755,8 +1961,8 @@ bool Parser::ParseType(Type& type, const DeclarationSpecifiers* specifiers,
 			}
 		}
 		if (template_index >= 0) {
-			uni::Vector<Type> arguments;
-			if (!ParseTemplateTypeArguments(arguments)) return false;
+			uni::Vector<TemplateArgument> arguments;
+			if (!ParseTemplateTypeArguments(arguments, &record_templates[(stduint)template_index].parameters)) return false;
 			if (arguments.Count() != record_templates[template_index].parameters.Count())
 				return Error("class template argument count does not match its parameters",
 					DiagnosticStage::Semantic);
@@ -1777,12 +1983,27 @@ bool Parser::ParseType(Type& type, const DeclarationSpecifiers* specifiers,
 			}
 			if (!namespace_match || StrCompare(alias.source_name.reference(), name.source_name.reference()) ||
 				(restrict_template_lookup && alias_index >= active_alias_template_lookup_limit)) continue;
-			uni::Vector<Type> arguments;
-			if (!ParseTemplateTypeArguments(arguments)) return false;
+			uni::Vector<TemplateArgument> arguments;
+			if (!ParseTemplateTypeArguments(arguments, &alias.parameters)) return false;
 			bool is_const = type.is_const, is_volatile = type.is_volatile;
 			if (!ParseAliasTemplate(alias_index, arguments, type)) return false;
 			if (is_const) type.AddConst();
 			if (is_volatile) type.AddVolatile();
+			return true;
+		}
+	}
+	if (!Is("<")) {
+		stdint template_index = FindRecordTemplate(name.source_name.reference(), name.namespace_id);
+		if (template_index < 0 && !name.explicitly_qualified) {
+			stduint enclosing = CurrentNamespace();
+			while (template_index < 0 && enclosing) {
+				enclosing = namespaces[enclosing].parent;
+				template_index = FindRecordTemplate(name.source_name.reference(), enclosing);
+			}
+		}
+		if (template_index >= 0) {
+			type.kind = TypeKind::Record;
+			type.deduction_template_id = (stduint)template_index + 1;
 			return true;
 		}
 	}
@@ -1821,6 +2042,7 @@ stduint Parser::InternFunctionType(const FunctionType& signature) {
 	for (stduint index = 0; index < function_types.Count(); index++) {
 		const FunctionType& previous = function_types[index];
 		if (previous.is_variadic != normalized.is_variadic ||
+			previous.is_const_member != normalized.is_const_member ||
 			previous.parameter_types.Count() != normalized.parameter_types.Count()) continue;
 		bool same = true;
 		for (stduint parameter = 0; parameter < previous.parameter_types.Count(); parameter++)
@@ -1844,7 +2066,8 @@ const FunctionType* Parser::FunctionSignature(const Type& type) const {
 }
 
 bool Parser::ParseDeclaratorLayers(uni::Vector<DeclaratorLayer>& layers,
-	uni::String& name, stduint& owner_record_id, bool allow_unnamed, unsigned depth, bool allow_initializer,
+	uni::String& name, stduint& owner_record_id, OperatorKind& operator_kind,
+	bool allow_unnamed, unsigned depth, bool allow_initializer,
 	bool allow_incomplete_array) {
 	if (depth >= 128) return Error("declarator nesting is too deep");
 	uni::Vector<DeclaratorLayer> pointers;
@@ -1871,7 +2094,7 @@ bool Parser::ParseDeclaratorLayers(uni::Vector<DeclaratorLayer>& layers,
 		grouped = !allow_unnamed || Is("*") || Is("(") || Is("&") ||
 			(Current() && Current()->kind == frontend_c_preprocessor::TokenKind::Identifier && !IsTypeStart());
 		if (grouped) {
-			if (!ParseDeclaratorLayers(layers, name, owner_record_id, allow_unnamed, depth + 1,
+			if (!ParseDeclaratorLayers(layers, name, owner_record_id, operator_kind, allow_unnamed, depth + 1,
 				false, allow_incomplete_array) ||
 				!Require(")", "expected ')' after parenthesized declarator")) return false;
 		}
@@ -1880,7 +2103,7 @@ bool Parser::ParseDeclaratorLayers(uni::Vector<DeclaratorLayer>& layers,
 	const frontend_c_preprocessor::Token* token = Current();
 	if (!grouped && token && token->kind == frontend_c_preprocessor::TokenKind::Identifier) {
 		QualifiedName qualified;
-		if (!ReadQualifiedName(qualified)) return false;
+		if (!ReadQualifiedName(qualified, true)) return false;
 		if (qualified.explicitly_qualified) {
 			if (current_method_owner || scope_begins.Count() || !qualified.owner_record_id)
 				return Error("qualified declarator requires an out-of-class member definition", DiagnosticStage::Semantic);
@@ -1888,6 +2111,7 @@ bool Parser::ParseDeclaratorLayers(uni::Vector<DeclaratorLayer>& layers,
 			current_method_owner = owner_record_id;
 		}
 		name = qualified.source_name;
+		operator_kind = qualified.operator_kind;
 	}
 	else if (!grouped && !allow_unnamed) return Error("expected declarator name");
 	while (Is("[") || Is("(")) {
@@ -1915,6 +2139,8 @@ bool Parser::ParseDeclaratorLayers(uni::Vector<DeclaratorLayer>& layers,
 			FunctionType signature;
 			if (!ParseParameters(suffix.parameter_names, suffix.parameter_types,
 				suffix.parameter_defaults, signature.is_variadic, depth + 1)) return false;
+			signature.is_const_member = Match("const");
+			if (Is("const")) return Error("duplicate member function const qualifier");
 			signature.parameter_types = suffix.parameter_types;
 			suffix.type.function_type_id = InternFunctionType(signature);
 			if (!suffix.type.function_type_id) return false;
@@ -1937,7 +2163,7 @@ bool Parser::ParseDeclarator(const Type& base_type, Declarator& declaration,
 	} declarator_scope(current_method_owner);
 	// Collect layers from the declared name outward, then apply them to the base in reverse.
 	uni::Vector<DeclaratorLayer> layers;
-	if (!ParseDeclaratorLayers(layers, declaration.name, declaration.owner_record_id, allow_unnamed, depth,
+	if (!ParseDeclaratorLayers(layers, declaration.name, declaration.owner_record_id, declaration.operator_kind, allow_unnamed, depth,
 		allow_initializer && base_type.IsRecord(), allow_incomplete_array)) return false;
 	if (layers.Count() > 128 || base_type.layers.Count() > 128 - layers.Count())
 		return Error("declared type has too many derived layers", DiagnosticStage::Semantic);
@@ -1962,6 +2188,10 @@ bool Parser::ParseDeclarator(const Type& base_type, Declarator& declaration,
 		if (layer.type.kind == TypeLayerKind::Function &&
 			(declaration.type.IsArray() || declaration.type.IsFunction()))
 			return Error("function cannot return an array or function type", DiagnosticStage::Semantic);
+		if (layer.type.kind == TypeLayerKind::Function &&
+			function_types[layer.type.function_type_id - 1].is_const_member &&
+			(index != 1 || !current_method_owner || !declaration.name.getByteCount()))
+			return Error("trailing const requires a non-static member function", DiagnosticStage::Semantic);
 		if (layer.type.kind == TypeLayerKind::Array) {
 			if (declaration.type.IsVoid() || declaration.type.IsFunction() ||
 				(declaration.type.IsArray() && !declaration.type.layers[declaration.type.layers.Count() - 1].array_count))
@@ -1980,10 +2210,25 @@ bool Parser::ParseDeclarator(const Type& base_type, Declarator& declaration,
 		declaration.parameter_types = layers[0].parameter_types;
 		declaration.parameter_defaults = layers[0].parameter_defaults;
 	}
+	if (declaration.operator_kind != OperatorKind::None &&
+		(!declaration.type.IsFunction() || !declaration.has_parameter_list))
+		return Error("operator name requires a function declarator", DiagnosticStage::Semantic);
+	if (declaration.operator_kind != OperatorKind::None &&
+		(allow_unnamed || !current_method_owner || scope_begins.Count()))
+		return Error("operator requires a non-static member function", DiagnosticStage::Semantic);
 	for (stduint index = 0; index < layers.Count(); index++)
 		for (stduint argument : layers[index].parameter_defaults)
 			if (argument && (index || !declaration.type.IsFunction() || !declaration.name.getByteCount()))
 				return Error("default arguments require a function declaration, not a function type", DiagnosticStage::Semantic);
+	if (declaration.type.deduction_template_id && !allow_unnamed) {
+		if (declaration.type.layers.Count())
+			return Error("class template argument deduction requires a plain object declarator", DiagnosticStage::Semantic);
+		Type deduced = declaration.type;
+		if (!InstantiateRecordTemplate(deduced.deduction_template_id - 1, deduced)) return false;
+		if (declaration.type.is_const) deduced.AddConst();
+		if (declaration.type.is_volatile) deduced.AddVolatile();
+		declaration.type = deduced;
+	}
 	return true;
 }
 
@@ -2003,7 +2248,22 @@ bool Parser::ParseParameters(uni::Vector<uni::String>& names,
 			Type base_type;
 			if (!ParseType(base_type)) return false;
 			Declarator declaration;
+			bool pack_expansion = Match("...");
 			if (!ParseDeclarator(base_type, declaration, true, depth)) return false;
+			if (Match("...")) {
+				if (pack_expansion) return Error("duplicate function parameter pack ellipsis");
+				pack_expansion = true;
+			}
+			if (pack_expansion) {
+				stduint id = declaration.type.template_parameter_id;
+				if (declaration.type.kind != TypeKind::TemplateParameter || !id ||
+					id > active_template_parameters.Count() || !active_template_parameters[id - 1].is_pack)
+					return Error("function parameter pack must expand a type parameter pack", DiagnosticStage::Semantic);
+				declaration.type.is_pack_expansion = true;
+			}
+			else if (declaration.type.kind == TypeKind::TemplateParameter && declaration.type.template_parameter_id &&
+				active_template_parameters[declaration.type.template_parameter_id - 1].is_pack)
+				return Error("type parameter pack requires an expansion", DiagnosticStage::Semantic);
 			for (stduint argument : declaration.parameter_defaults)
 				if (argument) return Error("default arguments are not allowed in a function parameter type", DiagnosticStage::Semantic);
 			Type type = declaration.type;
@@ -2017,7 +2277,8 @@ bool Parser::ParseParameters(uni::Vector<uni::String>& names,
 				Type referred;
 				if (!type.RemoveReference(referred) ||
 					(referred.kind != TypeKind::TemplateParameter &&
-					!(referred.IsRecord() && referred.record_id == current_method_owner) && !CheckObjectType(referred)))
+					!(referred.IsRecord() && referred.record_id == current_method_owner) &&
+					(!TypeSizeBits(referred) || !TypeAlignmentBytes(referred))))
 					return Error("reference parameter requires a complete object type",
 						DiagnosticStage::Semantic);
 			}
@@ -2044,6 +2305,7 @@ bool Parser::ParseParameters(uni::Vector<uni::String>& names,
 				return Error("not enough memory while parsing parameters");
 			stduint argument_id = 0;
 			if (Match("=")) {
+				if (pack_expansion) return Error("function parameter pack cannot have a default argument", DiagnosticStage::Semantic);
 				if (active_template_parameters.Count() &&
 					active_template_arguments.Count() != active_template_parameters.Count())
 					return Error("function template default arguments are not supported", DiagnosticStage::Semantic);
@@ -2070,6 +2332,8 @@ bool Parser::ParseParameters(uni::Vector<uni::String>& names,
 					!AnalyzeDefaultArgument(argument_id)) return false;
 			}
 			if (!defaults.Append(argument_id)) return Error("not enough memory for parameter defaults");
+			if (pack_expansion && !Is(")"))
+				return Error("function parameter packs must be last in this parameter list", DiagnosticStage::Semantic);
 			if (Is("...")) continue;
 			if (!Match(",")) break;
 		}
@@ -2083,6 +2347,9 @@ bool Parser::RegisterDefaultArguments(Declarator& declaration, stduint symbol_in
 	if (declaration.default_binding) return true;
 	const FunctionType* signature = FunctionSignature(declaration.type);
 	if (!signature) return Error("invalid default argument signature", DiagnosticStage::Semantic);
+	if (declaration.operator_kind != OperatorKind::None)
+		for (stduint argument : declaration.parameter_defaults)
+			if (argument) return Error("operator cannot have a default argument", DiagnosticStage::Semantic);
 	stduint scope = symbols[symbol_index].owner_record_id || !scope_begins.Count() ?
 		0 : scope_begins[scope_begins.Count() - 1].identity;
 	stduint binding_id = 0;
@@ -2144,18 +2411,38 @@ bool Parser::HasDefaultArguments(stduint symbol_index, stduint supplied, bool na
 
 bool Parser::AddSymbol(const uni::String& name, const Type& type,
 	stduint& symbol_index, bool namespace_visible,
-	const DeclarationSpecifiers& specifiers, FunctionKind function_kind) {
+	const DeclarationSpecifiers& specifiers, FunctionKind function_kind, OperatorKind operator_kind) {
 	if (specifiers.alignment)
 		return Error("alignb requires an object or record definition", DiagnosticStage::Semantic);
+	if ((specifiers.is_virtual || specifiers.is_override || specifiers.is_final ||
+		specifiers.is_pure_virtual) && !current_method_owner)
+		return Error("virtual function specifiers require a member function", DiagnosticStage::Semantic);
+	if ((specifiers.is_virtual || specifiers.is_pure_virtual) && specifiers.is_static)
+		return Error("virtual cannot be combined with static", DiagnosticStage::Semantic);
+	if (specifiers.is_pure_virtual && specifiers.is_deleted)
+		return Error("pure virtual function cannot be deleted", DiagnosticStage::Semantic);
 	if (current_method_owner && LookupRecordName(name.reference(), current_method_owner).kind == NameKind::RecordTypeAlias)
 		return Error("member function conflicts with a class type alias", DiagnosticStage::Semantic);
 	Type return_type;
 	const FunctionType* signature = FunctionSignature(type);
 	if (!signature || !type.RemoveFunction(return_type)) return Error("invalid function type", DiagnosticStage::Semantic);
+	if (operator_kind != OperatorKind::None) {
+		if (!current_method_owner || specifiers.is_static)
+			return Error("operator requires a non-static member function", DiagnosticStage::Semantic);
+		stduint arity = signature->parameter_types.Count();
+		bool valid_arity = false;
+		for (const OperatorDefinition& definition : operator_definitions)
+			if (definition.kind == operator_kind)
+				valid_arity = (arity == 0 && definition.unary_encoding) || (arity == 1 && definition.binary_encoding);
+		if (!valid_arity || signature->is_variadic)
+			return Error("invalid operator parameter count or variadic declaration", DiagnosticStage::Semantic);
+	}
+	if (signature->is_const_member && (!current_method_owner || specifiers.is_static))
+		return Error("trailing const requires a non-static member function", DiagnosticStage::Semantic);
 	const uni::Vector<Type>& parameter_types = signature->parameter_types;
-	if (return_type.IsRecord() && !specifiers.is_deleted)
-		return Error("record return values are not supported", DiagnosticStage::Semantic);
-	if (return_type.IsVaList()) return Error("para_list cannot be returned by value", DiagnosticStage::Semantic);
+	if (return_type.IsRecord() && !specifiers.is_deleted && records[return_type.record_id - 1].complete &&
+		!CheckTrivialRecordCopy(return_type)) return false;
+	if (return_type.IsVaList() && !specifiers.is_deleted) return Error("para_list cannot be returned by value", DiagnosticStage::Semantic);
 	for (const Type& type : parameter_types)
 		if (type.IsRecord() && !type.IsReference() && !specifiers.is_deleted)
 			return Error("record parameters are not supported", DiagnosticStage::Semantic);
@@ -2201,6 +2488,19 @@ bool Parser::AddSymbol(const uni::String& name, const Type& type,
 				return Error("conflicting constexpr function declaration", DiagnosticStage::Semantic);
 			if (namespace_visible) previous.namespace_visible = true;
 			previous.is_inline = previous.is_inline || specifiers.is_inline || specifiers.is_constexpr;
+			previous.is_virtual = previous.is_virtual || specifiers.is_virtual || specifiers.is_override;
+			previous.is_pure_virtual = previous.is_pure_virtual || specifiers.is_pure_virtual;
+			previous.is_override = previous.is_override || specifiers.is_override;
+			previous.is_final = previous.is_final || specifiers.is_final;
+			symbol_index = index - 1;
+			return true;
+		}
+		Type previous_return, current_return;
+		if (previous.has_deduced_auto_return && previous.type.RemoveFunction(previous_return) &&
+			type.RemoveFunction(current_return) && current_return.kind == TypeKind::AutoReturn &&
+			previous.type.layers.begin()[previous.type.layers.Count() - 1].function_type_id ==
+				type.layers.begin()[type.layers.Count() - 1].function_type_id) {
+			if (namespace_visible) previous.namespace_visible = true;
 			symbol_index = index - 1;
 			return true;
 		}
@@ -2208,13 +2508,14 @@ bool Parser::AddSymbol(const uni::String& name, const Type& type,
 		if (previous_signature && previous.type.layers.begin()[previous.type.layers.Count() - 1].function_type_id ==
 			type.layers.begin()[type.layers.Count() - 1].function_type_id)
 			return Error("function declarations differ only in return type", DiagnosticStage::Semantic);
-		if ((current_method_owner && function_kind != FunctionKind::Constructor) || linkage == LanguageLinkage::C ||
+		if (linkage == LanguageLinkage::C ||
 			previous.language_linkage == LanguageLinkage::C)
 			return Error("conflicting function declaration", DiagnosticStage::Semantic);
 	}
 
 	FunctionSymbol symbol;
 	symbol.source_name = name;
+	symbol.operator_kind = operator_kind;
 	symbol.language_linkage = linkage;
 	symbol.name_mangle_style = current_method_owner ? NameMangleStyle::Itanium :
 		linkage == LanguageLinkage::C ?
@@ -2230,6 +2531,10 @@ bool Parser::AddSymbol(const uni::String& name, const Type& type,
 	symbol.is_static_member = specifiers.is_static && current_method_owner;
 	symbol.is_inline = specifiers.is_inline || specifiers.is_constexpr || specifiers.is_deleted;
 	symbol.is_constexpr = specifiers.is_constexpr;
+	symbol.is_virtual = specifiers.is_virtual || specifiers.is_override || specifiers.is_pure_virtual;
+	symbol.is_pure_virtual = specifiers.is_pure_virtual;
+	symbol.is_override = specifiers.is_override;
+	symbol.is_final = specifiers.is_final;
 	if (!namespace_id && !current_method_owner && !StrCompare(name.reference(), "main")) {
 		if (symbol.is_constexpr) return Error("main cannot be constexpr", DiagnosticStage::Semantic);
 		if (symbol.is_deleted) return Error("main cannot be deleted", DiagnosticStage::Semantic);
@@ -2242,7 +2547,7 @@ bool Parser::AddSymbol(const uni::String& name, const Type& type,
 	if (!BuildFunctionLinkageName(symbol.source_name, *signature,
 		symbol.name_mangle_style, namespaces, symbol.namespace_id,
 		records, enums, function_types, symbol.owner_record_id,
-		symbol.linkage_name, function_kind))
+		symbol.linkage_name, function_kind, operator_kind))
 		return Error("unsupported function name mangling",
 			DiagnosticStage::Semantic);
 	for (const FunctionSymbol& previous_symbol : symbols)
@@ -2263,6 +2568,17 @@ bool Parser::AddSymbol(const uni::String& name, const Type& type,
 	return true;
 }
 
+bool Parser::BuildVTableName(stduint record_id, uni::String& name) {
+	if (!record_id || record_id > records.Count()) return false;
+	Type type;
+	type.kind = TypeKind::Record;
+	type.record_id = record_id;
+	name = "_ZTV";
+	uni::Vector<uni::String> substitutions;
+	return AppendItaniumType(type, records, enums, namespaces, function_types,
+		name, &substitutions);
+}
+
 bool Parser::AddObject(const uni::String& name, const Type& type,
 	stdsint initializer, const uni::String& initializer_symbol,
 	stduint& object_index, stdsint initializer_high,
@@ -2270,6 +2586,15 @@ bool Parser::AddObject(const uni::String& name, const Type& type,
 	if (type.IsVoid() || type.IsFunction())
 		return Error("object declaration requires an object type", DiagnosticStage::Semantic);
 	if (!specifiers.is_extern && !CheckObjectType(type)) return false;
+	if (!specifiers.is_extern && !CheckObjectMaterialization(type)) return false;
+	if (!specifiers.is_extern) {
+		Type materialized = type;
+		while (materialized.IsArray())
+			if (!materialized.RemoveArray(materialized)) return false;
+		if (materialized.IsRecord() && records[materialized.record_id - 1].has_virtual_functions)
+			return Error("namespace-scope polymorphic objects are not supported yet",
+				DiagnosticStage::Semantic);
+	}
 	if (type.IsReference())
 		return Error("namespace-scope references are not supported",
 			DiagnosticStage::Semantic);
@@ -2403,6 +2728,7 @@ bool Parser::ParseFunction(const Declarator& declaration) {
 	const uni::String& name = declaration.name;
 	Type return_type;
 	if (!type.RemoveFunction(return_type)) return Error("expected a function type");
+	bool deduced_auto_return = return_type.kind == TypeKind::AutoReturn;
 	DeclarationSpecifiers specifiers = declaration.specifiers;
 	if (Match("=")) {
 		if (!Require("delete", "expected delete after '=' in function definition")) return false;
@@ -2411,6 +2737,8 @@ bool Parser::ParseFunction(const Declarator& declaration) {
 	}
 	bool definition = Is("{") || (declaration.function_kind == FunctionKind::Constructor && Is(":"));
 	if (!definition && !Is(";") && !Is(",")) return Error("expected ';', ',' or function body");
+	if (deduced_auto_return && !definition && !specifiers.is_deleted)
+		return Error("auto return type requires a function definition", DiagnosticStage::Semantic);
 	if (definition) {
 		if (!declaration.has_parameter_list)
 			return Error("function definition requires an explicit parameter list");
@@ -2421,7 +2749,7 @@ bool Parser::ParseFunction(const Declarator& declaration) {
 	if (active_template_instance_symbol != stduint(-1))
 		symbol_index = active_template_instance_symbol;
 	else if (!AddSymbol(name, type, symbol_index, true,
-		specifiers, declaration.function_kind)) return false;
+		specifiers, declaration.function_kind, declaration.operator_kind)) return false;
 	if (symbol_index >= symbols.Count() || !symbols[symbol_index].type.IsSame(type))
 		return Error("invalid instantiated function signature", DiagnosticStage::Semantic);
 	Declarator registered = declaration;
@@ -2431,18 +2759,27 @@ bool Parser::ParseFunction(const Declarator& declaration) {
 	struct FunctionExpressionContext {
 		bool& default_context;
 		bool& unevaluated_context;
+		bool& auto_context;
+		bool& deduction_context;
 		bool saved_default;
 		bool saved_unevaluated;
-		FunctionExpressionContext(bool& defaults, bool& unevaluated) :
+		bool saved_auto;
+		bool saved_deduction;
+		FunctionExpressionContext(bool& defaults, bool& unevaluated, bool& automatic, bool& deduction) :
 			default_context(defaults), unevaluated_context(unevaluated),
-			saved_default(defaults), saved_unevaluated(unevaluated) {
+			auto_context(automatic), deduction_context(deduction),
+			saved_default(defaults), saved_unevaluated(unevaluated),
+			saved_auto(automatic), saved_deduction(deduction) {
 			default_context = unevaluated_context = false;
 		}
 		~FunctionExpressionContext() {
 			default_context = saved_default;
 			unevaluated_context = saved_unevaluated;
+			auto_context = saved_auto;
+			deduction_context = saved_deduction;
 		}
-	} expression_context(analyzing_default_argument, unevaluated_operand);
+	} expression_context(analyzing_default_argument, unevaluated_operand,
+		current_function_auto_return, current_auto_return_deduced);
 	if (symbols[symbol_index].is_deleted)
 		return Error("cannot define a deleted function", DiagnosticStage::Semantic);
 	if (symbols[symbol_index].is_defined)
@@ -2452,6 +2789,8 @@ bool Parser::ParseFunction(const Declarator& declaration) {
 	function.symbol_index = symbol_index;
 	loop_depth = 0;
 	current_return_type = return_type;
+	current_function_auto_return = deduced_auto_return;
+	current_auto_return_deduced = false;
 	active_method_owner = symbols[symbol_index].owner_record_id;
 	active_method_is_static = symbols[symbol_index].is_static_member;
 	locals.Clear();
@@ -2473,6 +2812,7 @@ bool Parser::ParseFunction(const Declarator& declaration) {
 		Type this_type;
 		this_type.kind = TypeKind::Record;
 		this_type.record_id = active_method_owner;
+		if (FunctionSignature(symbols[symbol_index].type)->is_const_member) this_type.AddConst();
 		if (!this_type.AddPointer()) return Error("not enough memory while forming this type");
 		function.parameters[0].source_type = this_type;
 		uni::String this_name = "this";
@@ -2494,6 +2834,18 @@ bool Parser::ParseFunction(const Declarator& declaration) {
 	if (declaration.function_kind == FunctionKind::Constructor &&
 		!ParseConstructorInitializers(active_method_owner)) return false;
 	if (!ParseBlock(false)) return false;
+	if (deduced_auto_return) {
+		if (!current_auto_return_deduced)
+			return Error("auto return type cannot be deduced without a return value", DiagnosticStage::Semantic);
+		Type resolved_type = current_return_type;
+		TypeLayer function_layer = type.layers.begin()[type.layers.Count() - 1];
+		if (!resolved_type.layers.Append(function_layer))
+			return Error("not enough memory while completing auto return type", DiagnosticStage::Semantic);
+		if (!symbols[symbol_index].type.IsSame(resolved_type)) {
+			symbols[symbol_index].type = resolved_type;
+			symbols[symbol_index].has_deduced_auto_return = true;
+		}
+	}
 	LeaveScope();
 	function.value_count = next_value;
 	if (!analyzed_functions.Append(function))
@@ -2506,8 +2858,22 @@ bool Parser::ParseFunction(const Declarator& declaration) {
 
 bool Parser::ParseGlobalObject(const Declarator& declaration) {
 	Type type = declaration.type;
+	Value inferred_value;
+	ConstantValue inferred_constant;
+	bool inferred = type.kind == TypeKind::AutoReturn;
+	if (inferred) {
+		if (type.layers.Count()) return Error("auto object deduction currently requires a plain declarator", DiagnosticStage::Semantic);
+		if (!Match("=")) return Error("auto object requires an expression initializer", DiagnosticStage::Semantic);
+		if (!ParseConstantInitializer(type, inferred_value, inferred_constant, true, false, false, true,
+			false, !declaration.specifiers.is_constexpr)) return false;
+		Type resolved = inferred_value.type;
+		resolved.RemoveTopLevelCV();
+		if (type.IsConst()) resolved.AddConst();
+		if (type.IsVolatile()) resolved.AddVolatile();
+		type = resolved;
+	}
 	if (!ApplyConstexprObject(type, declaration.specifiers)) return false;
-	bool declaration_only = declaration.specifiers.is_extern && !Is("=") && !Is("{") && !Is("(");
+	bool declaration_only = !inferred && declaration.specifiers.is_extern && !Is("=") && !Is("{") && !Is("(");
 	if (declaration_only && declaration.specifiers.is_constexpr)
 		return Error("constexpr object requires an initializer", DiagnosticStage::Semantic);
 	const uni::String& current_name = declaration.name;
@@ -2527,11 +2893,22 @@ bool Parser::ParseGlobalObject(const Declarator& declaration) {
 	uni::String initializer_symbol;
 	uni::Vector<clover::GlobalInitializerFragment> initializer_fragments;
 	ConstantValue constexpr_value;
-	bool has_initializer = Match("=");
+	if (inferred) {
+		constexpr_value = inferred_constant;
+		if (type.IsRecord()) {
+			if (!AppendConstantAggregateFragments(constexpr_value, initializer_fragments)) return false;
+		}
+		else {
+			initializer = (stdsint)constexpr_value.bits;
+			initializer_high = (stdsint)constexpr_value.high_bits;
+			initializer_symbol = constexpr_value.symbol;
+		}
+	}
+	bool has_initializer = inferred || Match("=");
 	if (type.IsArray() && has_initializer && !Is("{"))
 		return Error("array initialization is not supported yet",
 			DiagnosticStage::Semantic);
-	if (type.IsRecord() || type.IsArray()) {
+	if (!inferred && (type.IsRecord() || type.IsArray())) {
 		bool list_initializer = Is("{") || Is("(");
 		if (list_initializer || has_initializer ||
 			RequiresConstruction(type)) {
@@ -2563,7 +2940,7 @@ bool Parser::ParseGlobalObject(const Declarator& declaration) {
 		else if (type.IsConst())
 			return Error("const object requires an initializer", DiagnosticStage::Semantic);
 	}
-	else if (has_initializer) {
+	else if (!inferred && has_initializer) {
 		Value value;
 		if (!ParseConstantInitializer(type, value, constexpr_value, true, false, false, false,
 			false, !declaration.specifiers.is_constexpr)) return false;
@@ -2571,7 +2948,7 @@ bool Parser::ParseGlobalObject(const Declarator& declaration) {
 		initializer_high = (stdsint)constexpr_value.high_bits;
 		initializer_symbol = constexpr_value.symbol;
 	}
-	else if (type.IsConst() && !type.IsRecord())
+	else if (!inferred && type.IsConst() && !type.IsRecord())
 		return Error("const object requires an initializer", DiagnosticStage::Semantic);
 	analyzed_globals[object_index].initializer = initializer;
 	analyzed_globals[object_index].initializer_high = initializer_high;
@@ -2595,23 +2972,27 @@ bool Parser::ParseGlobalObject(const Declarator& declaration) {
 
 bool Parser::ParseNamespace() {
 	if (!Require("namespace", "expected namespace declaration")) return false;
-	uni::String name;
-	if (!ReadIdentifier(name, "expected namespace name") ||
-		!Require("{", "expected '{' after namespace name")) return false;
-	if (!EnterNamespace(name)) return false;
-	while (!Is("}")) {
-		if (!Current()) {
-			LeaveNamespace();
-			return Error("expected '}' after namespace body");
+	uni::Vector<uni::String> names;
+	do {
+		uni::String name;
+		if (!ReadIdentifier(name, "expected namespace name")) return false;
+		if (!names.Append(name)) return Error("not enough memory while parsing namespace path");
+	} while (MatchScopeResolution());
+	if (!Require("{", "expected '{' after namespace name")) return false;
+	stduint parent_depth = namespace_stack.Count();
+	// C++17 [namespace.def]: A::B::C defines or reopens one namespace at each level.
+	bool parsed = [&]() {
+		for (const uni::String& name : names)
+			if (!EnterNamespace(name)) return false;
+		while (!Is("}")) {
+			if (!Current()) return Error("expected '}' after namespace body");
+			if (!ParseExternalDeclaration()) return false;
 		}
-		if (!ParseExternalDeclaration()) {
-			LeaveNamespace();
-			return false;
-		}
-	}
-	position++;
-	LeaveNamespace();
-	return true;
+		position++;
+		return true;
+	}();
+	while (namespace_stack.Count() > parent_depth) LeaveNamespace();
+	return parsed;
 }
 
 bool Parser::ParseFunctionTemplate() {
@@ -2623,11 +3004,22 @@ bool Parser::ParseFunctionTemplate() {
 	active_template_parameters.Clear();
 	active_template_arguments.Clear();
 	for (;;) {
-		if (!Match("class") && !Match("typename"))
-			return Error("function template parameters must be types",
-				DiagnosticStage::Semantic);
 		TemplateParameterSymbol parameter;
-		if (!ReadIdentifier(parameter.name, "expected template parameter name")) return false;
+		parameter.is_value = !Match("class") && !Match("typename");
+		if (parameter.is_value) {
+			Type base;
+			Declarator declaration;
+			if (!ParseType(base) || !ParseDeclarator(base, declaration, false)) return false;
+			parameter.name = declaration.name;
+			parameter.type = declaration.type;
+			parameter.type.RemoveTopLevelCV();
+			if (!parameter.type.IsInteger() && parameter.type.kind != TypeKind::TemplateParameter)
+				return Error("non-type template parameter requires an integer or enum type", DiagnosticStage::Semantic);
+		}
+		else {
+			parameter.is_pack = Match("...");
+			if (!ReadIdentifier(parameter.name, "expected template parameter name")) return false;
+		}
 		for (const TemplateParameterSymbol& previous : active_template_parameters)
 			if (!StrCompare(previous.name.reference(), parameter.name.reference()))
 				return Error("duplicate function template parameter",
@@ -2637,9 +3029,14 @@ bool Parser::ParseFunctionTemplate() {
 			return Error("not enough memory while declaring template parameter",
 				DiagnosticStage::Semantic);
 		if (!Match(",")) break;
+		if (parameter.is_pack)
+			return Error("type parameter packs must be last in this template parameter list", DiagnosticStage::Semantic);
 	}
-	if (!Require(">", "expected '>' after function template parameters")) return false;
+	if (!MatchTemplateClose()) return Error("expected '>' after template parameters");
 	if (Is("class") || Is("struct") || Is("union")) {
+		for (const TemplateParameterSymbol& parameter : active_template_parameters)
+			if (parameter.is_pack)
+				return Error("class template type packs are not supported", DiagnosticStage::Semantic);
 		if (current_linkage != LanguageLinkage::Cpp || current_method_owner || scope_begins.Count())
 			return Error("class templates require C++ namespace scope", DiagnosticStage::Semantic);
 		RecordTemplateSymbol record_template;
@@ -2652,10 +3049,13 @@ bool Parser::ParseFunctionTemplate() {
 		uni::String name;
 		if (!ReadIdentifier(name, "expected class template name")) return false;
 		bool partial_specialization = Is("<");
-		uni::Vector<Type> argument_patterns;
-		if (partial_specialization && !ParseTemplateTypeArguments(argument_patterns)) return false;
-		if (!Require("{", "expected '{' after class template name")) return false;
+		uni::Vector<TemplateArgument> argument_patterns;
 		stdint previous_template = FindRecordTemplate(name.reference(), CurrentNamespace());
+		if (partial_specialization && previous_template < 0)
+			return Error("class template partial specialization requires a declared primary template", DiagnosticStage::Semantic);
+		if (partial_specialization && !ParseTemplateTypeArguments(argument_patterns,
+			&record_templates[(stduint)previous_template].parameters)) return false;
+		if (!Require("{", "expected '{' after class template name")) return false;
 		if (partial_specialization) {
 			if (previous_template < 0)
 				return Error("class template partial specialization requires a declared primary template",
@@ -2713,8 +3113,21 @@ bool Parser::ParseFunctionTemplate() {
 				if (!specialization.parameters.Append(parameter))
 					return Error("not enough memory while recording partial specialization parameters",
 						DiagnosticStage::Semantic);
+			uni::Vector<TemplateArgument> self_arguments;
+			if (!MatchRecordTemplatePattern(specialization, specialization.argument_patterns, self_arguments))
+				return Error("partial specialization has a template parameter that cannot be deduced", DiagnosticStage::Semantic);
+			bool primary_pattern = specialization.argument_patterns.Count() == specialization.parameters.Count();
+			for (stduint index = 0; primary_pattern && index < specialization.argument_patterns.Count(); index++) {
+				const TemplateArgument& argument = specialization.argument_patterns[index];
+				primary_pattern = argument.is_value ? argument.parameter_id == index + 1 :
+					argument.type.kind == TypeKind::TemplateParameter &&
+					argument.type.template_parameter_id == index + 1 && !argument.type.layers.Count() &&
+					!argument.type.is_const && !argument.type.is_volatile;
+			}
+			if (primary_pattern)
+				return Error("partial specialization must specialize the primary template", DiagnosticStage::Semantic);
 			for (const RecordTemplateInstance& instance : primary.instances) {
-				uni::Vector<Type> deduced;
+				uni::Vector<TemplateArgument> deduced;
 				if (MatchRecordTemplatePattern(specialization, instance.arguments, deduced))
 					return Error("class template partial specialization follows a matching instantiation",
 						DiagnosticStage::Semantic);
@@ -2750,6 +3163,9 @@ bool Parser::ParseFunctionTemplate() {
 		return true;
 	}
 	if (Is("using")) {
+		for (const TemplateParameterSymbol& parameter : active_template_parameters)
+			if (parameter.is_pack)
+				return Error("alias template type packs are not supported", DiagnosticStage::Semantic);
 		if (scope_begins.Count())
 			return Error("alias templates require namespace scope", DiagnosticStage::Semantic);
 		position++;
@@ -2792,6 +3208,84 @@ bool Parser::ParseFunctionTemplate() {
 		active_template_parameters.Clear();
 		active_template_arguments.Clear();
 		return true;
+	}
+	stduint guide_begin = position;
+	if (Current() && Current()->kind == frontend_c_preprocessor::TokenKind::Identifier) {
+		uni::String guide_name = Current()->spelling;
+		stdint target_index = FindRecordTemplate(guide_name.reference(), CurrentNamespace());
+		position++;
+		bool guide_declaration = target_index >= 0 && Is("(");
+		position = guide_begin;
+		if (guide_declaration) {
+			DeductionGuideSymbol guide;
+			guide.target_template_id = (stduint)target_index + 1;
+			guide.pattern.source_name = guide_name;
+			guide.pattern.namespace_id = CurrentNamespace();
+			guide.pattern.parameters = active_template_parameters;
+			guide.pattern.declaration.name = guide_name;
+			position++;
+			bool variadic = false;
+			if (!ParseParameters(guide.pattern.declaration.parameter_names,
+				guide.pattern.declaration.parameter_types, guide.pattern.declaration.parameter_defaults,
+				variadic, 0) || !Require("->", "expected '->' in deduction guide")) return false;
+			for (stduint argument : guide.pattern.declaration.parameter_defaults)
+				if (argument) return Error("deduction guide defaults are not supported", DiagnosticStage::Semantic);
+			FunctionType signature;
+			signature.parameter_types = guide.pattern.declaration.parameter_types;
+			signature.is_variadic = variadic;
+			TypeLayer function_layer;
+			function_layer.kind = TypeLayerKind::Function;
+			function_layer.function_type_id = InternFunctionType(signature);
+			guide.pattern.declaration.type.kind = TypeKind::Void;
+			if (!function_layer.function_type_id || !guide.pattern.declaration.type.layers.Append(function_layer))
+				return Error("not enough memory for deduction guide signature", DiagnosticStage::Semantic);
+			guide.result.rhs_begin = position;
+			QualifiedName result_name;
+			if (!ReadQualifiedName(result_name) || !Is("<"))
+				return Error("deduction guide must return a class template specialization", DiagnosticStage::Semantic);
+			if (result_name.namespace_id != CurrentNamespace() ||
+				StrCompare(result_name.source_name.reference(), guide_name.reference()))
+				return Error("deduction guide must return a specialization of its own class template", DiagnosticStage::Semantic);
+			// C++17 [temp.deduct.guide]: retain the dependent result type for substitution, never as a function symbol.
+			stduint angle_depth = 0;
+			do {
+				if (Is("<")) { angle_depth++; position++; }
+				else if (Is(">")) { angle_depth--; position++; }
+				else if (Is(">>")) {
+					if (angle_depth < 2) return Error("unexpected '>>' in deduction guide result");
+					angle_depth -= 2; position++;
+				}
+				else if (Is("(") || Is("[")) {
+					if (!SkipBalancedGroup()) return false;
+				}
+				else if (!Current() || Is(";") || Is("{") || Is("}"))
+					return Error("expected '>' after deduction guide result");
+				else position++;
+			} while (angle_depth);
+			guide.result.rhs_end = position;
+			if (!Require(";", "expected ';' after deduction guide")) return false;
+			guide.result.namespace_id = CurrentNamespace();
+			guide.result.parameters = active_template_parameters;
+			guide.result.declaration_token = guide_begin;
+			guide.result.visible_symbol_count = symbols.Count();
+			guide.result.visible_object_count = objects.Count();
+			guide.result.visible_template_count = function_templates.Count();
+			guide.result.visible_record_template_count = record_templates.Count();
+			guide.result.visible_alias_count = type_aliases.Count();
+			guide.result.visible_alias_template_count = alias_templates.Count();
+			guide.result.visible_record_count = records.Count();
+			guide.result.visible_namespace_count = namespaces.Count();
+			guide.result.visible_using_count = using_directives.Count();
+			for (const DeductionGuideSymbol& previous : deduction_guides)
+				if (previous.target_template_id == guide.target_template_id &&
+					previous.pattern.declaration.type.IsSame(guide.pattern.declaration.type))
+					return Error("duplicate deduction guide", DiagnosticStage::Semantic);
+			if (!deduction_guides.Append(guide))
+				return Error("not enough memory while recording deduction guide", DiagnosticStage::Semantic);
+			active_template_parameters.Clear();
+			active_template_arguments.Clear();
+			return true;
+		}
 	}
 	DeclarationSpecifiers specifiers;
 	if (!ParseDeclarationSpecifiers(specifiers)) return false;
@@ -2843,6 +3337,7 @@ bool Parser::ParseFunctionTemplate() {
 	function_template.visible_symbol_count = symbols.Count();
 	function_template.visible_object_count = objects.Count();
 	function_template.visible_template_count = function_templates.Count();
+	function_template.visible_record_template_count = record_templates.Count();
 	function_template.visible_alias_count = type_aliases.Count();
 	function_template.visible_alias_template_count = alias_templates.Count();
 	function_template.visible_record_count = records.Count();
@@ -2868,7 +3363,7 @@ bool Parser::ParseFunctionTemplate() {
 }
 
 bool Parser::InstantiateRecordTemplate(stduint template_index,
-	const uni::Vector<Type>& arguments, Type& type) {
+	const uni::Vector<TemplateArgument>& arguments, Type& type) {
 	if (template_index >= record_templates.Count())
 		return Error("invalid class template identity", DiagnosticStage::Semantic);
 	RecordTemplateSymbol record_template = record_templates.begin()[template_index];
@@ -2897,7 +3392,7 @@ bool Parser::InstantiateRecordTemplate(stduint template_index,
 		const RecordTemplateSpecialization& specialization =
 			record_template.specializations.begin()[index];
 		if (specialization.declaration_token >= use_token) continue;
-		uni::Vector<Type> deduced;
+		uni::Vector<TemplateArgument> deduced;
 		if (MatchRecordTemplatePattern(specialization, arguments, deduced) &&
 			!viable_specializations.Append(index))
 			return Error("not enough memory while selecting class template specialization",
@@ -2932,7 +3427,7 @@ bool Parser::InstantiateRecordTemplate(stduint template_index,
 	else if (viable_specializations.Count())
 		selected_specialization = viable_specializations.begin()[0] + 1;
 
-	uni::Vector<Type> selected_arguments;
+	uni::Vector<TemplateArgument> selected_arguments;
 	stduint selected_body_token = record_template.body_token;
 	stduint selected_symbol_count = record_template.visible_symbol_count;
 	stduint selected_object_count = record_template.visible_object_count;
@@ -2969,13 +3464,13 @@ bool Parser::InstantiateRecordTemplate(stduint template_index,
 	record.namespace_id = record_template.namespace_id;
 	record.kind = record_template.kind;
 	record.is_template_instance = true;
-	for (const Type& argument : arguments)
+	for (const TemplateArgument& argument : arguments)
 		if (!record.template_arguments.Append(argument))
 			return Error("not enough memory while recording class template arguments",
 				DiagnosticStage::Semantic);
 	if (!BuildRecordName(record)) return false;
 	record.ir_name << 'I';
-	for (const Type& argument : arguments)
+	for (const TemplateArgument& argument : arguments)
 		if (!AppendItaniumType(argument, records, enums, namespaces, function_types,
 			record.ir_name, nullptr))
 			return Error("unsupported class template argument type", DiagnosticStage::Semantic);
@@ -2989,7 +3484,7 @@ bool Parser::InstantiateRecordTemplate(stduint template_index,
 	stduint instance_slot = record_templates[template_index].instances.Count();
 	instance.specialization_index = selected_specialization;
 	instance.instantiating = true;
-	for (const Type& argument : arguments)
+	for (const TemplateArgument& argument : arguments)
 		if (!instance.arguments.Append(argument))
 			return Error("not enough memory while caching class template instance",
 				DiagnosticStage::Semantic);
@@ -3004,9 +3499,11 @@ bool Parser::InstantiateRecordTemplate(stduint template_index,
 	uni::Vector<UsingDirective> saved_using_directives = using_directives;
 	uni::Vector<stduint> saved_namespaces = namespace_stack;
 	uni::Vector<TemplateParameterSymbol> saved_template_parameters = active_template_parameters;
-	uni::Vector<Type> saved_template_arguments = active_template_arguments;
+	uni::Vector<TemplateArgument> saved_template_arguments = active_template_arguments;
 	unsigned saved_next_value = next_value, saved_loop_depth = loop_depth;
 	stduint saved_block = current_block, saved_position = position;
+	stduint saved_pending_closers = pending_template_closers;
+	bool saved_template_argument = parsing_template_argument;
 	stduint saved_method_owner = active_method_owner, saved_current_method_owner = current_method_owner;
 	stduint saved_template_limit = active_template_lookup_limit;
 	stduint saved_record_template_limit = active_record_template_lookup_limit;
@@ -3046,6 +3543,8 @@ bool Parser::InstantiateRecordTemplate(stduint template_index,
 	scope_begins.Clear();
 	locals.Clear();
 	position = selected_body_token + 1;
+	pending_template_closers = 0;
+	parsing_template_argument = false;
 	records[instance_record - 1].being_defined = true;
 	if (ok) ok = ParseRecordMembers(instance_record);
 	if (ok) ok = LayoutRecord(instance_record);
@@ -3074,6 +3573,8 @@ bool Parser::InstantiateRecordTemplate(stduint template_index,
 	loop_depth = saved_loop_depth;
 	current_block = saved_block;
 	position = saved_position;
+	pending_template_closers = saved_pending_closers;
+	parsing_template_argument = saved_template_argument;
 	active_method_owner = saved_method_owner;
 	current_method_owner = saved_current_method_owner;
 	active_template_lookup_limit = saved_template_limit;
@@ -3208,7 +3709,8 @@ bool Parser::ParseExternalDeclaration(bool implicit_extern) {
 			bool declared = false;
 			for (const FunctionSymbol& symbol : symbols)
 				if (symbol.owner_record_id == declaration.owner_record_id &&
-					!StrCompare(symbol.source_name.reference(), declaration.name.reference())) declared = true;
+					!StrCompare(symbol.source_name.reference(), declaration.name.reference()) &&
+					symbol.type.IsSame(declaration.type)) declared = true;
 			if (!declared) return Error("out-of-class member requires a matching declaration", DiagnosticStage::Semantic);
 			stduint previous_owner = current_method_owner;
 			current_method_owner = declaration.owner_record_id;
@@ -3245,7 +3747,11 @@ bool Parser::ParseTranslationUnit() {
 	NamespaceSymbol global;
 	if (!namespaces.Append(global) || !namespace_stack.Append(0))
 		return Error("not enough memory while starting translation unit", DiagnosticStage::Semantic);
-	while (Current()) if (!ParseExternalDeclaration()) return false;
+	while (Current()) {
+		if (!ParseExternalDeclaration())
+			return failed ? false : Error("C++ declaration analysis failed without a diagnostic",
+				DiagnosticStage::Parser);
+	}
 	analysis_complete = !failed;
 	return analysis_complete;
 }
@@ -3265,6 +3771,8 @@ bool Parser::Lower() {
 			if (emitted_records[index]) continue;
 			remaining = true;
 			bool ready = true;
+			for (const RecordBase& base : records.begin()[index].bases)
+				if (!emitted_records[base.record_id - 1]) ready = false;
 			for (const RecordMember& member : records.begin()[index].members) {
 				Type type = member.type;
 				while (type.IsArray()) type.RemoveArray(type);
@@ -3278,6 +3786,8 @@ bool Parser::Lower() {
 		if (!remaining) break;
 		if (!progress) return Error("record layouts contain an incomplete value dependency", DiagnosticStage::Lowering);
 	}
+	for (stduint index = 0; index < records.Count(); index++)
+		if (records[index].complete && !AppendCloverVTable(index + 1)) return false;
 	for (stduint index = 0; index < analyzed_globals.Count(); index++) {
 		ObjectSymbol& symbol = objects[index];
 		const AnalyzedGlobal& initializer = analyzed_globals.begin()[index];
@@ -3355,8 +3865,8 @@ bool Parser::Lower() {
 					owner.record_id = record.owner_record_id;
 					if (!pending_types.Append(owner)) return Error("not enough memory while checking enclosing record linkage");
 				}
-				for (const Type& argument : record.template_arguments)
-					if (!pending_types.Append(argument)) return Error("not enough memory while checking template linkage");
+				for (const TemplateArgument& argument : record.template_arguments)
+					if (!pending_types.Append(argument.type)) return Error("not enough memory while checking template linkage");
 			}
 			for (const TypeLayer& layer : type.layers) {
 				if (layer.kind != TypeLayerKind::Function) continue;
@@ -3367,7 +3877,9 @@ bool Parser::Lower() {
 		}
 		clover::Function declaration;
 		declaration.name = symbol.linkage_name;
-		declaration.return_type = ValueType(ABIType(return_type));
+		declaration.returns_by_value = return_type.IsRecord();
+		declaration.return_type = declaration.returns_by_value ? clover::Type::Ptr : ValueType(ABIType(return_type));
+		if (declaration.returns_by_value) declaration.return_object_type = CloverObjectType(return_type);
 		declaration.is_variadic = signature->is_variadic;
 		declaration.is_declaration = !symbol.is_defined;
 		// Unnamed types without a direct linkage typedef remain local to this translation unit.

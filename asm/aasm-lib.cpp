@@ -169,18 +169,18 @@ static int radix_letter(char c)
 	switch (c) {
 	case 'b': case 'B':
 	case 'y': case 'Y':
-		return 2;		/* Binary */
+		return 2;		//  Binary 
 	case 'o': case 'O':
 	case 'q': case 'Q':
-		return 8;		/* Octal */
+		return 8;		//  Octal 
 	case 'h': case 'H':
 	case 'x': case 'X':
-		return 16;		/* Hexadecimal */
+		return 16;		//  Hexadecimal 
 	case 'd': case 'D':
 	case 't': case 'T':
-		return 10;		/* Decimal */
+		return 10;		//  Decimal 
 	default:
-		return 0;		/* Not a known radix letter */
+		return 0;		//  Not a known radix letter 
 	}
 }
 int64_t readnum(char* str, bool* error)
@@ -195,12 +195,9 @@ int64_t readnum(char* str, bool* error)
 
 	*error = false;
 
-	while (ascii_isspace(*r)) r++; // find start of number */
+	while (ascii_isspace(*r)) r++; // Skip leading whitespace.
 
-	/*
-	 * If the number came from make_tok_num (as a result of an %assign), it
-	 * might have a '-' built into it (rather than in a preceeding token).
-	 */
+	// Macro-generated numeric tokens may include their sign in the same string.
 	if (*r == '-') {
 		r++;
 		sign = -1;
@@ -209,7 +206,7 @@ int64_t readnum(char* str, bool* error)
 	q = r;
 
 	while (lib_isnumchar(*q))
-		q++;                    /* find end of number */
+		q++;                    //  find end of number 
 
 	len = q - r;
 	if (!len) { // Not numeric
@@ -217,13 +214,7 @@ int64_t readnum(char* str, bool* error)
 		return 0;
 	}
 
-	/*
-	 * Handle radix formats:
-	 *
-	 * 0<radix-letter><string>
-	 * $<string>		(hexadecimal)
-	 * <string><radix-letter>
-	 */
+	// Accept radix prefixes, the '$' hexadecimal prefix, and radix suffixes.
 	pradix = sradix = 0;
 	plen = slen = 0;
 
@@ -244,23 +235,14 @@ int64_t readnum(char* str, bool* error)
 		q -= slen;
 	}
 	else {
-		/* Either decimal, or invalid -- if invalid, we'll trip up
-		   further down. */
+		// Default to decimal; invalid radix markers are rejected below.
 		radix = 10;
 	}
 
-	/*
-	 * `checklimit' must be 2**64 / radix. We can't do that in
-	 * 64-bit arithmetic, which we're (probably) using, so we
-	 * cheat: since we know that all radices we use are even, we
-	 * can divide 2**63 by radix/2 instead.
-	 */
+	// Compute the overflow threshold without representing 2^64 directly.
 	checklimit = 0x8000000000000000ULL / (radix >> 1);
 
-	/*
-	 * Calculate the highest allowable value for the last digit of a
-	 * 64-bit constant... in radix 10, it is 6, otherwise it is 0
-	 */
+	// The final digit limit is 6 in base 10 and 0 in other supported bases.
 	last = (radix == 10 ? 6 : 0);
 
 	result = 0;
@@ -347,10 +329,7 @@ struct dbgffmt* null_debug_arr[2] = { &null_debug_form, NULL };
 
 // ---- exprlib ----
 
-/*
- * Return true if the argument is a simple scalar. (Or a far-
- * absolute, which counts.)
- */
+// Return true for a scalar expression, including a far-absolute value.
 int is_simple(expr * vect)
 {
     while (vect->type && !vect->value)
@@ -367,10 +346,7 @@ int is_simple(expr * vect)
     return 1;
 }
 
-/*
- * Return true if the argument is a simple scalar, _NOT_ a far-
- * absolute.
- */
+// Return true only for a plain scalar expression.
 int is_really_simple(expr * vect)
 {
     while (vect->type && !vect->value)
@@ -387,45 +363,40 @@ int is_really_simple(expr * vect)
     return 1;
 }
 
-/*
- * Return true if the argument is relocatable (i.e. a simple
- * scalar, plus at most one segment-base, plus possibly a WRT).
- */
+// Return whether the expression is a scalar with at most one segment base and optional WRT.
 int is_reloc(expr * vect)
 {
-    while (vect->type && !vect->value)  /* skip initial value-0 terms */
+    while (vect->type && !vect->value)  //  skip initial value-0 terms 
         vect++;
-    if (!vect->type)            /* trivially return true if nothing */
-        return 1;               /* is present apart from value-0s */
-    if (vect->type < EXPR_SIMPLE)       /* false if a register is present */
+    if (!vect->type)            //  trivially return true if nothing 
+        return 1;               //  is present apart from value-0s 
+    if (vect->type < EXPR_SIMPLE)       //  false if a register is present 
         return 0;
-    if (vect->type == EXPR_SIMPLE) {    /* skip over a pure number term... */
+    if (vect->type == EXPR_SIMPLE) {    //  skip over a pure number term... 
         do {
             vect++;
         } while (vect->type && !vect->value);
-        if (!vect->type)        /* ...returning true if that's all */
+        if (!vect->type)        //  ...returning true if that's all 
             return 1;
     }
-    if (vect->type == EXPR_WRT) {       /* skip over a WRT term... */
+    if (vect->type == EXPR_WRT) {       //  skip over a WRT term... 
         do {
             vect++;
         } while (vect->type && !vect->value);
-        if (!vect->type)        /* ...returning true if that's all */
+        if (!vect->type)        //  ...returning true if that's all 
             return 1;
     }
     if (vect->value != 0 && vect->value != 1)
-        return 0;               /* segment base multiplier non-unity */
-    do {                        /* skip over _one_ seg-base term... */
+        return 0;               //  segment base multiplier non-unity 
+    do {                        //  skip over _one_ seg-base term... 
         vect++;
     } while (vect->type && !vect->value);
-    if (!vect->type)            /* ...returning true if that's all */
+    if (!vect->type)            //  ...returning true if that's all 
         return 1;
-    return 0;                   /* And return false if there's more */
+    return 0;                   //  And return false if there's more 
 }
 
-/*
- * Return true if the argument contains an `unknown' part.
- */
+// Return whether the expression contains an unknown term.
 int is_unknown(expr * vect)
 {
     while (vect->type && vect->type < EXPR_UNKNOWN)
@@ -433,10 +404,7 @@ int is_unknown(expr * vect)
     return (vect->type == EXPR_UNKNOWN);
 }
 
-/*
- * Return true if the argument contains nothing but an `unknown'
- * part.
- */
+// Return whether the expression consists only of an unknown term.
 int is_just_unknown(expr * vect)
 {
     while (vect->type && !vect->value)
@@ -444,10 +412,7 @@ int is_just_unknown(expr * vect)
     return (vect->type == EXPR_UNKNOWN);
 }
 
-/*
- * Return the scalar part of a relocatable vector. (Including
- * simple scalar vectors - those qualify as relocatable.)
- */
+// Return the scalar component of a relocatable expression.
 int64_t reloc_value(expr * vect)
 {
     while (vect->type && !vect->value)
@@ -460,10 +425,7 @@ int64_t reloc_value(expr * vect)
         return 0;
 }
 
-/*
- * Return the segment number of a relocatable vector, or NO_SEG for
- * simple scalars.
- */
+// Return the segment base, or NO_SEG for a scalar expression.
 int32_t reloc_seg(expr * vect)
 {
     while (vect->type && (vect->type == EXPR_WRT || !vect->value))
@@ -479,10 +441,7 @@ int32_t reloc_seg(expr * vect)
         return vect->type - EXPR_SEGBASE;
 }
 
-/*
- * Return the WRT segment number of a relocatable vector, or NO_SEG
- * if no WRT part is present.
- */
+// Return the WRT segment, or NO_SEG when no WRT term exists.
 int32_t reloc_wrt(expr * vect)
 {
     while (vect->type && vect->type < EXPR_WRT)
@@ -498,11 +457,7 @@ int32_t reloc_wrt(expr * vect)
 
 #ifndef NO_STDSCAN
 
-/*
- * Standard scanner routine used by parser.c and some output
- * formats. It keeps a succession of temporary-storage strings in
- * stdscan_tempstorage, which can be cleared using stdscan_reset.
- */
+// Standard scanner for parsers and formats; stdscan_reset releases its temporary strings.
 static char **stdscan_tempstorage = NULL;
 static int stdscan_tempsize = 0, stdscan_templen = 0;
 #define STDSCAN_TEMP_DELTA 256
@@ -518,10 +473,7 @@ void stdscan_reset(void)
 		stdscan_pop();
 }
 
-/*
- * Unimportant cleanup is done to avoid confusing people who are trying
- * to debug real memory leaks
- */
+// Release scanner temporary storage.
 void stdscan_cleanup(void)
 {
 	stdscan_reset();
@@ -593,17 +545,17 @@ int stdscan(void* private_data, struct tokenval* tv)
 {
 	char ourcopy[MAX_KEYWORD + 1], * r, * s;
 
-	(void)private_data;         /* Don't warn that this parameter is unused */
+	(void)private_data;         //  Don't warn that this parameter is unused 
 
 	while (ascii_isspace(*stdscan_bufptr))
 		stdscan_bufptr++;
 	if (!*stdscan_bufptr)
 		return tv->t_type = (token_type)0;
 
-	/* we have a token; either an id, a number or a char */
+	//  we have a token; either an id, a number or a char 
 	if (isidstart(*stdscan_bufptr) ||
 		(*stdscan_bufptr == '$' && isidstart(stdscan_bufptr[1]))) {
-		/* now we've got an identifier */
+		//  now we've got an identifier 
 		bool is_sym = false;
 
 		if (*stdscan_bufptr == '$') {
@@ -612,34 +564,28 @@ int stdscan(void* private_data, struct tokenval* tv)
 		}
 
 		r = stdscan_bufptr++;
-		/* read the entire buffer to advance the buffer pointer but... */
+		//  read the entire buffer to advance the buffer pointer but... 
 		while (isidchar(*stdscan_bufptr))
 			stdscan_bufptr++;
 
-		/* ... copy only up to IDLEN_MAX-1 characters */
+		//  ... copy only up to IDLEN_MAX-1 characters 
 		tv->t_charptr = stdscan_copy(r, stdscan_bufptr - r < IDLEN_MAX ?
 			stdscan_bufptr - r : IDLEN_MAX - 1);
 
 		if (is_sym || stdscan_bufptr - r > MAX_KEYWORD)
-			return tv->t_type = TOKEN_ID;       /* bypass all other checks */
+			return tv->t_type = TOKEN_ID;       //  bypass all other checks 
 
 		for (s = tv->t_charptr, r = ourcopy; *s; s++)
 			*r++ = ascii_tolower(*s);
 		*r = '\0';
-		/* right, so we have an identifier sitting in temp storage. now,
-		 * is it actually a register or instruction name, or what? */
+		// Resolve the identifier as a register, instruction, or ordinary symbol.
 		int common_token = common_token_hash(ourcopy, tv);
 		if (common_token != TOKEN_ID || stdscan_common_identifiers)
 			return common_token;
 		return aasm_token_hash(ourcopy, tv);
 	}
 	else if (*stdscan_bufptr == '$' && !isnumchar(stdscan_bufptr[1])) {
-	 /*
-	  * It's a $ sign with no following hex number; this must
-	  * mean it's a Here token ($), evaluating to the current
-	  * assembly location, or a Base token ($$), evaluating to
-	  * the base of the current segment.
-	  */
+	 // A bare '$' is the current location; '$$' is the current segment base.
 		stdscan_bufptr++;
 		if (*stdscan_bufptr == '$') {
 			stdscan_bufptr++;
@@ -647,7 +593,7 @@ int stdscan(void* private_data, struct tokenval* tv)
 		}
 		return tv->t_type = TOKEN_HERE;
 	}
-	else if (isnumstart(*stdscan_bufptr)) {   /* now we've got a number */
+	else if (isnumstart(*stdscan_bufptr)) {   //  now we've got a number 
 		bool rn_error = 0;
 		bool is_hex = false;
 		bool is_float = false;
@@ -667,8 +613,7 @@ int stdscan(void* private_data, struct tokenval* tv)
 			if (!is_hex && (c == 'e' || c == 'E')) {
 				has_e = true;
 				if (*stdscan_bufptr == '+' || *stdscan_bufptr == '-') {
-					/* e can only be followed by +/- if it is either a
-					   prefixed hex number or a floating-point number */
+					// A sign after 'e' belongs to an exponent only for numeric forms.
 					is_float = true;
 					stdscan_bufptr++;
 				}
@@ -682,16 +627,16 @@ int stdscan(void* private_data, struct tokenval* tv)
 					stdscan_bufptr++;
 			}
 			else if (isnumchar(c) || c == '_')
-				; /* just advance */
+				; //  just advance 
 			else if (c == '.')
 				is_float = true;
 			else
 				break;
 		}
-		stdscan_bufptr--;	/* Point to first character beyond number */
+		stdscan_bufptr--;	//  Point to first character beyond number 
 
 		if (has_e && !is_hex) {
-			/* 1e13 is floating-point, but 1e13h is not */
+			//  1e13 is floating-point, but 1e13h is not 
 			is_float = true;
 		}
 
@@ -704,7 +649,7 @@ int stdscan(void* private_data, struct tokenval* tv)
 			tv->t_integer = readnum(r, &rn_error);
 			stdscan_pop();
 			if (rn_error) {
-			/* some malformation occurred */
+			//  some malformation occurred 
 				return tv->t_type = TOKEN_ERRNUM;
 			}
 			tv->t_charptr = NULL;
@@ -713,17 +658,17 @@ int stdscan(void* private_data, struct tokenval* tv)
 	}
 	else if (*stdscan_bufptr == '\'' || *stdscan_bufptr == '"' ||
 		*stdscan_bufptr == '`') {
- /* a quoted string */
+ //  a quoted string 
 		char start_quote = *stdscan_bufptr;
 		tv->t_charptr = stdscan_bufptr;
 		tv->t_inttwo = aasm_unquote(tv->t_charptr, &stdscan_bufptr);
 		if (*stdscan_bufptr != start_quote)
 			return tv->t_type = TOKEN_ERRSTR;
-		stdscan_bufptr++;	/* Skip final quote */
+		stdscan_bufptr++;	//  Skip final quote 
 		return tv->t_type = TOKEN_STR;
 	}
 	else if (*stdscan_bufptr == ';') {
-	 /* a comment has happened - stay */
+	 //  a comment has happened - stay 
 		return tv->t_type = (token_type)0;
 	}
 	else if (stdscan_bufptr[0] == '>' && stdscan_bufptr[1] == '>') {
@@ -774,7 +719,7 @@ int stdscan(void* private_data, struct tokenval* tv)
 		stdscan_bufptr += 2;
 		return tv->t_type = TOKEN_DBL_OR;
 	}
-	else                      /* just an ordinary char */
+	else                      //  just an ordinary char 
 		return tv->t_type = (token_type)(uint8_t)(*stdscan_bufptr++);
 }
 
@@ -791,7 +736,7 @@ int common_stdscan(void* private_data, struct tokenval* tv)
 
 // ---- * ----
 
-/* Uninitialized -> all zero by C spec */
+//  Uninitialized -> all zero by C spec 
 const uint8_t zero_buffer[ZERO_BUF_SIZE] = {0};
 
 _ESYM_C
@@ -806,9 +751,7 @@ void* aasm_realloc(void* q, size_t size)
 	return p;
 }
 
-/*
- * Common list of prefix names
- */
+// Prefix names recognized by the scanner.
 static const char *prefix_names[] = {
 	"a16", "a32", "a64", "asp", "lock", "o16", "o32", "o64", "osp",
 	"rep", "repe", "repne", "repnz", "repz", "wait"
@@ -886,18 +829,18 @@ void standard_extension(char* inname, char* outname, rostr extension)
 {
 	char* p, * q;
 
-	if (*outname)               /* file name already exists, */
-		return;                 /* so do nothing */
+	if (*outname)               //  file name already exists, 
+		return;                 //  so do nothing 
 	q = inname;
 	p = outname;
 	while (*q)
-		*p++ = *q++;            /* copy, and find end of string */
-	*p = '\0';                  /* terminate it */
-	while (p > outname && *--p != '.');        /* find final period (or whatever) */
+		*p++ = *q++;            //  copy, and find end of string 
+	*p = '\0';                  //  terminate it 
+	while (p > outname && *--p != '.');        //  find final period (or whatever) 
 	if (*p != '.')
 		while (*p)
-			p++;                /* go back to end if none found */
-	if (!StrCompare(p, extension)) {        /* is the extension already there? */
+			p++;                //  go back to end if none found 
+	if (!StrCompare(p, extension)) {        //  is the extension already there? 
 		//--auto clean flag
 		log_0file = 1;
 		if (*extension)
@@ -912,33 +855,33 @@ void standard_extension(char* inname, char* outname, rostr extension)
 
 int bsi(const char *string, const char **array, int size)// Binary search
 {
-	int i = -1, j = size;       /* always, i < index < j */
+	int i = -1, j = size;       //  always, i < index < j 
 	while (j - i >= 2) {
 		int k = (i + j) / 2;
 		int l = StrCompare(string, array[k]);
-		if (l < 0)              /* it's in the first half */
+		if (l < 0)              //  it's in the first half 
 			j = k;
-		else if (l > 0)         /* it's in the second half */
+		else if (l > 0)         //  it's in the second half 
 			i = k;
-		else                    /* we've got it :) */
+		else                    //  we've got it :) 
 			return k;
 	}
-	return -1;                  /* we haven't got it :( */
+	return -1;                  //  we haven't got it :( 
 }
 int bsii(const char *string, const char **array, int size)
 {
-	int i = -1, j = size;       /* always, i < index < j */
+	int i = -1, j = size;       //  always, i < index < j 
 	while (j - i >= 2) {
 		int k = (i + j) / 2;
 		int l = StrCompareInsensitive(string, array[k]);
-		if (l < 0)              /* it's in the first half */
+		if (l < 0)              //  it's in the first half 
 			j = k;
-		else if (l > 0)         /* it's in the second half */
+		else if (l > 0)         //  it's in the second half 
 			i = k;
-		else                    /* we've got it :) */
+		else                    //  we've got it :) 
 			return k;
 	}
-	return -1;                  /* we haven't got it :( */
+	return -1;                  //  we haven't got it :( 
 }
 
 static char *file_name = NULL;

@@ -396,14 +396,17 @@ const char* prefix_name(int token);
 
 struct X86Parser {
 	static X86Instruction* ParseLine(int pass, char* buffer,
-		X86Instruction* result, evalfunc evaluate);
+		X86Instruction* result, evalfunc evaluate,
+		bool tasm_compatible, int optimization_level);
 };
 
 int64_t X86InstructionSize(int32_t section, int64_t offset,
-	int bits, uint32_t cpu, X86Instruction* instruction);
+	int bits, uint32_t cpu, X86Instruction* instruction,
+	int optimization_level);
 int64_t X86Assemble(int32_t section, int64_t offset,
 	int bits, uint32_t cpu, X86Instruction* instruction,
-	uni::CodeendInterface* codeend, AssemblyListing* listing);
+	uni::CodeendInterface* codeend, AssemblyListing* listing,
+	int optimization_level);
 #endif
 // signify the end of an itemplate
 #define ITEMPLATE_END {-1,-1,{-1,-1,-1},NULL,0}

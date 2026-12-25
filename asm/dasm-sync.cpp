@@ -2,12 +2,9 @@
 
 #include "../inc/cpp/unisym"
 
-#define SYNC_MAX 4096           /* max # of sync points (initial) */
+#define SYNC_MAX 4096           // Initial sync-point capacity.
 
-/*
- * This lot manages the current set of sync points by means of a
- * heap (priority queue) structure.
- */
+// Store sync points in a min-heap ordered by position.
 
 static struct Sync {
 	uint32_t pos;
@@ -38,9 +35,9 @@ void add_sync(uint32_t pos, uint32_t length)
 	for (i = nsynx; i > 1; i /= 2) {
 		if (synx[i / 2].pos > synx[i].pos) {
 			struct Sync t;
-			t = synx[i / 2];    /* structure copy */
-			synx[i / 2] = synx[i];      /* structure copy again */
-			synx[i] = t;        /* another structure copy */
+			t = synx[i / 2];
+			synx[i / 2] = synx[i];
+			synx[i] = t;		// Move the new entry toward the heap root.
 		}
 	}
 }
@@ -50,9 +47,9 @@ uint32_t next_sync(uint32_t position, uint32_t *length)
 	while (nsynx > 0 && synx[1].pos + synx[1].length <= position) {
 		int i, j;
 		struct Sync t;
-		t = synx[nsynx];        /* structure copy */
-		synx[nsynx] = synx[1];  /* structure copy */
-		synx[1] = t;            /* ditto */
+		t = synx[nsynx];
+		synx[nsynx] = synx[1];
+		synx[1] = t;			// Move the expired root to the heap tail.
 
 		nsynx--;
 
@@ -61,14 +58,14 @@ uint32_t next_sync(uint32_t position, uint32_t *length)
 			j = i * 2;
 			if (synx[j].pos < synx[i].pos &&
 				(j + 1 > nsynx || synx[j + 1].pos > synx[j].pos)) {
-				t = synx[j];    /* structure copy */
-				synx[j] = synx[i];      /* lots of these... */
-				synx[i] = t;    /* ...aren't there? */
+				t = synx[j];
+				synx[j] = synx[i];
+				synx[i] = t;	// Move the smaller child up.
 				i = j;
 			} else if (j + 1 <= nsynx && synx[j + 1].pos < synx[i].pos) {
-				t = synx[j + 1];        /* structure copy */
-				synx[j + 1] = synx[i];  /* structure <yawn> copy */
-				synx[i] = t;    /* structure copy <zzzz....> */
+				t = synx[j + 1];
+				synx[j + 1] = synx[i];
+				synx[i] = t;	// Move the smaller child up.
 				i = j + 1;
 			} else
 				break;

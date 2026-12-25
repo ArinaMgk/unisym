@@ -25,36 +25,29 @@
 #include "../inc/cpp/Format/Debug.hpp"
 
 
-/*
- * A local label is one that begins with exactly one period. Things
- * that begin with _two_ periods are NASM-specific things.
- *
- * If TASM compatibility is enabled, a local label can also begin with
- * @@, so @@local is a TASM compatible local label. Note that we only
- * check for the first @ symbol, although TASM requires both.
- */
+// A local label starts with one period; TASM mode also accepts '@' as the first character.
 #define islocal(l)                                              \
-	(tasm_compatible_mode ?					\
+	(label_session && label_session->Options && label_session->Options->TasmCompatible ? \
 	(((l)[0] == '.' || (l)[0] == '@') && (l)[1] != '.') :   \
 	((l)[0] == '.' && (l)[1] != '.'))
 #define islocalchar(c)						\
-	(tasm_compatible_mode ?                                  \
+	(label_session && label_session->Options && label_session->Options->TasmCompatible ? \
 	((c) == '.' || (c) == '@') :                            \
 	((c) == '.'))
 
-#define LABEL_BLOCK  128	/* no. of labels/block */
+#define LABEL_BLOCK  128	// Labels per block.
 #define LBLK_SIZE    (LABEL_BLOCK*sizeof(union label))
 
-#define END_LIST -3             /* don't clash with NO_SEG! */
+#define END_LIST -3             // Keep distinct from NO_SEG.
 #define END_BLOCK -2
 #define BOGUS_VALUE -4
 
-#define PERMTS_SIZE  16384	/* size of text blocks */
+#define PERMTS_SIZE  16384	// Size of permanent text blocks.
 #if (PERMTS_SIZE < IDLEN_MAX)
 #error "IPERMTS_SIZE must be greater than or equal to IDLEN_MAX"
 #endif
 
-/* values for label.defn.is_global */
+// Flags stored in label.defn.is_global.
 #define DEFINED_BIT	1
 #define GLOBAL_BIT	2
 #define EXTERN_BIT	4
@@ -66,7 +59,7 @@
 #define GLOBAL_PLACEHOLDER (GLOBAL_BIT)
 #define GLOBAL_SYMBOL (DEFINED_BIT|GLOBAL_BIT)
 
-union label {                   /* actual label structures */
+union label {                   // Label data and allocator links.
 	struct {
 		int32_t segment;
 	int64_t offset;
@@ -80,19 +73,20 @@ union label {                   /* actual label structures */
 	} admin;
 };
 
-struct permts {                 /* permanent text storage */
-	struct permts *next;        /* for the linked list */
-	int size, usage;            /* size and used space in ... */
-	char data[PERMTS_SIZE];     /* ... the data block itself */
+struct permts {                 // Permanent text storage.
+	struct permts *next;        // Next storage block.
+	int size, usage;            // Block size and used space.
+	char data[PERMTS_SIZE];     // Text storage.
 };
 
-_ESYM_C int64_t global_offset_changed;       /* defined in nasm.c */
+_ESYM_C int64_t global_offset_changed;       // Shared pass-convergence counter.
 
-static struct hash_table ltab;		/* labels hash table */
-static union label *ldata;		/* all label data blocks */
-static union label *lfree;		/* labels free block */
-static struct permts *perm_head;        /* start of perm. text storage */
-static struct permts *perm_tail;        /* end of perm. text storage */
+static struct hash_table ltab;		// Label hash table.
+static union label *ldata;		// All label data blocks.
+static union label *lfree;		// Next free label.
+static struct permts *perm_head;        // First permanent text block.
+static struct permts *perm_tail;        // Last permanent text block.
+static AssemblySession* label_session;
 
 static void init_block(union label *blk);
 static char *perm_copy(const char *string);
@@ -104,11 +98,7 @@ static bool initialized = false;
 char lprefix[PREFIX_MAX] = { 0 };
 char lpostfix[PREFIX_MAX] = { 0 };
 
-/*
- * Internal routine: finds the `union label' corresponding to the
- * given label name. Creates a new one, if it isn't found, and if
- * `create' is true.
- */
+// Find a label by name, optionally creating it when absent.
 static union label *find_label(rostr label, int create)
 {
 	char *prev;
@@ -122,7 +112,7 @@ static union label *find_label(rostr label, int create)
 	prevlen = StrLength(prev);
 	len = StrLength(label);
 	if (prevlen+len >= IDLEN_MAX)
-		return NULL;	/* Error... */
+		return NULL;	// Label name exceeds the buffer capacity.
 	MemCopyN(label_str, prev, prevlen);
 	MemCopyN(label_str+prevlen, label, len+1);
 	label = label_str;
@@ -138,11 +128,9 @@ static union label *find_label(rostr label, int create)
 	if (lptr || !create)
 	return lptr;
 
-	/* Create a new label... */
+	// Allocate and initialize a new label.
 	if (lfree->admin.movingon == END_BLOCK) {
-	/*
-	 * must allocate a new block
-	 */
+	// Allocate another label block when the current one is full.
 	lfree->admin.next =
 		(union label *)malc(LBLK_SIZE);
 	lfree = lfree->admin.next;
@@ -229,7 +217,7 @@ void Labelsys::Define(rostr label, int32_t segment, int64_t offset,
 		lptr->defn.is_global |= EXTERN_BIT;
 
 	if (!islocalchar(label[0]) && is_norm) {
-	/* not local, but not special either */
+	// A normal non-local label becomes the scope anchor for local labels.
 		prevlabel = lptr->defn.label;
 	}
 	else if (islocal(label) && !*prevlabel) {
@@ -249,7 +237,7 @@ void Labelsys::Define(rostr label, int32_t segment, int64_t offset,
 			slen = StrLength(lprefix);
 			slen += StrLength(lptr->defn.label);
 			slen += StrLength(lpostfix);
-			slen++;             /* room for that null char */
+			slen++;             // Reserve space for the null terminator.
 			xsymbol = (char*)malc(slen);
 			snprintf(xsymbol, slen, "%s%s%s", lprefix, lptr->defn.label,
 					 lpostfix);
@@ -263,7 +251,7 @@ void Labelsys::Define(rostr label, int32_t segment, int64_t offset,
 			}
 			else format->symdef(xsymbol, segment, offset, exi,
 				special ? special : lptr->defn.special);
-/**	memf(xsymbol);  ! outobj.c stores the pointer; ouch!!! **/
+			// Keep the name alive because the output writer may retain its pointer.
 		} else {
 			if ((lptr->defn.is_global & (GLOBAL_BIT | EXTERN_BIT)) !=
 				EXTERN_BIT) {
@@ -278,7 +266,7 @@ void Labelsys::Define(rostr label, int32_t segment, int64_t offset,
 					special ? special : lptr->defn.special);
 			}
 		}
-	}                           /* if (pass0 == 1) */
+	}                           // Emit symbols during pass 1.
 }
 
 static void EmitCodeendSymbol(uni::CodeendInterface& codeend,
@@ -406,7 +394,7 @@ void Labelsys::DeclareGlobal(char* label, char* special)
 		lptr->defn.is_global = GLOBAL_PLACEHOLDER;
 		lptr->defn.special = special ? perm_copy(special) : NULL;
 		break;
-	case GLOBAL_PLACEHOLDER:   /* already done: silently ignore */
+	case GLOBAL_PLACEHOLDER:   // Already declared; ignore duplicates.
 	case GLOBAL_SYMBOL:
 		break;
 	case LOCAL_SYMBOL:
@@ -419,8 +407,9 @@ void Labelsys::DeclareGlobal(char* label, char* special)
 	}
 }
 
-void Labelsys::Initialize()
+void Labelsys::Initialize(AssemblySession& session)
 {
+	label_session = &session;
 	ltab.hash_init(HASH_LARGE);
 	//hash_init(&ltab, HASH_LARGE);
 
@@ -445,6 +434,7 @@ void Labelsys::Cleanup()
 	union label *lptr, *lhold;
 
 	initialized = false;
+	label_session = NULL;
 
 	ltab.hash_free();
 

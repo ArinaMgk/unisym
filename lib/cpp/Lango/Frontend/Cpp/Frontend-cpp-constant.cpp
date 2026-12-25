@@ -56,6 +56,7 @@ class ConstantEvaluator {
 		bool read_only = false;
 		bool outside = false; // Its lifetime began before the current constant evaluation.
 		bool readable = true; // Runtime static objects may be addressed but not read.
+		bool temporary = false; // A returned record belongs to its caller's full-expression.
 		ConstantAggregate layout;
 		uni::Vector<StoredValue> values;
 	};
@@ -63,6 +64,7 @@ class ConstantEvaluator {
 	struct Frame {
 		uni::Vector<Cell> values;
 		Cell result;
+		Cell return_object; // Caller-owned storage outlives the callee's automatic objects.
 		Flow flow = Flow::Next;
 	};
 
@@ -80,11 +82,13 @@ class ConstantEvaluator {
 		uni::Vector<Object>& objects;
 		stduint begin;
 		bool expires;
-		ObjectScope(uni::Vector<Object>& arena, bool active) :
-			objects(arena), begin(arena.Count()), expires(active) {}
+		bool temporary_only;
+		ObjectScope(uni::Vector<Object>& arena, bool active, bool temporaries = false) :
+			objects(arena), begin(arena.Count()), expires(active), temporary_only(temporaries) {}
 		~ObjectScope() {
 			if (expires) for (stduint index = begin; index < objects.Count(); index++)
-				if (!objects[index].symbol.getByteCount()) objects[index].alive = false;
+				if (!objects[index].symbol.getByteCount() && (!temporary_only || objects[index].temporary))
+					objects[index].alive = false;
 		}
 	};
 
@@ -382,7 +386,17 @@ class ConstantEvaluator {
 		if (constant.aggregate_id) {
 			if (constant.aggregate_id > parser.constant_aggregates.Count())
 				return Fail("invalid constant aggregate identity", token, true);
-			object.layout = parser.constant_aggregates.begin()[constant.aggregate_id - 1];
+			if (!BuildLayout(object, type, stduint(-1), 0, 0, token)) return false;
+			const ConstantAggregate& original = parser.constant_aggregates.begin()[constant.aggregate_id - 1];
+			if (original.subobjects.Count() != object.layout.subobjects.Count())
+				return Fail("incompatible constant aggregate layout", token, true);
+			// Copy values and union state; destination cv-qualification belongs to its own declaration.
+			for (stduint index = 0; index < original.subobjects.Count(); index++) {
+				const ConstantSubobject& source = original.subobjects.begin()[index];
+				object.layout.subobjects[index].initialized = source.initialized;
+				object.layout.subobjects[index].active_member = source.active_member;
+				object.layout.subobjects[index].value = source.value;
+			}
 		}
 		else {
 			if (!BuildLayout(object, type, stduint(-1), 0, 0, token)) return false;
@@ -892,6 +906,20 @@ class ConstantEvaluator {
 		for (const Type& type : signature->parameter_types)
 			if (!type.IsArithmetic() && !type.IsInteger() && !type.IsPointer() && !type.IsReference())
 				return Fail("unsupported constant parameter type", node.source_token);
+		Type return_type;
+		symbol.type.RemoveFunction(return_type);
+		Cell return_object;
+		if (return_type.IsRecord()) {
+			Object object;
+			object.temporary = true;
+			ConstantValue empty;
+			if (!PrepareObject(object, return_type, empty, node.source_token)) return false;
+			if (!objects.Append(object)) return Fail("not enough memory for constant return object", node.source_token, true);
+			return_object.address = true;
+			return_object.type = clover::Type::Ptr;
+			return_object.width = parser.target.pointer_bits;
+			return_object.object = objects.Count();
+		}
 		ObjectScope call_scope(objects, true);
 		struct ConstructionScope {
 			uni::Vector<Cell>& receivers;
@@ -900,6 +928,7 @@ class ConstantEvaluator {
 			~ConstructionScope() { if (receivers.Count() > begin) receivers.Remove(begin, receivers.Count() - begin); }
 		} construction_scope(constructing);
 		Frame frame;
+		frame.return_object = return_object;
 		if (!Allocate(frame, source->value_count, node.source_token)) return false;
 		if (source->parameters.Count() != node.call_arguments.Count())
 			return Fail("invalid constant call argument count", node.source_token, true);
@@ -917,8 +946,6 @@ class ConstantEvaluator {
 			frame.values[source->parameters.begin()[index].value.id] = argument;
 		}
 		if (!Block(*source, 0, frame, depth + 1)) return false;
-		Type return_type;
-		symbol.type.RemoveFunction(return_type);
 		if (frame.flow != Flow::Return && !return_type.IsVoid())
 			return Fail("constexpr call reaches the end without returning", node.source_token);
 		result = frame.result;
@@ -934,6 +961,7 @@ class ConstantEvaluator {
 		if (depth >= 256) return Fail("constant evaluation nesting limit exceeded", 0);
 		if (index >= source.blocks.Count()) return Fail("invalid constant evaluation block", 0, true);
 		ObjectScope scope(objects, source.blocks.begin()[index].object_scope);
+		ObjectScope temporaries(objects, source.blocks.begin()[index].temporary_scope, true);
 		for (const AnalyzedNode& node : source.blocks.begin()[index].nodes) {
 			if (frame.flow != Flow::Next) break;
 			if (++steps > 100000)
@@ -998,6 +1026,14 @@ class ConstantEvaluator {
 				if (node.operands.Count() && !left.width)
 					return Fail("constant return requires a constant value", node.source_token);
 				frame.result = left;
+				if (node.source_type.IsRecord()) {
+					if (!Resolve(left, node.source_type, node.source_token) ||
+						!Resolve(frame.return_object, node.source_type, node.source_token)) return false;
+					AnalyzedNode copy = node;
+					copy.is_initialization = true;
+					if (!CopySubobject(copy, frame.return_object, left)) return false;
+					frame.result = frame.return_object;
+				}
 				frame.flow = Flow::Return;
 				continue;
 			case SyntaxKind::FConst:
@@ -1226,7 +1262,7 @@ public:
 
 	bool Evaluate(const AnalyzedFunction& source, stduint block,
 		ExpressionReference value, ConstantValue& result, const Type* aggregate_type,
-		const uni::String& symbol) {
+		const uni::String& symbol, bool initialize_aggregate) {
 		initializing_symbol = symbol;
 		evaluation_begin = block;
 		Frame frame;
@@ -1240,18 +1276,32 @@ public:
 					if (!RestoreAddress(source, frame, argument.value)) return false;
 			}
 		if (!RestoreAddress(source, frame, value)) return false;
-		if (aggregate_type) {
+		if (aggregate_type && initialize_aggregate) {
 			Cell address = Operand(frame, value);
-			if (!CheckAddress(address, 0, 0, true)) return false;
-			objects[address.object - 1].outside = false;
-			objects[address.object - 1].readable = true;
+			if (address.width) {
+				if (!CheckAddress(address, 0, 0, true)) return false;
+				objects[address.object - 1].outside = false;
+				objects[address.object - 1].readable = true;
+			}
 		}
 		if (!Block(source, block, frame, 0)) return false;
 		Cell cell = Operand(frame, value);
 		if (!aggregate_type) return SaveCell(cell, result, 0);
 		if (!Resolve(cell, *aggregate_type, 0)) return false;
 		const Object& object = objects[cell.object - 1];
-		ConstantAggregate aggregate = object.layout;
+		if (!object.readable || !CheckActive(cell, 0))
+			return Fail("aggregate value is not a constant expression", 0);
+		ConstantAggregate aggregate;
+		// A record-valued expression may designate a member of a larger complete object.
+		for (stduint index = cell.subobject; index < object.layout.subobjects.Count(); index++) {
+			const ConstantSubobject& original = object.layout.subobjects.begin()[index];
+			if (index != cell.subobject && original.parent < cell.subobject) break;
+			ConstantSubobject child = original;
+			child.parent = index == cell.subobject ? stduint(-1) : original.parent - cell.subobject;
+			child.index = index == cell.subobject ? 0 : original.index;
+			child.offset -= (stduint)cell.offset;
+			if (!aggregate.subobjects.Append(child)) return Fail("not enough memory for aggregate result", 0, true);
+		}
 		for (stduint index = 0; index < aggregate.subobjects.Count(); index++) {
 			bool active = true;
 			for (stduint child = index; aggregate.subobjects.begin()[child].parent != stduint(-1);) {
@@ -1266,7 +1316,7 @@ public:
 			if (!subobject.initialized) return Fail("uninitialized subobject in constexpr aggregate", 0);
 			if (subobject.type.IsArray() || subobject.type.IsRecord()) continue;
 			for (const StoredValue& stored : object.values)
-				if (stored.subobject == index && !SaveCell(stored.value, subobject.value, 0)) return false;
+				if (stored.subobject == index + cell.subobject && !SaveCell(stored.value, subobject.value, 0)) return false;
 			if (!subobject.value.available) return Fail("uninitialized member in constexpr aggregate", 0);
 		}
 		if (!parser.constant_aggregates.Append(aggregate))
@@ -1280,9 +1330,9 @@ public:
 
 bool Parser::EvaluateConstantValue(const AnalyzedFunction& source, stduint block,
 	ExpressionReference value, ConstantValue& result, ConstantFailure& failure,
-	const Type* aggregate_type, const uni::String& symbol, bool static_initializer) {
+	const Type* aggregate_type, const uni::String& symbol, bool static_initializer, bool initialize_aggregate) {
 	ConstantEvaluator evaluator(*this, failure, static_initializer);
-	return evaluator.Evaluate(source, block, value, result, aggregate_type, symbol);
+	return evaluator.Evaluate(source, block, value, result, aggregate_type, symbol, initialize_aggregate);
 }
 
 bool Parser::CheckConstantObjectType(const Type& type, unsigned depth) {
@@ -1377,7 +1427,7 @@ bool Parser::ParseListInitializer(const Type& destination, Value& value,
 
 bool Parser::ParseConstantInitializer(const Type& type, Value& value,
 	ConstantValue& constant, bool required, bool array_bound, bool list_initialization, bool infer_type,
-	bool bit_field_width, bool static_initializer) {
+	bool bit_field_width, bool static_initializer, bool template_argument) {
 	if (!function.blocks.Count()) {
 		AnalyzedBlock root;
 		if (!function.blocks.Append(root)) return Error("not enough memory while starting constant initializer");
@@ -1389,8 +1439,11 @@ bool Parser::ParseConstantInitializer(const Type& type, Value& value,
 	if (!function.blocks.Append(expression)) return Error("not enough memory while analyzing constant initializer");
 	current_block = begin;
 	stduint initializer_token = position;
+	bool saved_template_argument = parsing_template_argument;
+	parsing_template_argument = template_argument;
 	bool parsed = bit_field_width ? ParseConditional(value) :
-		array_bound ? ParseLogicalOr(value) : ParseAssignment(value);
+		array_bound ? ParseConditional(value) : ParseAssignment(value);
+	parsing_template_argument = saved_template_argument;
 	if (parsed && list_initialization) {
 		parsed = ToRValue(value);
 		if (parsed) {
@@ -1410,7 +1463,7 @@ bool Parser::ParseConstantInitializer(const Type& type, Value& value,
 	if (parsed && array_bound && (!value.type.IsInteger() || value.type.scoped_enum))
 		parsed = Error(bit_field_width ? "bit-field width must have integer type" :
 			"array bound must have integer type", DiagnosticStage::Semantic);
-	if (parsed) parsed = infer_type ? true :
+	if (parsed) parsed = infer_type ? (!required || value.type.IsRecord() || ToRValue(value)) :
 		array_bound ? ToRValue(value) : ConvertForAssignment(value, type);
 	ExpressionReference evaluated_value = value.value;
 	stduint original_nodes = function.blocks.begin()[begin].nodes.Count();
@@ -1426,7 +1479,7 @@ bool Parser::ParseConstantInitializer(const Type& type, Value& value,
 	function.value_count = next_value;
 	ConstantFailure failure;
 	bool evaluated = EvaluateConstantValue(function, begin, evaluated_value, constant, failure,
-		nullptr, uni::String(), static_initializer);
+		infer_type && value.type.IsRecord() ? &value.type : nullptr, uni::String(), static_initializer, false);
 	if (infer_type) {
 		stduint speculative = function.blocks.begin()[begin].nodes.Count() - original_nodes;
 		if (speculative) function.blocks[begin].nodes.Remove(original_nodes, speculative);
@@ -1451,7 +1504,7 @@ bool Parser::ParseConstantInitializer(const Type& type, Value& value,
 	if (required) {
 		function.blocks.Remove(begin, function.blocks.Count() - begin);
 		next_value = saved_next;
-		if (array_bound) return true;
+		if (array_bound || infer_type) return true;
 		if (!type.IsPointer() && !type.IsReference())
 			return EmitConstant((stdsint)constant.bits, value, type, (stdsint)constant.high_bits);
 		Type address_type = ABIType(type);

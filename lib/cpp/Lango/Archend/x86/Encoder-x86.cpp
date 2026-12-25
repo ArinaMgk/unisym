@@ -157,10 +157,10 @@ static uni::CodeendInterface* codeend;
 static uni::DebuginfoInterface* debuginfo;
 static AssemblyListing* listing;
 
-static int64_t calcsize(int32_t, int64_t, int, insn *, const uint8_t *);
+static int64_t calcsize(int32_t, int64_t, int, insn *, const uint8_t *, int);
 static void gencode(int32_t segment, int64_t offset, int bits,
 					insn * ins, const struct itemplate *temp,
-			int64_t insn_end);
+			int64_t insn_end, int optimization_level);
 static int matches(const struct itemplate *, insn *, int bits);
 static int32_t regflag(const operand *);
 static int32_t regval(const operand *);
@@ -405,19 +405,19 @@ static int64_t EmitPrefixes(int64_t offset, int32_t section,
 }
 
 static bool jmp_match(int32_t segment, int64_t offset, int bits,
-	insn* ins, const uint8_t* code)
+	insn* ins, const uint8_t* code, int optimization_level)
 {
 	int64_t isize;
 	uint8_t c = code[0];
 
 	if ((c != 0370 && c != 0371) || (ins->oprs[0].type & STRICT))
 		return false;
-	if (!optimizing)
+	if (!optimization_level)
 		return false;
-	if (optimizing < 0 && c == 0371)
+	if (optimization_level < 0 && c == 0371)
 		return false;
 
-	isize = calcsize(segment, offset, bits, ins, code);
+	isize = calcsize(segment, offset, bits, ins, code, optimization_level);
 
 	if (ins->oprs[0].opflags & OPFLAG_UNKNOWN)
 		/* Be optimistic in pass 1 */
@@ -432,7 +432,7 @@ static bool jmp_match(int32_t segment, int64_t offset, int bits,
 
 int64_t X86Assemble(int32_t segment, int64_t offset, int bits, uint32_t cp,
 	X86Instruction* instruction, uni::CodeendInterface* output,
-	AssemblyListing* assembly_listing)
+	AssemblyListing* assembly_listing, int optimization_level)
 {
 	const struct itemplate* temp;
 	int size_prob;
@@ -469,10 +469,10 @@ int64_t X86Assemble(int32_t segment, int64_t offset, int bits, uint32_t cp,
 		int m = matches(temp, instruction, bits);
 		if (m == 100 ||
 			(m == 99 && jmp_match(segment, offset, bits,
-				instruction, temp->code))) {
+				instruction, temp->code, optimization_level))) {
 	  /* Matches! */
 			int64_t insn_size = calcsize(segment, offset, bits,
-				instruction, temp->code);
+				instruction, temp->code, optimization_level);
 			itimes = instruction->times;
 			if (insn_size < 0)  /* shouldn't be, on pass two */
 			{
@@ -484,7 +484,7 @@ int64_t X86Assemble(int32_t segment, int64_t offset, int bits, uint32_t cp,
 					offset += EmitPrefixes(offset, segment, instruction, bits);
 					insn_end = offset + insn_size;
 					gencode(segment, offset, bits, instruction,
-						temp, insn_end);
+						temp, insn_end, optimization_level);
 					offset += insn_size;
 					if (itimes > 0 && itimes == instruction->times - 1) {
 						/* Set the listing offset before suppressing repeated bytes. */
@@ -525,7 +525,7 @@ int64_t X86Assemble(int32_t segment, int64_t offset, int bits, uint32_t cp,
 }
 
 int64_t X86InstructionSize(int32_t segment, int64_t offset, int bits,
-	uint32_t cp, X86Instruction* instruction)
+	uint32_t cp, X86Instruction* instruction, int optimization_level)
 {
 	const struct itemplate* temp;
 
@@ -543,12 +543,13 @@ int64_t X86InstructionSize(int32_t segment, int64_t offset, int bits,
 		int m = matches(temp, instruction, bits);
 		if (m == 100 ||
 			(m == 99 && jmp_match(segment, offset, bits,
-				instruction, temp->code))) {
+				instruction, temp->code, optimization_level))) {
 		  /* we've matched an instruction. */
 			int64_t isize;
 			const uint8_t* codes = temp->code;
 
-			isize = calcsize(segment, offset, bits, instruction, codes);
+			isize = calcsize(segment, offset, bits, instruction, codes,
+				optimization_level);
 			if (isize < 0)
 				return -1;
 			isize += PrefixSize(instruction, bits);
@@ -558,30 +559,30 @@ int64_t X86InstructionSize(int32_t segment, int64_t offset, int bits,
 	return -1;                  /* didn't match any instruction */
 }
 
-static bool possible_sbyte(operand *o)
+static bool possible_sbyte(operand *o, int optimization_level)
 {
 	return o->wrt == NO_SEG && o->segment == NO_SEG &&
 	!(o->opflags & OPFLAG_UNKNOWN) &&
-	optimizing >= 0 && !(o->type & STRICT);
+	optimization_level >= 0 && !(o->type & STRICT);
 }
 
 /* check that opn[op]  is a signed byte of size 16 or 32 */
-static bool is_sbyte16(operand *o)
+static bool is_sbyte16(operand *o, int optimization_level)
 {
 	int16_t v;
 
-	if (!possible_sbyte(o))
+	if (!possible_sbyte(o, optimization_level))
 	return false;
 
 	v = o->offset;
 	return v >= -128 && v <= 127;
 }
 
-static bool is_sbyte32(operand *o)
+static bool is_sbyte32(operand *o, int optimization_level)
 {
 	int32_t v;
 
-	if (!possible_sbyte(o))
+	if (!possible_sbyte(o, optimization_level))
 	return false;
 
 	v = o->offset;
@@ -592,7 +593,7 @@ static bool is_sbyte32(operand *o)
 #define case4(x) case (x): case (x)+1: case (x)+2: case (x)+3
 
 static int64_t calcsize(int32_t segment, int64_t offset, int bits,
-	insn* ins, const uint8_t* codes)
+	insn* ins, const uint8_t* codes, int optimization_level)
 {
 	int64_t length = 0;
 	uint8_t c;
@@ -689,7 +690,7 @@ static int64_t calcsize(int32_t segment, int64_t offset, int bits,
 			break;
 
 			case4(0140) :
-				length += is_sbyte16(opx) ? 1 : 2;
+				length += is_sbyte16(opx, optimization_level) ? 1 : 2;
 			break;
 
 			case4(0144) :
@@ -698,7 +699,7 @@ static int64_t calcsize(int32_t segment, int64_t offset, int bits,
 			break;
 
 			case4(0150) :
-				length += is_sbyte32(opx) ? 1 : 4;
+				length += is_sbyte32(opx, optimization_level) ? 1 : 4;
 			break;
 
 			case4(0154) :
@@ -729,7 +730,7 @@ static int64_t calcsize(int32_t segment, int64_t offset, int bits,
 			break;
 
 			case4(0250) :
-				length += is_sbyte32(opx) ? 1 : 4;
+				length += is_sbyte32(opx, optimization_level) ? 1 : 4;
 			break;
 
 			case4(0254) :
@@ -1010,7 +1011,7 @@ static int64_t calcsize(int32_t segment, int64_t offset, int bits,
 
 static void gencode(int32_t segment, int64_t offset, int bits,
 	insn* ins, const struct itemplate* temp,
-	int64_t insn_end)
+	int64_t insn_end, int optimization_level)
 {
 	static char condval[] = {   /* conditional opcodes */
 		0x7, 0x3, 0x2, 0x6, 0x2, 0x4, 0xF, 0xD, 0xC, 0xE, 0x6, 0x2,
@@ -1235,7 +1236,7 @@ static void gencode(int32_t segment, int64_t offset, int bits,
 		case4(0140) :
 			data = opx->offset;
 			warn_overflow(2, opx);
-			if (is_sbyte16(opx)) {
+			if (is_sbyte16(opx, optimization_level)) {
 				bytes[0] = data;
 				Output(offset, segment, bytes, uni::CodeendOutputType::RawData, 1);
 				offset++;
@@ -1249,7 +1250,7 @@ static void gencode(int32_t segment, int64_t offset, int bits,
 		case4(0144) :
 			EMIT_REX();
 			bytes[0] = *codes++;
-			if (is_sbyte16(opx))
+			if (is_sbyte16(opx, optimization_level))
 				bytes[0] |= 2;  /* s-bit */
 			Output(offset, segment, bytes, uni::CodeendOutputType::RawData, 1);
 			offset++;
@@ -1258,7 +1259,7 @@ static void gencode(int32_t segment, int64_t offset, int bits,
 		case4(0150) :
 			data = opx->offset;
 			warn_overflow(4, opx);
-			if (is_sbyte32(opx)) {
+			if (is_sbyte32(opx, optimization_level)) {
 				bytes[0] = data;
 				Output(offset, segment, bytes, uni::CodeendOutputType::RawData, 1);
 				offset++;
@@ -1272,7 +1273,7 @@ static void gencode(int32_t segment, int64_t offset, int bits,
 		case4(0154) :
 			EMIT_REX();
 			bytes[0] = *codes++;
-			if (is_sbyte32(opx))
+			if (is_sbyte32(opx, optimization_level))
 				bytes[0] |= 2;  /* s-bit */
 			Output(offset, segment, bytes, uni::CodeendOutputType::RawData, 1);
 			offset++;
@@ -1340,7 +1341,7 @@ static void gencode(int32_t segment, int64_t offset, int bits,
 				log_warnt = ERR_WARN_NOV;
 				aasm_log(_LOG_WARN, "signed dword immediate exceeds bounds");
 			}
-			if (is_sbyte32(opx)) {
+			if (is_sbyte32(opx, optimization_level)) {
 				bytes[0] = data;
 				Output(offset, segment, bytes, uni::CodeendOutputType::RawData, 1);
 				offset++;

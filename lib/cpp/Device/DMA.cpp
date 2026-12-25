@@ -628,6 +628,9 @@ namespace uni {
 		if (sel.streamStates[st] != _DMA_STATE_READY) return false;
 
 		if (method == IOMethod::Rupt) {
+			#if defined(_MPU_STM32MP13)
+			++sel.streamGeneration[st];
+			#endif
 			// aka HAL_DMA_Start_IT
 			enAble(false);
 			setTransfer(dst_addr, src_addr, leng);
@@ -711,7 +714,11 @@ namespace uni {
 		using namespace DMAReg;
 		DMA_t& sel = getParent();
 		byte st = getID();
-		if (sel.streamStates[st] != _DMA_STATE_BUSY) {
+		if (sel.streamStates[st] != _DMA_STATE_BUSY
+			#if defined(_MPU_STM32MP13)
+			&& sel.streamStates[st] != _DMA_STATE_ABORT
+			#endif
+			) {
 			sel.streamErrors[st] = _DMA_ERROR_NO_XFER;
 			return false;
 		}
@@ -742,15 +749,33 @@ namespace uni {
 	}
 
 	bool DMAStream::AbortRupt() const {
+		#if defined(_MPU_STM32MP13)
+		struct Guard {
+			uint32 saved;
+			Guard() { _ASM volatile("mrs %0, cpsr\n\tcpsid i" : "=r"(saved) : : "memory"); }
+			~Guard() { if (!(saved & 0x80U)) _ASM volatile("cpsie i" : : : "memory"); }
+		} guard;
+		#endif
 		DMA_t& sel = getParent();
 		byte st = getID();
 		if (sel.streamStates[st] != _DMA_STATE_BUSY) {
 			sel.streamErrors[st] = _DMA_ERROR_NO_XFER;
 			return false;
 		}
-		// set abort state; IRQ handler completes cleanup on next TCIF
+		// MP13 reports completion through the DMA IRQ after EN has actually cleared.
+		#if defined(_MPU_STM32MP13)
+		_DMAMUX_DisableOverrunIT(sel, st);
+		enInterruptNVIC(true);
+		sel.streamStates[st] = _DMA_STATE_ABORT;
+		sel[DMAReg::CR[st]].setof(_DMA_SxCR_POS_TCIE, true);
+		sel[DMAReg::CR[st]].setof(_DMA_SxCR_POS_EN, false);
+		_ASM volatile("dsb sy" : : : "memory");
+		if (!sel[DMAReg::CR[st]].bitof(_DMA_SxCR_POS_EN))
+			IRQ_SetPending(getRequest());
+		#else
 		sel.streamStates[st] = _DMA_STATE_ABORT;
 		enAble(false);
+		#endif
 		return true;
 	}
 
@@ -770,6 +795,9 @@ namespace uni {
 			sel.streamErrors[st] = _DMA_ERROR_BUSY;
 			return false;
 		}
+		#if defined(_MPU_STM32MP13)
+		++sel.streamGeneration[st];
+		#endif
 		sel.streamStates[st] = _DMA_STATE_BUSY;
 		sel.streamErrors[st] = _DMA_ERROR_NONE;
 		// Enable the double buffer mode

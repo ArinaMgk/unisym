@@ -25,10 +25,6 @@
 #include "../../../../inc/cpp/Format/Code.hpp"
 #include "../../../../inc/cpp/Lango/Archend/Archend-x86.hpp"
 
-_ESYM_C {
-extern bool using_debug_info;
-}
-
 namespace uni::lango {
 
 class ArchendX86::Implementation {
@@ -145,7 +141,6 @@ void ArchendX86::Initialize(AssemblySession& session)
 		State->ForwardReferences = StrbuffNew(
 			sizeof(Implementation::ForwardReference));
 	State->CurrentForwardReference = nullptr;
-	(void)session;
 }
 
 void ArchendX86::BeginPass(AssemblySession& session,
@@ -185,10 +180,12 @@ ArchendLineResult ArchendX86::ProcessInstruction(AssemblySession& session,
 	X86Instruction instruction;
 	uni::CodeendInterface& codeend = session.Options->Target.Codeend();
 
-	X86Parser::ParseLine(parse_pass, source, &instruction, eval_evaluate);
+	X86Parser::ParseLine(parse_pass, source, &instruction, eval_evaluate,
+		session.Options->TasmCompatible,
+		session.Options->OptimizationLevel);
 	instruction.times = repeat;
 
-	if (optimizing > 0) {
+	if (session.Options->OptimizationLevel > 0) {
 		if (State->CurrentForwardReference &&
 			session.GlobalLineNumber ==
 			State->CurrentForwardReference->LineNumber) {
@@ -221,15 +218,18 @@ ArchendLineResult ArchendX86::ProcessInstruction(AssemblySession& session,
 	if (parse_pass == 1) {
 		int64_t size = X86InstructionSize(session.Location.segment,
 			session.Location.offset, session.SectionBits,
-			session.CurrentCpu, &instruction);
-		if (using_debug_info) SetAssemblySymbolType(codeend, TY_LABEL);
+			session.CurrentCpu, &instruction,
+			session.Options->OptimizationLevel);
+		if (session.Options->EnableDebugInfo)
+			SetAssemblySymbolType(codeend, TY_LABEL);
 		if (size != -1) result.size = size;
 		else result.valid = false;
 	}
 	else {
 		result.size = X86Assemble(session.Location.segment,
 			session.Location.offset, session.SectionBits,
-			session.CurrentCpu, &instruction, &codeend, session.Listing);
+			session.CurrentCpu, &instruction, &codeend, session.Listing,
+			session.Options->OptimizationLevel);
 	}
 
 	return result;

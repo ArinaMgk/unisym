@@ -373,6 +373,9 @@ namespace uni {
 		byte streamStates[8];
 		uint32 streamErrors[8];
 		DMAStreamCallbacks streamCallbacks[8];
+		#if defined(_MPU_STM32MP13)
+		mutable uint32 streamGeneration[8] = {};
+		#endif
 	#if defined(_MPU_STM32MP13)
 		byte streamRequests[8];// DMAMUX request id (low 8-bit): 0=MEM2MEM, 1..8=request generator 0..7
 	#endif

@@ -3,7 +3,7 @@
 
 #include "../../inc/cpp/string"
 
-#define HASH_MAX_LOAD		2 /* Higher = more memory-efficient, slower */
+#define HASH_MAX_LOAD		2 // Higher values save memory but increase probing.
 
 
 struct hash_tbl_node {
@@ -24,7 +24,7 @@ _ESYM_C uint64_t crc64(uint64_t crc, const char *string);
 _ESYM_C uint64_t crc64i(uint64_t crc, const char *string);
 #define CRC64_INIT UINT64_C(0xffffffffffffffff)
 
-/* Some reasonable initial sizes... */
+// Supported initial table sizes.
 #define HASH_SMALL	4
 #define HASH_MEDIUM	16
 #define HASH_LARGE	256
@@ -48,18 +48,7 @@ struct hash_table {
 		size     = _size;
 		max_load = _size * (HASH_MAX_LOAD - 1) / HASH_MAX_LOAD;
 	}
-	/*
-	* Find an entry in a hash table.
-	*
-	* On failure, if "insert" is non-NULL, store data in that structure
-	* which can be used to insert that node using hash_add().
-	*
-	* WARNING: this data is only valid until the very next call of
-	* hash_add(); it cannot be "saved" to a later date.
-	*
-	* On success, return a pointer to the "data" element of the hash
-	* structure.
-	*/
+	// Find an entry and optionally prepare an insertion slot valid until the next hash_add call.
 	void** hash_find(const char* key, struct hash_insert* insert) {
 		struct hash_table* head = this;
 		//if (!head->size) return NULL;
@@ -68,13 +57,13 @@ struct hash_table {
 		struct hash_tbl_node* tbl = head->table;
 		size_t mask = head->size - 1;
 		size_t pos = hash & mask;
-		size_t inc = ((hash >> 32) & mask) | 1;	/* Always odd */
+		size_t inc = ((hash >> 32) & mask) | 1;	// Keep the probe step odd.
 		while ((np = &tbl[pos])->key) {
 			if (hash == np->hash && !StrCompare(key, np->key))
 				return &np->data;
 			pos = (pos + inc) & mask;
 		}
-		/* Not found.  Store info for insert if requested. */
+		// Save the insertion slot when requested.
 		if (insert) {
 			insert->head = head;
 			insert->hash = hash;
@@ -89,13 +78,13 @@ struct hash_table {
 		struct hash_tbl_node* tbl = head->table;
 		size_t mask = head->size - 1;
 		size_t pos = hash & mask;
-		size_t inc = ((hash >> 32) & mask) | 1;	/* Always odd */
+		size_t inc = ((hash >> 32) & mask) | 1;	// Keep the probe step odd.
 		while ((np = &tbl[pos])->key) {
 			if (hash == np->hash && !StrCompareInsensitive(key, np->key))
 				return &np->data;
 			pos = (pos + inc) & mask;
 		}
-		/* Not found.  Store info for insert if requested. */
+		// Save the insertion slot when requested.
 		if (insert) {
 			insert->head = head;
 			insert->hash = hash;
@@ -103,11 +92,7 @@ struct hash_table {
 		}
 		return NULL;
 	}
-	/*
-	* Iterate over all members of a hash set.  For the first call,
-	* iterator should be initialized to NULL.  Returns the data pointer,
-	* or NULL on failure.
-	*/
+	// Iterate from a NULL cursor; return each data pointer, then NULL at the end.
 	void* hash_iterate(struct hash_tbl_node** iterator, const char** key) const {
 		const struct hash_table* head = this;
 		struct hash_tbl_node* np = *iterator;
@@ -116,7 +101,7 @@ struct hash_table {
 		if (!np) {
 			np = head->table;
 			if (!np)
-				return NULL;	/* Uninitialized table */
+				return NULL;	// The table has not been initialized.
 		}
 
 		while (np < ep) {
@@ -134,10 +119,7 @@ struct hash_table {
 			*key = NULL;
 		return NULL;
 	}
-	/*
-	* Free the hash itself.  Doesn't free the data elements; use
-	* hash_iterate() to do that first, if needed.
-	*/
+	// Free the table storage without freeing its data elements.
 	void hash_free() {
 		void* p = this->table;
 		this->table = NULL;
@@ -149,13 +131,12 @@ inline static void** hash_add(struct hash_insert* insert, const char* key, void*
 	struct hash_table* head = insert->head;
 	struct hash_tbl_node* np = insert->where;
 
-	/* Insert node.  We can always do this, even if we need to
-	   rebalance immediately after. */
+	// Insert first; a resize below will rehash the table if needed.
 	np->hash = insert->hash;
 	np->key = key;
 	np->data = data;
 	if (++head->load > head->max_load) {
-	/* Need to expand the table */
+	// Grow the table after exceeding its load limit.
 		size_t newsize = head->size << 1;
 		struct hash_tbl_node* newtbl = alloc_table(newsize);
 		size_t mask = newsize - 1;
@@ -164,7 +145,7 @@ inline static void** hash_add(struct hash_insert* insert, const char* key, void*
 			struct hash_tbl_node* op, * xp;
 			size_t i;
 
-			/* Rebalance all the entries */
+			// Rehash every occupied slot into the larger table.
 			for (i = 0, op = head->table; i < head->size; i++, op++) {
 				if (op->key) {
 					size_t pos = op->hash & mask;

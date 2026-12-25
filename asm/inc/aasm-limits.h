@@ -2,8 +2,8 @@
 #ifndef _AASM_LIMITS
 #define _AASM_LIMITS
 
-#define NO_SEG -1L              /* null segment value */
-#define SEG_ABS 0x40000000L     /* mask for far-absolute segments */
+#define NO_SEG -1L              // Null segment value.
+#define SEG_ABS 0x40000000L     // Mask for far-absolute segments.
 
 #ifndef FILENAME_MAX
 #define FILENAME_MAX 256

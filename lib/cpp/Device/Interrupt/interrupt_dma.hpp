@@ -150,6 +150,15 @@ static void _HandlerIRQ_DMAChannelx(byte dma_id, byte chanx) {
 static void _HandlerIRQ_DMAStreamx(byte dma_id, byte stream) {
 	DMA_t& crt = DMA[dma_id];
 	using namespace DMAReg;
+	#if defined(_MPU_STM32MP13)
+	// Serialize DMA and UART callbacks, including callbacks that rearm a stream.
+	struct Guard {
+		uint32 saved;
+		Guard() { _ASM volatile("mrs %0, cpsr\n\tcpsid i" : "=r"(saved) : : "memory"); }
+		~Guard() { if (!(saved & 0x80U)) _ASM volatile("cpsie i" : : : "memory"); }
+	} guard;
+	const uint32 generation = crt.streamGeneration[stream];
+	#endif
 	byte posi = 0;
 	if (stream & 0b010) posi += 16;
 	if (stream & 0b001) posi += 6;
@@ -160,7 +169,30 @@ static void _HandlerIRQ_DMAStreamx(byte dma_id, byte stream) {
 	DMARegType ifcr_reg = ishigh ? HIFCR : LIFCR;
 	bool is_circ = cr & (1U << _DMA_SxCR_POS_CIRC);
 	bool ct = cr & (1U << _DMA_SxCR_POS_CT); // current target: 0=M0, 1=M1 (double buffer)
+	#if defined(_MPU_STM32MP13)
+	const auto callbacks = crt.streamCallbacks[stream];
+	if (crt.streamStates[stream] == _DMA_STATE_ABORT) {
+		if (crt[CR[stream]].bitof(_DMA_SxCR_POS_EN)) return;
+		crt[CR[stream]].setof(_DMA_SxCR_POS_TCIE, false);
+		crt[CR[stream]].setof(_DMA_SxCR_POS_HTIE, false);
+		crt[CR[stream]].setof(_DMA_SxCR_POS_TEIE, false);
+		crt[CR[stream]].setof(_DMA_SxCR_POS_DMEIE, false);
+		crt[FCR[stream]].setof(_DMA_SxFCR_POS_FEIE, false);
+		// IFCR is write-one-to-clear; do not read-modify-write pending flags.
+		crt[ifcr_reg] = uint32(0x3FU << posi);
+		crt.streamStates[stream] = _DMA_STATE_READY;
+		if (crt.streamErrors[stream] != _DMA_ERROR_NONE) {
+			if (callbacks.Error) callbacks.Error(callbacks.Context);
+			else if (!callbacks.HasHandler()) asserv(crt.XferErrorCallback)();
+		}
+		else if (callbacks.Abort) callbacks.Abort(callbacks.Context);
+		else if (!callbacks.HasHandler()) asserv(crt.XferAbortCallback)();
+		return;
+	}
+	if (crt.streamStates[stream] != _DMA_STATE_BUSY) return;
+	#else
 	auto& callbacks = crt.streamCallbacks[stream];
+	#endif
 	const bool has_stream_callbacks = callbacks.HasHandler();
 
 	// Transfer Error (aka HAL_DMA_IRQHandler TE block): clear + accumulate, callback handled at the end
@@ -179,6 +211,12 @@ static void _HandlerIRQ_DMAStreamx(byte dma_id, byte stream) {
 		crt[ifcr_reg] = (1U << (posi + _DMA_SxFLAG_POS_DMEIF));
 		crt.streamErrors[stream] |= _DMA_ERROR_DME;
 	}
+	#if defined(_MPU_STM32MP13)
+	if (crt.streamErrors[stream] != _DMA_ERROR_NONE) {
+		crt[unsigned(stream)].AbortRupt();
+		return;
+	}
+	#endif
 	// Half Transfer Complete
 	if ((flag & (1U << (posi + _DMA_SxFLAG_POS_HTIF))) && (cr & (1U << _DMA_SxCR_POS_HTIE))) {
 		crt[ifcr_reg] = (1U << (posi + _DMA_SxFLAG_POS_HTIF));
@@ -201,6 +239,9 @@ static void _HandlerIRQ_DMAStreamx(byte dma_id, byte stream) {
 			else if (!has_stream_callbacks) asserv(crt.XferHalfCallback)();
 		}
 	}
+	#if defined(_MPU_STM32MP13)
+	if (crt.streamGeneration[stream] != generation || crt.streamStates[stream] != _DMA_STATE_BUSY) return;
+	#endif
 	// Transfer Complete
 	if ((flag & (1U << (posi + _DMA_SxFLAG_POS_TCIF))) && (cr & (1U << _DMA_SxCR_POS_TCIE))) {
 		crt[ifcr_reg] = (1U << (posi + _DMA_SxFLAG_POS_TCIF)); // clear flag first

@@ -14,9 +14,7 @@ time_t startup_time;
 extern bool terminate_after_phase;
 extern bool treat_warn_as_erro;
 extern bool enable_warning;
-#define FILENAME_MAX 260
 extern FILE* outfile;
-extern char  outname[FILENAME_MAX];
 void exit(int);
 }
 
@@ -99,7 +97,7 @@ void handlog(void* _serious, ...)
 	case _LOG_FATAL:
 		if (outfile) {
 			fclose(outfile);
-			remove(outname);
+			remove(assembler_options.OutputName);
 		}
 		if (want_usage) usage();
 		exit(1);
@@ -110,8 +108,6 @@ void handlog(void* _serious, ...)
 	}
 	log_pass1 = 0, log_pass2 = 0, log_0file = 0, log_0severity = 0, log_warnt = ERR_WARN_NONE;//--auto clean flag
 }
-
-_ESYM_C char listname[];
 
 _ESYM_C bool warning_on[ERR_WARN_MAX + 1];
 static bool is_suppressed_warning(loglevel_t severity)
@@ -150,7 +146,7 @@ void printlog0(loglevel_t level, const char* fmt, ...)
 		char msg[1024];
 
 		snprintf(msg, sizeof msg, "%s", fmt);
-		if (*listname)
+		if (*assembler_options.ListName)
 			aasmlist.Error(level, *_tab_pref[_IMM(level)], msg);
 	}
 	printlogx(level, fmt, paras);

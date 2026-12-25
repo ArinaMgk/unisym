@@ -10,10 +10,7 @@
 _ESYM_C {
 extern bool terminate_after_phase;
 extern bool warning_on[ERR_WARN_MAX + 1];
-extern bool warning_on_global[ERR_WARN_MAX + 1];
 extern const struct warning warnings[ERR_WARN_MAX + 1];
-extern char listname[AASM_FILENAME_MAX];
-extern Preproc* preproc;
 extern int opt_verbose_info;
 extern int64_t global_offset_changed;
 extern int in_abs_seg;
@@ -176,12 +173,12 @@ void Assembler::AssembleFile(char* fname, StrList** depend_ptr)
 		Session.ActiveArchend = &driver;
 	};
 
-	pass_max = Session.PreviousOffsetChanged = (INT_MAX >> 1) + 2; /* Almost unlimited */
+	pass_max = Session.PreviousOffsetChanged = (INT_MAX >> 1) + 2; // Pass limit: effectively unlimited.
 	for (passn = 1; pass0 <= 2; passn++) {
 		int pass1, pass2;
-		pass1 = pass0 == 2 ? 2 : 1;	/* 1, 1, 1, ..., 1, 2 */
-		pass2 = passn > 1 ? 2 : 1;     /* 1, 2, 2, ..., 2, 2 */
-		/* pass0                           0, 0, 0, ..., 1, 2 */
+		pass1 = pass0 == 2 ? 2 : 1; // Parse pass: 1 until the final phase, then 2.
+		pass2 = passn > 1 ? 2 : 1; // Output pass: 1 on the first iteration, then 2.
+		// pass0 sequence: 0, 0, ..., 1, 2.
 
 		globalbits = Session.SectionBits = target.DefaultBits();
 		Session.CurrentCpu = target.Cpu();
@@ -200,12 +197,12 @@ void Assembler::AssembleFile(char* fname, StrList** depend_ptr)
 				Session.ActiveArchend->DumpArchend().architecture)
 			ConfigureTarget();
 		if (pass0 == 2) {
-			if (*listname)
-				Session.Listing->Initialize(listname);
+			if (*Session.Options->ListName)
+				Session.Listing->Initialize(Session.Options->ListName);
 		}
 		in_abs_seg = false;
 		Session.InAbsoluteSection = false;
-		global_offset_changed = 0;  /* Set when a label offset changes. */
+		global_offset_changed = 0;  // Labelsys increments this when a label moves.
 		Session.Location.segment = codeend.SelectSection(
 			NULL, pass2, Session.SectionBits);
 		if (target.BitsExplicit())
@@ -216,24 +213,21 @@ void Assembler::AssembleFile(char* fname, StrList** depend_ptr)
 			Session.Offsets.Clear();
 		}
 		ActivateArchend(*initial_archend, pass1, pass2);
-		preproc->reset(fname, pass1, eval_evaluate,
+		Session.Options->Preprocessor->reset(fname, pass1, eval_evaluate,
 			&Session.Listing->Legacy(),
 			pass1 == 2 ? depend_ptr : NULL);
-		MemCopyN(warning_on, warning_on_global, (ERR_WARN_MAX + 1) * sizeof(bool));
+		MemCopyN(warning_on, Session.Options->WarningEnabled,
+			(ERR_WARN_MAX + 1) * sizeof(bool));
 
 		Session.GlobalLineNumber = 0;
 		if (passn == 1)
 			Session.Location.known = true;
 		Session.Location.offset = offs = CurrentOffset();
 
-		while ((line = preproc->getline())) {
+		while ((line = Session.Options->Preprocessor->getline())) {
 			Directive d;
 			Session.GlobalLineNumber++;
 
-			/*
-		 * Here we parse our directives; this is not handled by the
-		 * 'real' parser.  This really should be a separate function.
-		 */
 			directive = line;
 			d = ParseDirective(&directive, &value);
 			if (d != Directive::None) {
@@ -307,7 +301,7 @@ void Assembler::AssembleFile(char* fname, StrList** depend_ptr)
 					ConfigureTarget();
 					break;
 				}
-				case Directive::Segment:		/* [SEGMENT n] */
+				case Directive::Segment: // [SEGMENT n]
 				case Directive::Section:
 					seg = codeend.SelectSection(
 						value, pass2, Session.SectionBits);
@@ -321,9 +315,9 @@ void Assembler::AssembleFile(char* fname, StrList** depend_ptr)
 						Session.Location.segment = seg;
 					}
 					break;
-				case Directive::Extern:		/* [EXTERN label:special] */
+				case Directive::Extern: // [EXTERN label:special]
 					if (*value == '$')
-						value++;        /* skip initial $ if present */
+						value++; // Skip the optional leading '$'.
 					if (pass0 == 2) {
 						q = value;
 						while (*q && *q != ':')
@@ -355,18 +349,18 @@ void Assembler::AssembleFile(char* fname, StrList** depend_ptr)
 						}
 						else
 							special = NULL;
-						if (!Labelsys::IsExternal(value)) { /* Allow repeated EXTERN. */
+						if (!Labelsys::IsExternal(value)) { // Repeated EXTERN declarations are allowed.
 							int temp = pass0;
-							pass0 = 1;  /* fake pass 1 in labels.c */
+							pass0 = 1; // Apply the declaration using pass-1 label rules.
 							Labelsys::DeclareGlobal(value, special
 							);
 							Labelsys::Define(value, SegAlloc(), 0L, NULL,
 								false, true, codeend);
 							pass0 = temp;
 						}
-					}           /* else  pass0 == 1 */
+					} // Otherwise this is pass 1.
 					break;
-				case Directive::Bits:		/* [BITS bits] */
+				case Directive::Bits: // [BITS bits]
 				{
 					int bits = ParseBits(value);
 					uint32_t abi = Session.AbiExplicit ? Session.CurrentAbi :
@@ -383,10 +377,10 @@ void Assembler::AssembleFile(char* fname, StrList** depend_ptr)
 					ConfigureTarget();
 					break;
 				}
-				case Directive::Global:		/* [GLOBAL symbol:special] */
+				case Directive::Global: // [GLOBAL symbol:special]
 					if (*value == '$')
-						value++;        /* skip initial $ if present */
-					if (pass0 == 2) {   /* pass 2 */
+						value++; // Skip the optional leading '$'.
+					if (pass0 == 2) { // Final pass.
 						q = value;
 						while (*q && *q != ':')
 							q++;
@@ -396,7 +390,7 @@ void Assembler::AssembleFile(char* fname, StrList** depend_ptr)
 							codeend.DefineSymbol(value, 0L, 0L, 3, q);
 						}
 					}
-					else if (pass2 == 1) {    /* pass == 1 */
+					else if (pass2 == 1) { // First output pass.
 						q = value;
 						validid = true;
 						if (!isidstart(*q))
@@ -418,14 +412,14 @@ void Assembler::AssembleFile(char* fname, StrList** depend_ptr)
 						else
 							special = NULL;
 						Labelsys::DeclareGlobal(value, special);
-					}           /* pass == 1 */
+					} // First output pass.
 					break;
-				case Directive::Common:		/* [COMMON symbol size:special] */
+				case Directive::Common: // [COMMON symbol size:special]
 				{
 					int64_t size;
 
 					if (*value == '$')
-						value++;        /* skip initial $ if present */
+						value++; // Skip the optional leading '$'.
 					p = value;
 					validid = true;
 					if (!isidstart(*p))
@@ -479,7 +473,7 @@ void Assembler::AssembleFile(char* fname, StrList** depend_ptr)
 					}
 					break;
 				}
-				case Directive::Absolute:		/* [ABSOLUTE address] */
+				case Directive::Absolute: // [ABSOLUTE address]
 					stdscan_reset();
 					stdscan_bufptr = value;
 					tokval.t_type = TOKEN_INVALID;
@@ -496,7 +490,7 @@ void Assembler::AssembleFile(char* fname, StrList** depend_ptr)
 						}
 					}
 					else if (passn == 1)
-						abs_offset = 0x100;     /* don't go near zero in case of / */
+						abs_offset = 0x100; // Keep the initial offset away from zero for division.
 					else {
 						//--auto clean flag
 						aasm_log(_LOG_PANIC, "invalid ABSOLUTE address in pass two");
@@ -507,7 +501,7 @@ void Assembler::AssembleFile(char* fname, StrList** depend_ptr)
 					Session.AbsoluteOffset = abs_offset;
 					Session.Location.segment = NO_SEG;
 					break;
-				case Directive::Debug:		/* [DEBUG] */
+				case Directive::Debug: // [DEBUG]
 					p = value;
 					q = debugid;
 					validid = true;
@@ -538,7 +532,7 @@ void Assembler::AssembleFile(char* fname, StrList** depend_ptr)
 							ReportDebugFailure(*Session.ActiveDebuginfo, "invalid debug directive");
 					}
 					break;
-				case Directive::Warning:		/* [WARNING {+|-|*}warn-name] */
+				case Directive::Warning: // [WARNING {+|-|*}warn-name]
 					while (*value && ascii_isspace(*value))
 						value++;
 
@@ -561,7 +555,7 @@ void Assembler::AssembleFile(char* fname, StrList** depend_ptr)
 							warning_on[i] = true;
 							break;
 						case 2:
-							warning_on[i] = warning_on_global[i];
+							warning_on[i] = Session.Options->WarningEnabled[i];
 							break;
 						}
 					}
@@ -570,7 +564,7 @@ void Assembler::AssembleFile(char* fname, StrList** depend_ptr)
 						aasm_log(_LOG_ERROR, "invalid warning id in WARNING directive");
 					}
 					break;
-				case Directive::Cpu:		/* [CPU] */
+				case Directive::Cpu: // [CPU]
 				{
 					uint32_t cpu = ParseCpu(value);
 					if (Session.ActiveArchend->ValidateBits(
@@ -655,7 +649,7 @@ void Assembler::AssembleFile(char* fname, StrList** depend_ptr)
 					ConfigureTarget();
 					break;
 				}
-				case Directive::List:		/* [LIST {+|-}] */
+				case Directive::List: // [LIST {+|-}]
 					while (*value && ascii_isspace(*value))
 						value++;
 
@@ -671,7 +665,7 @@ void Assembler::AssembleFile(char* fname, StrList** depend_ptr)
 						}
 					}
 					break;
-				case Directive::Default:		/* [DEFAULT] */
+				case Directive::Default: // [DEFAULT]
 					if (!Session.ActiveArchend->ProcessDefault(value)) err = 1;
 					break;
 				case Directive::Float:
@@ -701,7 +695,7 @@ void Assembler::AssembleFile(char* fname, StrList** depend_ptr)
 			}
 			memf(line);
 			Session.Location.offset = offs = CurrentOffset();
-		}                       /* end while (line = preproc->getline... */
+		} // End of the preprocessed input loop.
 		for (size_t index = 0; index < archend_count; index++) {
 			if (archend_states[index].LastPass == passn)
 				archend_states[index].Driver->EndPass(Session);
@@ -713,7 +707,7 @@ void Assembler::AssembleFile(char* fname, StrList** depend_ptr)
 		}
 
 		if (pass1 == 1)
-			preproc->cleanup(1);
+			Session.Options->Preprocessor->cleanup(1);
 
 		if ((passn > 1 && !global_offset_changed) || pass0 == 2) {
 			pass0++;
@@ -731,9 +725,7 @@ void Assembler::AssembleFile(char* fname, StrList** depend_ptr)
 			break;
 
 		if ((Session.StallCount > 997) || (passn >= pass_max)) {
-			/* We get here if the labels don't converge
-			 * Example: FOO equ FOO + 1
-			 */
+			// Offsets did not converge before the pass limit (for example, FOO equ FOO + 1).
 			 //--auto clean flag
 			aasm_log(_LOG_ERROR, "Can't find valid values for all labels after %d passes, giving up.", passn);
 			aasm_log(_LOG_ERROR, "Possible causes: recursive EQUs, macro abuse.");
@@ -751,10 +743,10 @@ void Assembler::AssembleFile(char* fname, StrList** depend_ptr)
 	for (size_t index = 0; index < archend_count; index++)
 		archend_states[index].Driver->Cleanup(Session);
 
-	preproc->cleanup(0);
+	Session.Options->Preprocessor->cleanup(0);
 	Session.Listing->Cleanup();
 	if (!terminate_after_phase && opt_verbose_info) {
-		/*  -On and -Ov switches */
+		// Report pass statistics for the -On and -Ov options.
 		fprintf(stdout, "info: assembly required 1+%d+1 passes\n", passn - 3);
 	}
 }
@@ -788,7 +780,7 @@ Assembler::Directive Assembler::ParseDirective(char** directive, char** value)
 
 	buf = *directive;
 
-	/*  allow leading spaces or tabs */
+	// Allow leading spaces or tabs.
 	while (*buf == ' ' || *buf == '\t')
 		buf++;
 
@@ -822,7 +814,7 @@ Assembler::Directive Assembler::ParseDirective(char** directive, char** value)
 	else {
 		*buf++ = '\0';
 		while (ascii_isspace(*buf))
-			buf++;              /* beppu - skip leading whitespace */
+			buf++; // Skip leading whitespace.
 		*value = buf;
 		while (*buf != ']')
 			buf++;

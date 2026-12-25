@@ -175,7 +175,9 @@ bool Parser::ParseConstructor(stduint record_id, MemberAccess access,
 	return parsed;
 }
 
-bool Parser::ParseConstructorCall(Value& destination, bool list_initialization) {
+bool Parser::ParseConstructorCall(Value& destination, bool list_initialization,
+	bool base_subobject) {
+	if (!base_subobject && !CheckObjectMaterialization(destination.type)) return false;
 	uni::Vector<Value> arguments;
 	bool parentheses = !list_initialization && Match("(");
 	if (list_initialization && !Require("{", "expected '{' before constructor arguments")) return false;
@@ -198,6 +200,8 @@ bool Parser::ParseConstructorCall(Value& destination, bool list_initialization) 
 	if (arguments.Count() == 1 && arguments.begin()[0].type.IsRecord() &&
 		arguments.begin()[0].type.record_id == destination.type.record_id)
 		return EmitRecordCopy(arguments.begin()[0], destination);
+	if (!records.begin()[destination.type.record_id - 1].has_constructor && !arguments.Count())
+		return DefaultInitializeObject(destination);
 	return EmitConstructorCall(destination, arguments, list_initialization);
 }
 
@@ -212,7 +216,10 @@ bool Parser::EmitConstructorCall(Value& destination, uni::Vector<Value>& argumen
 	stduint selected;
 	if (!SelectFunctionOverload(candidates, arguments, selected, true)) return false;
 	FunctionSymbol constructor = symbols.begin()[selected];
-	if (constructor.access != MemberAccess::Public && active_method_owner != constructor.owner_record_id)
+	if (constructor.access != MemberAccess::Public &&
+		active_method_owner != constructor.owner_record_id &&
+		!(constructor.access == MemberAccess::Protected &&
+			IsDerivedFrom(active_method_owner, constructor.owner_record_id)))
 		return Error("constructor is not accessible", DiagnosticStage::Semantic);
 	FunctionType signature = *FunctionSignature(constructor.type);
 	stduint supplied = arguments.Count();
@@ -249,7 +256,9 @@ bool Parser::EmitConstructorCall(Value& destination, uni::Vector<Value>& argumen
 bool Parser::ParseConstructorInitializers(stduint record_id) {
 	struct MemberInitializer {
 		stduint member = 0;
+		stduint base_record_id = 0;
 		stduint token = 0;
+		bool is_base = false;
 		uni::Vector<stduint> path;
 	};
 	uni::Vector<MemberInitializer> initializers;
@@ -258,15 +267,32 @@ bool Parser::ParseConstructorInitializers(stduint record_id) {
 		do {
 			uni::String name;
 			if (!ReadIdentifier(name, "expected member name in constructor initializer")) return false;
+			stduint base_record_id = 0;
+			for (const RecordBase& base : record.bases)
+				if (!StrCompare(records.begin()[base.record_id - 1].source_name.reference(),
+					name.reference())) base_record_id = base.record_id;
+			if (base_record_id) {
+				for (const MemberInitializer& previous : initializers)
+					if (previous.is_base && previous.base_record_id == base_record_id)
+						return Error("duplicate base class initializer", DiagnosticStage::Semantic);
+				MemberInitializer initializer;
+				initializer.is_base = true;
+				initializer.base_record_id = base_record_id;
+				initializer.token = position;
+				if (!SkipBalancedGroup() || !initializers.Append(initializer))
+					return Error("invalid base class initializer");
+				continue;
+			}
 			NameLookup found = LookupRecordName(name.reference(), record_id);
 			if (found.kind != NameKind::Member)
-				return Error("constructor initializer does not name a data member; bases and delegation are not supported",
+				return Error("constructor initializer does not name a direct base or data member",
 					DiagnosticStage::Semantic);
 			MemberInitializer initializer;
 			initializer.path = found.member_path;
 			if (!initializer.path.Append(found.index)) return Error("not enough memory for constructor member path");
 			initializer.member = initializer.path.begin()[0];
 			for (const MemberInitializer& previous : initializers) {
+				if (previous.is_base) continue;
 				stduint owner = record_id;
 				bool same = previous.path.Count() == initializer.path.Count();
 				for (stduint step = 0; step < previous.path.Count() && step < initializer.path.Count(); step++) {
@@ -303,6 +329,21 @@ bool Parser::ParseConstructorInitializers(stduint record_id) {
 	begin.source_token = body;
 	if (!begin.operands.Append(object.value) || !CurrentBlock().nodes.Append(begin))
 		return Error("not enough memory while beginning construction");
+	if (record.bases.Count()) {
+		const RecordBase& base = record.bases.begin()[0];
+		Value base_object = object;
+		if (!AdjustToBase(base_object, base.record_id)) return false;
+		const MemberInitializer* initializer = nullptr;
+		for (const MemberInitializer& candidate : initializers)
+			if (candidate.is_base && candidate.base_record_id == base.record_id) initializer = &candidate;
+		if (initializer) {
+			position = initializer->token;
+			bool list_initialization = Match("{");
+			if (!ParseConstructorCall(base_object, list_initialization, true)) return false;
+		}
+		else if (!DefaultInitializeObject(base_object)) return false;
+	}
+	if (!InitializeVirtualPointer(object)) return false;
 	if (record.kind == RecordKind::Union && initializers.Count()) {
 		AnalyzedNode activation = begin;
 		activation.kind = SyntaxKind::AggregateInit;
@@ -396,6 +437,71 @@ bool Parser::ParseConstructorInitializers(stduint record_id) {
 	return true;
 }
 
+bool Parser::InitializeVirtualPointer(const Value& destination) {
+	Type object_type = destination.type;
+	while (object_type.IsArray())
+		if (!object_type.RemoveArray(object_type)) return false;
+	if (!object_type.IsRecord() || object_type.record_id > records.Count()) return true;
+	const RecordSymbol& record = records[object_type.record_id - 1];
+	if (!record.has_virtual_functions) return true;
+	if (!record.vtable_name.getByteCount())
+		return Error("polymorphic record has no virtual table", DiagnosticStage::Lowering);
+
+	ExpressionReference slot_address = destination.value;
+	Type offset_type = Type::FromCArithmeticType(
+		frontend_c_detail::PointerIntegerType(data_layout, true));
+	Type byte_type;
+	byte_type.integer_rank = IntegerRank::Char;
+	byte_type.is_unsigned = true;
+	if (record.vptr_offset_bits) {
+		if (record.vptr_offset_bits % target.byte_bits)
+			return Error("virtual pointer is not byte aligned", DiagnosticStage::Lowering);
+		Value offset;
+		if (!EmitConstant((stdsint)(record.vptr_offset_bits / target.byte_bits), offset, offset_type)) return false;
+		AnalyzedNode address;
+		address.source_token = position;
+		address.kind = SyntaxKind::PtrAdd;
+		address.source_type = byte_type;
+		address.has_object_type = true;
+		address.type = clover::Type::I8;
+		address.has_result = true;
+		address.result = NewValue(clover::Type::Ptr);
+		if (!address.operands.Append(destination.value) || !address.operands.Append(offset.value) ||
+			!CurrentBlock().nodes.Append(address))
+			return Error("not enough memory while addressing virtual pointer", DiagnosticStage::Lowering);
+		slot_address = address.result;
+	}
+
+	AnalyzedNode table_address;
+	table_address.source_token = position;
+	table_address.kind = SyntaxKind::GlobalAddr;
+	table_address.source_type.kind = TypeKind::Void;
+	table_address.source_type.AddPointer();
+	table_address.type = clover::Type::Ptr;
+	table_address.has_result = true;
+	table_address.result = NewValue(clover::Type::Ptr);
+	table_address.name = record.vtable_name;
+	if (!CurrentBlock().nodes.Append(table_address))
+		return Error("not enough memory while addressing virtual table", DiagnosticStage::Lowering);
+
+	Type pointer_object = object_type;
+	pointer_object.kind = TypeKind::Void;
+	pointer_object.record_id = 0;
+	pointer_object.layers.Clear();
+	if (!pointer_object.AddPointer())
+		return Error("not enough memory while describing virtual pointer", DiagnosticStage::Lowering);
+	Value source;
+	source.type = pointer_object;
+	source.value = table_address.result;
+	source.valid = true;
+	Value destination_slot;
+	destination_slot.type = pointer_object;
+	destination_slot.value = slot_address;
+	destination_slot.valid = destination_slot.is_lvalue = true;
+	destination_slot.alignment = target.pointer_bits / target.byte_bits;
+	return EmitStore(source, destination_slot, true);
+}
+
 bool Parser::DefaultInitializeObject(Value& destination) {
 	const Type& type = destination.type;
 	if (type.IsRecord() && records.begin()[type.record_id - 1].has_constructor) {
@@ -410,6 +516,12 @@ bool Parser::DefaultInitializeObject(Value& destination) {
 		if (!begin.operands.Append(destination.value) || !CurrentBlock().nodes.Append(begin))
 			return Error("not enough memory for implicit default initialization");
 	}
+	if (type.IsRecord() && records.begin()[type.record_id - 1].bases.Count()) {
+		const RecordBase& base = records.begin()[type.record_id - 1].bases.begin()[0];
+		Value base_object = destination;
+		if (!AdjustToBase(base_object, base.record_id) || !DefaultInitializeObject(base_object)) return false;
+	}
+	if (type.IsRecord() && !InitializeVirtualPointer(destination)) return false;
 	if (type.IsArray()) {
 		Type element;
 		if (!type.RemoveArray(element)) return Error("invalid array element type", DiagnosticStage::Semantic);
@@ -469,7 +581,13 @@ bool Parser::RequiresConstruction(const Type& type, unsigned depth) const {
 	}
 	if (!type.IsRecord()) return false;
 	const RecordSymbol& record = records.begin()[type.record_id - 1];
-	if (record.has_constructor) return true;
+	if (record.has_constructor || record.has_virtual_functions) return true;
+	for (const RecordBase& base : record.bases) {
+		Type base_type;
+		base_type.kind = TypeKind::Record;
+		base_type.record_id = base.record_id;
+		if (RequiresConstruction(base_type, depth + 1)) return true;
+	}
 	for (const RecordMember& member : record.members)
 		if (RequiresConstruction(member.type, depth + 1)) return true;
 	return false;

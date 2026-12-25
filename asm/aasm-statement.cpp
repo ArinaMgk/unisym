@@ -7,10 +7,6 @@
 #include "../inc/cpp/Format/Code.hpp"
 #include "../inc/cpp/Lango/Archend.hpp"
 
-_ESYM_C {
-extern bool using_debug_info;
-}
-
 namespace {
 
 enum class CommonStatementKind {
@@ -542,7 +538,7 @@ bool AssemblyStatementParser::ProcessCommonStatement(
 		int64_t unit_size = count * width_bytes;
 		result.size = unit_size * repeat;
 		if (parse_pass == 1) {
-			if (using_debug_info)
+			if (Session.Options->EnableDebugInfo)
 				SetAssemblySymbolType(Session.Options->Target.Codeend(), TYS_ELEMENTS(unit_size) | TY_BYTE);
 		}
 		else if (result.size > 0) {
@@ -602,7 +598,7 @@ bool AssemblyStatementParser::ProcessCommonStatement(
 		result.size = length * repeat;
 
 		if (parse_pass == 1) {
-			if (using_debug_info) SetAssemblySymbolType(Session.Options->Target.Codeend(), TY_LABEL);
+			if (Session.Options->EnableDebugInfo) SetAssemblySymbolType(Session.Options->Target.Codeend(), TY_LABEL);
 			fclose(file);
 			return true;
 		}
@@ -817,7 +813,7 @@ bool AssemblyStatementParser::ProcessCommonStatement(
 	result.size = single_size * repeat;
 
 	if (parse_pass == 1) {
-		if (using_debug_info)
+		if (Session.Options->EnableDebugInfo)
 			SetAssemblySymbolType(Session.Options->Target.Codeend(), unsigned_leb128 ? TY_LABEL :
 				(TYS_ELEMENTS(operand_number) | DataDebugType(width, floating)));
 		FreeDataItems(first);

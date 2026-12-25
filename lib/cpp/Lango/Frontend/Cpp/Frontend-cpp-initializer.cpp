@@ -31,8 +31,12 @@ bool Parser::CheckTrivialRecordCopy(const Type& type, unsigned depth) {
 		return type.RemoveArray(element) && CheckTrivialRecordCopy(element, depth + 1);
 	}
 	if (!type.IsRecord()) return type.IsArithmetic() || type.IsInteger() || type.IsPointer();
+	const RecordSymbol& record = records.begin()[type.record_id - 1];
+	if (record.bases.Count() || record.has_virtual_functions)
+		return Error("derived or polymorphic record copy is not supported yet",
+			DiagnosticStage::Semantic);
 	if (!CheckObjectType(type)) return false;
-	for (const RecordMember& member : records.begin()[type.record_id - 1].members)
+	for (const RecordMember& member : record.members)
 		if (!CheckTrivialRecordCopy(member.type, depth + 1)) return false;
 	return true;
 }
@@ -61,7 +65,14 @@ bool Parser::ParseObjectInitializer(Value& destination, bool zero_initialize, bo
 	if (!zero_initialize && (Is(";") || Is(",") || Is("}")) && RequiresConstruction(type))
 		return DefaultInitializeObject(destination);
 	if (!type.IsRecord()) return ParseLocalAggregateInitializer(type, destination, zero_initialize);
+	if (!CheckObjectMaterialization(type)) return false;
 	const RecordSymbol& record = records.begin()[type.record_id - 1];
+	if (record.bases.Count() && Is("{")) {
+		stduint saved_position = position;
+		Match("{");
+		if (Match("}")) return DefaultInitializeObject(destination);
+		position = saved_position;
+	}
 	bool aggregate = !record.has_user_provided_constructor;
 	for (const RecordMember& member : record.members)
 		if ((member.name.getByteCount() || member.is_anonymous_record) && member.access != MemberAccess::Public) aggregate = false;
@@ -245,6 +256,7 @@ bool Parser::ParseConstantAggregateInitializer(Value& destination, ConstantValue
 	stduint parent = current_block, begin = function.blocks.Count();
 	unsigned saved_count = function.value_count;
 	AnalyzedBlock initializer;
+	initializer.temporary_scope = true;
 	if (!function.blocks.Append(initializer)) return Error("not enough memory for aggregate initializer");
 	current_block = begin;
 	bool parsed = ParseObjectInitializer(destination, false, copy_initialization);

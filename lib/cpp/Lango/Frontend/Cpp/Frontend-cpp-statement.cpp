@@ -27,6 +27,12 @@ namespace uni::lango::frontend_cpp_internal {
 bool Parser::ParseStaticLocal(const uni::String& name, const Type& type,
 	const DeclarationSpecifiers& specifiers) {
 	if (!CheckObjectType(type)) return false;
+	if (!CheckObjectMaterialization(type)) return false;
+	Type materialized = type;
+	while (materialized.IsArray())
+		if (!materialized.RemoveArray(materialized)) return false;
+	if (materialized.IsRecord() && records[materialized.record_id - 1].has_virtual_functions)
+		return Error("static polymorphic objects are not supported yet", DiagnosticStage::Semantic);
 	stduint scope_begin = scope_begins.Count() ?
 		scope_begins[scope_begins.Count() - 1].declaration_begin : 0;
 	NameLookup previous = LookupName(name.reference());
@@ -125,6 +131,8 @@ bool Parser::ParseDeclaration() {
 			Value initializer;
 			ConstantValue reference_constant;
 			if (!ParseConstantInitializer(type, initializer, reference_constant, specifiers.is_constexpr)) return false;
+			if (initializer.is_temporary)
+				return Error("temporary lifetime extension is not supported", DiagnosticStage::Semantic);
 			Type referred;
 			if (!type.RemoveReference(referred))
 				return Error("invalid reference declaration", DiagnosticStage::Semantic);
@@ -239,6 +247,7 @@ bool Parser::ParseDeclaration() {
 			continue;
 		}
 		if (!CheckObjectType(type)) return false;
+		if (!CheckObjectMaterialization(type)) return false;
 		ExpressionReference address;
 		if (!DeclareLocal(name, type, address, specifiers.alignment)) return false;
 		stduint local_index = locals.Count() - 1;
@@ -286,6 +295,8 @@ bool Parser::ParseDeclaration() {
 bool Parser::ParseReturn() {
 	if (!Require("return", "expected return statement")) return false;
 	if (Match(";")) {
+		if (current_function_auto_return)
+			return Error("auto return type cannot be deduced from an empty return", DiagnosticStage::Semantic);
 		if (!current_return_type.IsVoid())
 			return Error("non-void function requires a return value", DiagnosticStage::Semantic);
 		AnalyzedNode instruction;
@@ -299,15 +310,35 @@ bool Parser::ParseReturn() {
 	if (current_return_type.IsVoid())
 		return Error("void function cannot return a value", DiagnosticStage::Semantic);
 	Value result;
-	if (!ParseExpression(result) || !ConvertForAssignment(result, current_return_type) ||
-		!Require(";", "expected ';' after return expression")) return false;
+	if (!ParseExpression(result)) return false;
+	if (current_function_auto_return) {
+		if (!result.type.IsRecord() && !ToRValue(result)) return false;
+		if (result.type.IsVoid() || result.type.IsVaList())
+			return Error("unsupported auto return expression type", DiagnosticStage::Semantic);
+		result.type.RemoveTopLevelCV();
+		if (!current_auto_return_deduced) {
+			current_return_type = result.type;
+			current_auto_return_deduced = true;
+		}
+		else if (!current_return_type.IsSame(result.type))
+			return Error("auto return statements deduce different types", DiagnosticStage::Semantic);
+	}
+	if (current_return_type.IsRecord()) {
+		if (!result.valid || !result.is_lvalue || !result.type.IsRecord() ||
+			result.type.record_id != current_return_type.record_id)
+			return Error("record return requires the same record type", DiagnosticStage::Semantic);
+		if (!CheckTrivialRecordCopy(result.type) || !CheckTrivialRecordCopy(current_return_type)) return false;
+	}
+	else if (!current_function_auto_return && !ConvertForAssignment(result, current_return_type)) return false;
+	if (!Require(";", "expected ';' after return expression")) return false;
 	if (current_return_type.IsInteger() && !ConvertInteger(result, ABIType(current_return_type)))
 		return false;
 	AnalyzedNode instruction;
 	instruction.source_token = position;
 	instruction.kind = SyntaxKind::Ret;
 	instruction.source_type = current_return_type;
-	instruction.type = ValueType(ABIType(current_return_type));
+	instruction.type = current_return_type.IsRecord() ? clover::Type::Ptr : ValueType(ABIType(current_return_type));
+	instruction.has_object_type = current_return_type.IsRecord();
 	if (!instruction.operands.Append(result.value) ||
 		!CurrentBlock().nodes.Append(instruction))
 		return Error("not enough memory while building return statement",
@@ -334,11 +365,20 @@ bool Parser::ParseControlledStatement(bool check_parent_declarations) {
 bool Parser::ParseIf() {
 	if (!Require("if", "expected if statement") ||
 		!Require("(", "expected '(' after if")) return false;
+	stduint parent_block = current_block, condition_block = function.blocks.Count();
+	AnalyzedBlock full_expression;
+	full_expression.temporary_scope = true;
+	if (!function.blocks.Append(full_expression)) return Error("not enough memory for condition lifetime");
+	current_block = condition_block;
 	Value condition;
 	if (!ParseExpression(condition) || !ToCondition(condition) ||
 		!Require(")", "expected ')' after if condition")) return false;
-
-	stduint parent_block = current_block;
+	current_block = parent_block;
+	AnalyzedNode evaluation;
+	evaluation.kind = SyntaxKind::Block;
+	evaluation.then_block = condition_block;
+	evaluation.source_token = position;
+	if (!CurrentBlock().nodes.Append(evaluation)) return Error("not enough memory for condition lifetime");
 	AnalyzedBlock branch;
 	if (!function.blocks.Append(branch))
 		return Error("not enough memory while recording if body", DiagnosticStage::Semantic);
@@ -380,6 +420,7 @@ bool Parser::ParseWhile() {
 	loop.kind = SyntaxKind::While;
 	loop.source_token = source_token;
 	AnalyzedBlock block;
+	block.temporary_scope = true;
 	loop.condition_block = function.blocks.Count();
 	if (!function.blocks.Append(block))
 		return Error("not enough memory while recording loop condition", DiagnosticStage::Semantic);
@@ -411,6 +452,7 @@ bool Parser::ParseDoWhile() {
 	loop.kind = SyntaxKind::DoWhile;
 	loop.source_token = source_token;
 	AnalyzedBlock block;
+	block.temporary_scope = true;
 	loop.body_block = function.blocks.Count();
 	if (!function.blocks.Append(block))
 		return Error("not enough memory while recording loop body", DiagnosticStage::Semantic);
@@ -444,6 +486,7 @@ bool Parser::ParseFor() {
 	loop.kind = SyntaxKind::For;
 	loop.source_token = source_token;
 	AnalyzedBlock block;
+	block.temporary_scope = true;
 	loop.init_block = function.blocks.Count();
 	if (!function.blocks.Append(block))
 		return Error("not enough memory while recording for initializer", DiagnosticStage::Semantic);
@@ -528,8 +571,6 @@ bool Parser::ParseStatement() {
 	if (Is("{")) return ParseBlock(true);
 	if (Is("typedef")) return ParseTypedef();
 	if (Is("using")) return ParseUsing();
-	if (Is("static") || Is("extern") || Is("inline") || Is("constexpr") || Is("alignb") || Is("packed")) return ParseDeclaration();
-	if (Is("return")) return ParseReturn();
 	if (Is("if")) return ParseIf();
 	if (Is("while")) return ParseWhile();
 	if (Is("do")) return ParseDoWhile();
@@ -537,9 +578,23 @@ bool Parser::ParseStatement() {
 	if (Is("break")) return ParseBreak();
 	if (Is("continue")) return ParseContinue();
 	if (Is("else")) return Error("else has no matching if");
-	if (IsTypeStart()) return ParseDeclaration();
 	if (Match(";")) return true;
-	return ParseExpressionStatement();
+	stduint parent = current_block;
+	AnalyzedBlock expression;
+	expression.temporary_scope = true;
+	stduint block = function.blocks.Count();
+	if (!function.blocks.Append(expression)) return Error("not enough memory for full-expression lifetime");
+	current_block = block;
+	bool parsed = Is("return") ? ParseReturn() :
+		(Is("static") || Is("extern") || Is("inline") || Is("constexpr") || Is("alignb") || Is("packed") ||
+		IsTypeStart()) ? ParseDeclaration() : ParseExpressionStatement();
+	current_block = parent;
+	if (!parsed) return false;
+	AnalyzedNode evaluation;
+	evaluation.kind = SyntaxKind::Block;
+	evaluation.then_block = block;
+	evaluation.source_token = position;
+	return CurrentBlock().nodes.Append(evaluation) || Error("not enough memory for full-expression lifetime");
 }
 
 bool Parser::ParseBlock(bool create_scope) {
@@ -911,6 +966,8 @@ bool Parser::LowerBlock(const AnalyzedFunction& source, stduint source_block,
 		instruction.type = node.type;
 		instruction.has_object_type = node.has_object_type;
 		if (node.has_object_type) instruction.object_type = CloverObjectType(node.source_type);
+		instruction.by_value_return = (node.kind == SyntaxKind::Call || node.kind == SyntaxKind::Ret) &&
+			node.source_type.IsRecord();
 		instruction.has_result = node.has_result;
 		if (node.has_result) {
 			if (node.result.id >= lowered_values.Count() ||

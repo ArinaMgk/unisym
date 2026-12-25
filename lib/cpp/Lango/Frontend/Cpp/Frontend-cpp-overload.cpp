@@ -29,6 +29,7 @@ namespace {
 		stduint symbol_index = 0;
 		bool is_template = false;
 		bool is_variadic = false;
+		int receiver_rank = -1; // Static functions have no implicit object conversion.
 		uni::Vector<stduint> arguments;
 	};
 
@@ -46,6 +47,7 @@ namespace {
 			if (!destination.RemoveReference(referred)) return -1;
 			bool source_const = source.IsConst();
 			bool target_const = referred.IsConst();
+			if (argument.is_temporary && (!target_const || referred.IsVolatile())) return -1;
 			if (source_const && !target_const) return -1;
 			bool source_volatile = source.IsVolatile(), target_volatile = referred.IsVolatile();
 			if (source_volatile && !target_volatile) return -1;
@@ -88,6 +90,10 @@ namespace {
 	bool BetterRank(const CandidateRank& left, const CandidateRank& right,
 		bool& equivalent) {
 		bool left_better = false, right_better = false;
+		if (left.receiver_rank >= 0 && right.receiver_rank >= 0) {
+			left_better = left.receiver_rank < right.receiver_rank;
+			right_better = left.receiver_rank > right.receiver_rank;
+		}
 		if (left.arguments.Count() != right.arguments.Count()) return false;
 		for (stduint index = 0; index < left.arguments.Count(); index++) {
 		if (left.arguments.begin()[index] < right.arguments.begin()[index]) left_better = true;
@@ -104,7 +110,8 @@ namespace {
 }
 
 bool Parser::SelectFunctionOverload(const uni::Vector<stduint>& candidates,
-	const uni::Vector<Value>& arguments, stduint& selected, bool namespace_only) {
+	const uni::Vector<Value>& arguments, stduint& selected, bool namespace_only,
+	const Type* receiver_type) {
 	uni::Vector<CandidateRank> viable;
 	for (stduint candidate_index : candidates) {
 		if (candidate_index >= symbols.Count())
@@ -119,11 +126,42 @@ bool Parser::SelectFunctionOverload(const uni::Vector<stduint>& candidates,
 		rank.symbol_index = candidate_index;
 		rank.is_template = symbol.is_template_instance;
 		rank.is_variadic = signature->is_variadic;
+		// C++17 [over.match.funcs]: include the implicit object's qualification conversion.
+		if (symbol.owner_record_id && !symbol.is_static_member &&
+			symbol.function_kind != FunctionKind::Constructor) {
+			if (!receiver_type ||
+				(receiver_type->record_id != symbol.owner_record_id &&
+					!IsDerivedFrom(receiver_type->record_id, symbol.owner_record_id)) ||
+				receiver_type->IsVolatile() || (receiver_type->IsConst() && !signature->is_const_member)) continue;
+			rank.receiver_rank = receiver_type->record_id == symbol.owner_record_id ?
+				(signature->is_const_member == receiver_type->IsConst() ? 0 : 1) : 2;
+		}
 		bool possible = true;
 		for (stduint index = 0; index < arguments.Count(); index++) {
 			int conversion = index < signature->parameter_types.Count() ?
 				ConversionRank(arguments.begin()[index],
 					signature->parameter_types.begin()[index], data_layout) : 8;
+			if (conversion < 0 && index < signature->parameter_types.Count()) {
+				const Value& argument = arguments.begin()[index];
+				const Type& parameter = signature->parameter_types.begin()[index];
+				Type source_object, target_object;
+				bool derived_conversion = false;
+				if (parameter.IsReference() && argument.is_lvalue && argument.type.IsRecord() &&
+					parameter.RemoveReference(target_object)) {
+					source_object = argument.type;
+					derived_conversion = source_object.IsRecord() && target_object.IsRecord() &&
+						IsDerivedFrom(source_object.record_id, target_object.record_id) &&
+						(!source_object.IsConst() || target_object.IsConst()) &&
+						(!source_object.IsVolatile() || target_object.IsVolatile());
+				}
+				else if (argument.type.IsPointer() && parameter.IsPointer() &&
+					argument.type.RemovePointer(source_object) && parameter.RemovePointer(target_object))
+					derived_conversion = source_object.IsRecord() && target_object.IsRecord() &&
+						IsDerivedFrom(source_object.record_id, target_object.record_id) &&
+						(!source_object.IsConst() || target_object.IsConst()) &&
+						(!source_object.IsVolatile() || target_object.IsVolatile());
+				if (derived_conversion) conversion = 2;
+			}
 			if (conversion < 0) {
 				possible = false;
 				break;

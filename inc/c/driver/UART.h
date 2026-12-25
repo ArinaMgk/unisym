@@ -74,6 +74,20 @@ namespace uni {
 #endif
 }
 
+#if defined(_MPU_STM32MP13)
+namespace uni {
+	enum class XARTReceiveReason : byte { Idle, Half, Complete, Error, Aborted };
+	// Offsets and lengths are bytes in the caller-owned DMA receive buffer.
+	struct XARTReceiveEvent {
+		XARTReceiveReason reason;
+		stduint offset;
+		stduint length;
+		XARTReceiveEvent(XARTReceiveReason cause = XARTReceiveReason::Complete, stduint start = 0, stduint bytes = 0)
+			: reason(cause), offset(start), length(bytes) {}
+	};
+}
+#endif
+
 /// UART
 #if defined(_MCU_Intel8051)
 
@@ -138,7 +152,33 @@ namespace uni {
 		#endif
 	#if defined(_MPU_STM32MP13)
 	private:
+		friend class USART_t;
 		uint32 dma_paused = 0;
+		byte dma_active = 0;
+		byte dma_done = 0;
+		byte dma_circular = 0;
+		byte dma_pending = 0;
+		byte dma_stop_paths = 0;
+		bool dma_sync = false;
+		bool dma_idle = false;
+		bool dma_wire_done = false;
+		bool dma_stop_notify = false;
+		bool dma_saved_overrun = false;
+		bool dma_transmit_only = false;
+		bool dma_rx_stop_boundary = false;
+		uint32 dma_generation = 0;
+		uint64 dma_rx_cycle = 0;
+		uint64 dma_rx_reported = 0;
+		XARTReceiveReason dma_stop_reason = XARTReceiveReason::Aborted;
+		int StartDMA(const char* tx, char* rx, stduint bytes, bool synchronous, bool idle);
+		bool StopDMA(byte paths);
+		bool AbortDMA(byte paths, XARTReceiveReason reason, bool notify);
+		void DMAComplete(bool transmit, bool half);
+		void DMAStopped(bool transmit);
+		void DMAError(bool transmit);
+		void FinishDMA();
+		void PublishDMAReceive(uint64 end, XARTReceiveReason reason);
+		bool HandleDMAInterrupt();
 	#endif
 	protected:
 		#if defined(_MCU_STM32) \
@@ -204,6 +244,7 @@ namespace uni {
 		UARTStopBit stopbit = UARTStopBit::One;
 		#endif
 		#if defined(_MCU_STM32H7x) || defined(_MPU_STM32MP13)
+		uint32 polling_timeout_ms = XART_POLLING_TIMEOUT_DEFAULT_MS;
 		WordLength_E wordlen = WordLength_E::Bits8;
 		
 		XARTHwFlowCtl_E hwflow = XARTHwFlowCtl_E::None;
@@ -342,6 +383,10 @@ namespace uni {
 		UART_t& setStopBit(UARTStopBit val) { stopbit = val; return self; }
 		#endif
 		#if defined(_MCU_STM32H7x) || defined(_MPU_STM32MP13)
+		// Milliseconds per polling operation: zero never waits; FOREVER explicitly disables the deadline.
+		UART_t& setPollingTimeout(uint32 milliseconds) { polling_timeout_ms = milliseconds; return self; }
+		// A running operation uses the value captured at its entry.
+		uint32 getPollingTimeout() const { return polling_timeout_ms; }
 		WordLength_E getWordLength() const { return wordlen; }
 		stduint getWordLengthBits() {
 			switch (wordlen) {
@@ -388,6 +433,14 @@ namespace uni {
 		void ResumeDMA();
 		void StopDMA();
 		stduint getDMARequestID(bool is_tx) const;
+		#endif
+		#if defined(_MPU_STM32MP13)
+		// DMA only. Success returns capacity; receive events report newly available byte spans.
+		// The buffer must be DMA-accessible and cache-coherent. Circular data is borrowed until overwritten.
+		stduint ReceiveToIdle(char* data, stduint capacity, IOMethod method = IOMethod::DMA);
+		// Called in interrupt context; copy the event before rearming or stopping this peripheral.
+		void (*handler_receive)(UART_t&, const XARTReceiveEvent&) = nullptr;
+		XARTReceiveEvent receive_event;
 		#endif
 		#if defined(_MCU_STM32H7x)
 		// Read the selected UART/USART kernel clock source without modifying the peripheral.
@@ -438,6 +491,12 @@ namespace uni {
 namespace uni {
 
 	class USART_t : public UART_t {
+	#if defined(_MPU_STM32MP13)
+	public:
+		// Master receive DMA repeatedly transmits this caller-owned byte/halfword with TX MINC disabled.
+		// Keep it DMA-accessible, cache-coherent and alive until completion or confirmed abort.
+		const uint16* dma_dummy = nullptr;
+	#endif
 	#if defined(_MCU_STM32H7x)
 	protected:
 		bool dma_tcv_active = false; // Transceive DMA: true while dual DMA active

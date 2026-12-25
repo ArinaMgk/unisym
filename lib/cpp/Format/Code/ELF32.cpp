@@ -26,6 +26,7 @@
 
 #include "../../../../inc/c/stdinc.h"
 #include "../../../../inc/c/strbuff.h"
+#include "../../../../inc/cpp/Datype/Map/RedBlackTree.hpp"
 #include "../../../../inc/cpp/Datype/Map/SparseMap.hpp"
 #include "../../../../inc/c/format/ELF.h"
 #include "../../../../inc/cpp/endian"
@@ -34,7 +35,6 @@
 #include "../../../../inc/cpp/Format/Debug/DWARF.hpp"
 #include "../../../../inc/cpp/Format/Code/ELF/ELF-riscv.hpp"
 #include "../../../../asm/inc/aasm.h"
-#include "../../../../asm/inc/rbtree.hpp"
 
 struct ELF32SymbolEntry {
 	LitEndian<uint32_t, true> Name;
@@ -90,7 +90,7 @@ struct Reloc {
 };
 
 struct Symbol {
-	struct rbtree symv;	       /* symbol value and symbol rbtree */
+	uint32_t value;
 	int32_t strpos;	       /* string table position of name */
 	int32_t section;	       /* section ID of the symbol */
 	int type;                  /* symbol type */
@@ -114,7 +114,7 @@ struct Section {
 	Strbuff* rel;
 	int32_t rellen;
 	struct Reloc* head, ** tail;
-	struct rbtree* gsyms;       /* global symbols in section */
+	uni::RedBlackTree<uint32_t, Symbol*>* global_symbols;
 	uint8_t arm_mapping;
 };
 
@@ -439,7 +439,7 @@ static bool EnsureDwarfLocation(const uni::DwarfCodeLocation& location)
 		symbol->section = section_index;
 		symbol->type = STT_NOTYPE;
 		symbol->other = STV_DEFAULT;
-		symbol->symv.key = static_cast<int32>(location.offset);
+		symbol->value = static_cast<uint32_t>(location.offset);
 		nlocals++;
 	}
 	return true;
@@ -804,6 +804,7 @@ static void elf_cleanup(int debuginfo)
 			sects[i]->head = sects[i]->head->next;
 			memf(r);
 		}
+		delete sects[i]->global_symbols;
 	}
 	memf(sects);
 	StrbuffFree(syms);
@@ -847,7 +848,7 @@ static int elf_make_section(char* name, int type, int flags, int align)
 	s->type = type;
 	s->flags = flags;
 	s->align = align;
-	s->gsyms = NULL;
+	s->global_symbols = nullptr;
 	s->arm_mapping = ARM_MAPPING_NONE;
 
 	if (nsects >= sectlen)
@@ -1051,7 +1052,7 @@ static void elf_deflabel(char* name, int32_t segment, int64_t offset,
 
 	sym = (Symbol*)StrbuffEalloc(syms);
 
-	MemSet(&sym->symv, 0, sizeof(struct rbtree));
+	sym->value = 0;
 
 	sym->strpos = pos;
 	sym->type = is_global ? SYM_GLOBAL : 0;
@@ -1083,7 +1084,7 @@ static void elf_deflabel(char* name, int32_t segment, int64_t offset,
 
 	if (is_global == 2) {
 		sym->size = offset;
-		sym->symv.key = 0;
+		sym->value = 0;
 		sym->section = SHN_COMMON;
 		/*
 		 * We have a common variable. Check the special text to see
@@ -1092,13 +1093,13 @@ static void elf_deflabel(char* name, int32_t segment, int64_t offset,
 		 */
 		if (special) {
 			bool err = 0;
-			sym->symv.key = readnum(special, &err);
+			sym->value = readnum(special, &err);
 			if (err) {
 				//--auto clean flag
 				aasm_log(_LOG_ERROR, "alignment constraint `%s' is not a valid number", special);
 			}
-			else if ((sym->symv.key | (sym->symv.key - 1))
-				!= 2 * sym->symv.key - 1) {
+			else if ((sym->value | (sym->value - 1))
+				!= 2 * sym->value - 1) {
 				//--auto clean flag
 				aasm_log(_LOG_ERROR, "alignment constraint `%s' is not a power of two", special);
 			}
@@ -1106,7 +1107,7 @@ static void elf_deflabel(char* name, int32_t segment, int64_t offset,
 		special_used = true;
 	}
 	else
-		sym->symv.key = (sym->section == SHN_UNDEF ? 0 : offset);
+		sym->value = (sym->section == SHN_UNDEF ? 0 : offset);
 	if (elf_machine == EM_ARM && elf_arm_instruction_set == 1 &&
 		sym->section > 0 && sym->section <= nsects &&
 		(sects[sym->section - 1]->flags & SHF_EXECINSTR) &&
@@ -1151,13 +1152,19 @@ static void elf_deflabel(char* name, int32_t segment, int64_t offset,
 		}
 		else if (sym->section != SHN_ABS) {
 			/*
-			 * This is a global symbol; so we must add it to the rbtree
-			 * of global symbols in its section.
-			 *
-			 * In addition, we check the special text for symbol
-			 * type and size information.
+			 * Add the symbol to its section index before checking the
+			 * special text for type and size information.
 			 */
-			sects[sym->section - 1]->gsyms = rbtree::rb_insert(sects[sym->section - 1]->gsyms, &sym->symv);
+			Section* section = sects[sym->section - 1];
+			if (!section->global_symbols) {
+				section->global_symbols =
+					new (std::nothrow_t{}) uni::RedBlackTree<uint32_t, Symbol*>();
+				if (!section->global_symbols)
+					aasm_log(_LOG_FATAL, "unable to allocate an ELF32 global symbol index");
+			}
+			auto result = section->global_symbols->Insert(sym->value, sym);
+			if (result == uni::RedBlackTreeInsertResult::OutOfMemory)
+				aasm_log(_LOG_FATAL, "unable to store an ELF32 global symbol index");
 
 			if (special) {
 				int n = StrSpanExclude(special, " \t");
@@ -1277,7 +1284,7 @@ static void elf_add_mapping_symbol(struct Section* section, const char* name)
 	symbol->strpos = pos;
 	symbol->section = section_number;
 	symbol->other = STV_DEFAULT;
-	symbol->symv.key = section->len;
+	symbol->value = section->len;
 	nlocals++;
 }
 
@@ -1368,7 +1375,7 @@ static bool elf_find_reloc_symbol(int32_t segment, int32_t offset,
 	while ((symbol = (Symbol*)StrbuffEread(syms))) {
 		bool symbol_global = !!(symbol->type & SYM_GLOBAL);
 		if (symbol_global == global && symbol->section == section &&
-			symbol->symv.key == offset) {
+			symbol->value == offset) {
 			result = symbol_global ?
 				GLOBAL_TEMP_BASE + symbol->globnum : -(local + 1);
 			return true;
@@ -1707,11 +1714,8 @@ void elf32_emit_fixup(const uni::CodeFixup& fixup)
  * offset from the symbol rather than the section. Should always be
  * zero when returning from an exact call.
  *
- * Limitation: if you define two symbols at the same place,
- * confusion will occur.
- *
- * Inefficiency: we search, currently, using a linked list which
- * isn't even necessarily sorted.
+ * If multiple symbols have the same address, the first indexed symbol
+ * is used for location-based relocation.
  */
 static int32_t elf_add_gsym_reloc(struct Section* sect,
 	int32_t segment, uint32_t offset,
@@ -1720,7 +1724,6 @@ static int32_t elf_add_gsym_reloc(struct Section* sect,
 	struct Reloc* r;
 	struct Section* s;
 	struct Symbol* sym;
-	struct rbtree* srb;
 	int i;
 
 	/*
@@ -1746,13 +1749,14 @@ static int32_t elf_add_gsym_reloc(struct Section* sect,
 		return offset;
 	}
 
-	srb = s->gsyms->rb_search(offset);
-	if (!srb || (exact && srb->key != offset)) {
+	const auto* entry = s->global_symbols ?
+		s->global_symbols->Floor(offset) : nullptr;
+	if (!entry || (exact && entry->key != offset)) {
 		//--auto clean flag
 		aasm_log(_LOG_ERROR, "unable to find a suitable global symbol for this reference");
 		return 0;
 	}
-	sym = container_of(srb, struct Symbol, symv);
+	sym = entry->value;
 
 	r = *sect->tail = malcof(Reloc);
 	sect->tail = &r->next;
@@ -1769,7 +1773,7 @@ static int32_t elf_add_gsym_reloc(struct Section* sect,
 
 	sect->nrelocs++;
 
-	return offset - sym->symv.key;
+	return offset - sym->value;
 }
 
 static void elf_out(int32_t segto, const void* data,
@@ -2213,7 +2217,7 @@ static Strbuff* elf_build_symtab(int32_t* len, int32_t* local)
 		if (sym->type & SYM_GLOBAL)
 			continue;
 		entry.Name = sym->strpos;
-		entry.Value = sym->symv.key | (sym->arm_thumb ? 1u : 0u);
+		entry.Value = sym->value | (sym->arm_thumb ? 1u : 0u);
 		entry.Size = sym->size;
 		entry.Info = (sym->type & 0x0f) |
 			(sym->weak ? STB_WEAK << 4 : (sym->type & 0xf0));
@@ -2242,7 +2246,7 @@ static Strbuff* elf_build_symtab(int32_t* len, int32_t* local)
 		if (!(sym->type & SYM_GLOBAL))
 			continue;
 		entry.Name = sym->strpos;
-		entry.Value = sym->symv.key | (sym->arm_thumb ? 1u : 0u);
+		entry.Value = sym->value | (sym->arm_thumb ? 1u : 0u);
 		entry.Size = sym->size;
 		entry.Info = (sym->type & 0x0f) |
 			(sym->weak ? STB_WEAK << 4 : (sym->type & 0xf0));
@@ -2458,7 +2462,7 @@ void elf32_set_symbol_info(const uni::CodeSymbolInfo& info)
 	char* name = new char[length];
 	StrbuffRewind(syms);
 	while (Symbol* symbol = static_cast<Symbol*>(StrbuffEread(syms))) {
-		if (symbol->section != section || symbol->symv.key != info.offset ||
+		if (symbol->section != section || symbol->value != info.offset ||
 			symbol->strpos <= 0 || static_cast<uint64>(symbol->strpos) >= strslen ||
 			length > strslen - symbol->strpos) continue;
 		StrbuffPopx(strs, symbol->strpos, name, length);

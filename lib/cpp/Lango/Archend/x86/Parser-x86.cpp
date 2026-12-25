@@ -77,7 +77,8 @@ static int prefix_slot(enum prefixes prefix)
 	}
 }
 
-static void process_size_override(insn* result, int operand)
+static void process_size_override(insn* result, int operand,
+	bool tasm_compatible)
 {
 	if (tokval.t_type == TOKEN_FIXED_SIZE) {
 		int type = FixedSizeOperandType(tokval.t_integer);
@@ -86,7 +87,7 @@ static void process_size_override(insn* result, int operand)
 		return;
 	}
 
-	if (tasm_compatible_mode) {
+	if (tasm_compatible) {
 		switch ((int)tokval.t_integer) {
 			/* For TASM compatibility a size override inside the
 			 * brackets changes the size of the operand, not the
@@ -168,7 +169,8 @@ static void process_size_override(insn* result, int operand)
 }
 
 X86Instruction* X86Parser::ParseLine(int pass, char* buffer,
-	X86Instruction* result, evalfunc evaluate)
+	X86Instruction* result, evalfunc evaluate,
+	bool tasm_compatible, int optimization_level)
 {
 	int operand;
 	int critical;
@@ -335,7 +337,7 @@ X86Instruction* X86Parser::ParseLine(int pass, char* buffer,
 			i = stdscan(NULL, &tokval); /* then skip the colon */
 			while (i == TOKEN_SPECIAL || i == TOKEN_FIXED_SIZE ||
 				i == TOKEN_PREFIX) {
-				process_size_override(result, operand);
+				process_size_override(result, operand, tasm_compatible);
 				i = stdscan(NULL, &tokval);
 			}
 		}
@@ -383,7 +385,7 @@ X86Instruction* X86Parser::ParseLine(int pass, char* buffer,
 			i = stdscan(NULL, &tokval); /* then skip the colon */
 			while (i == TOKEN_SPECIAL || i == TOKEN_FIXED_SIZE ||
 				i == TOKEN_PREFIX) {
-				process_size_override(result, operand);
+				process_size_override(result, operand, tasm_compatible);
 				i = stdscan(NULL, &tokval);
 			}
 			value = evaluate(stdscan, NULL, &tokval,
@@ -565,7 +567,7 @@ X86Instruction* X86Parser::ParseLine(int pass, char* buffer,
 				result->oprs[operand].segment = NO_SEG; /* don't care again */
 				result->oprs[operand].wrt = NO_SEG;     /* still don't care */
 
-				if (optimizing >= 0 && !(result->oprs[operand].type & STRICT))
+				if (optimization_level >= 0 && !(result->oprs[operand].type & STRICT))
 				{
 					/* Be optimistic */
 					result->oprs[operand].type |= SBYTE16 | SBYTE32 | SBYTE64;
@@ -579,7 +581,7 @@ X86Instruction* X86Parser::ParseLine(int pass, char* buffer,
 				if (is_simple(value)) {
 					if (reloc_value(value) == 1)
 						result->oprs[operand].type |= UNITY;
-					if (optimizing >= 0 &&
+					if (optimization_level >= 0 &&
 						!(result->oprs[operand].type & STRICT)) {
 						int64_t v64 = reloc_value(value);
 						int32_t v32 = (int32_t)v64;

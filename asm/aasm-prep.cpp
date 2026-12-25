@@ -16,40 +16,9 @@ _ESYM_C char* getenv(const char* name);
 
 static AssemblySession* assembly_session;
 
-/* Typical flow of text through preproc
- *
- * [pp_getline] gets tokenized lines, either
- *
- *   from a macro expansion
- *
- * or
- *   {
- *   read_line  gets raw text from stdmacpos, or predef, or current input file
- *   tokenize   converts to tokens
- *   }
- *
- * [expand_mmac_params] is used to expand %1 etc., unless a macro is being
- * defined or a false conditional is being processed (%0, %1, %+1, %-1, %%foo
- *
- * [do_directive] checks for directives
- *
- * [expand_smacro] is used to expand single line macros
- *
- * [expand_mmacro] is used to expand multi-line macros
- *
- * [detoken] is used to convert the line back to text
- */
+// Preprocessing tokenizes source, handles directives and macro expansion, then detokenizes each line.
 
-
-
-/*
-*Note on the storage of both SMacro and MMacros: the hash table
-* indexes them case-insensitively, and we then have to go through a
-* linked list of potential case aliases (and, for MMacros, parameter
-* ranges); this is to preserve the matching semantics of the earlier
-* code.  If the number of case aliases for a specific macro is a
-* performance issue, you may want to reconsider your coding style.
-*/
+// Macro lookup is case-insensitive; alias chains preserve spelling and parameter-range matching.
 
 struct Cond;
 struct Line;
@@ -65,49 +34,31 @@ struct SMacro {
 	Token *expansion;
 };// def of single-line macro
 
-/*
- * Store the definition of a multi-line macro. This is also used to
- * store the interiors of `%rep...%endrep' blocks, which are
- * effectively self-re-invoking multi-line macros which simply
- * don't have a name or bother to appear in the hash tables. %rep
- * blocks are signified by having a NULL `name' field.
- *
- * In a MMacro describing a `%rep' block, the `in_progress' field
- * isn't merely boolean, but gives the number of repeats left to
- * run.
- *
- * The `next' field is used for storing MMacros in hash tables; the
- * `next_active' field is for stacking them on istk entries.
- *
- * When a MMacro is being expanded, `params', `iline', `nparam',
- * `paramlen', `rotate' and `unique' are local to the invocation.
- */
+// Multi-line macros and %rep blocks share this record; a NULL name identifies a %rep block.
 struct MMacro {
 	MMacro *next;
 	char *name;
 	int nparam_min, nparam_max;
 	bool casesense;
-	bool plus;                   /* is the last parameter greedy? */
-	bool nolist;                 /* is this macro listing-inhibited? */
+	bool plus;                   //  is the last parameter greedy? 
+	bool nolist;                 //  is this macro listing-inhibited? 
 	int64_t in_progress;
-	Token *dlist;               /* All defaults as one list */
-	Token **defaults;           /* Parameter default pointers */
-	int ndefs;                  /* number of default parameters */
+	Token *dlist;               //  All defaults as one list 
+	Token **defaults;           //  Parameter default pointers 
+	int ndefs;                  //  number of default parameters 
 	Line *expansion;
 
 	MMacro *next_active;
-	MMacro *rep_nest;           /* used for nesting %rep */
-	Token **params;             /* actual parameters */
-	Token *iline;               /* invocation line */
+	MMacro *rep_nest;           //  used for nesting %rep 
+	Token **params;             //  actual parameters 
+	Token *iline;               //  invocation line 
 	unsigned int nparam, rotate;
 	int *paramlen;
 	uint64_t unique;
-	int lineno;                 /* Current line number on expansion */
+	int lineno;                 //  Current line number on expansion 
 };
 
-/*
- * The context stack is composed of a linked list of these.
- */
+// Each macro context owns its local macro table.
 struct Context {
 	Context *next;
 	char *name;
@@ -115,35 +66,17 @@ struct Context {
 	uint32_t number;
 };
 
-/*
- * This is the internal form which we break input lines up into.
- * Typically stored in linked lists.
- *
- * Note that `type' serves a double meaning: TOK_SMAC_PARAM is not
- * necessarily used as-is, but is intended to denote the number of
- * the substituted parameter. So in the definition
- *
- *     %define a(x,y) ( (x) & ~(y) )
- *
- * the token representing `x' will have its type changed to
- * TOK_SMAC_PARAM, but the one representing `y' will be
- * TOK_SMAC_PARAM+1.
- *
- * TOK_INTERNAL_STRING is a dirty hack: it's a single string token
- * which doesn't need quotes around it. Used in the pre-include
- * mechanism as an alternative to trying to find a sensible type of
- * quote to use on the filename we were passed.
- */
+// TOK_SMAC_PARAM encodes a parameter index; TOK_INTERNAL_STRING bypasses quoting for generated filenames.
 enum pp_token_type {
 	TOK_NONE = 0, TOK_WHITESPACE, TOK_COMMENT, TOK_ID,
 	TOK_PREPROC_ID, TOK_STRING,
 	TOK_NUMBER, TOK_FLOAT, TOK_SMAC_END, TOK_OTHER,
 	TOK_INTERNAL_STRING,
 	TOK_PREPROC_Q, TOK_PREPROC_QQ,
-	TOK_PASTE,			/* %+ */
-	TOK_INDIRECT,		/* %[...] */
-	TOK_SMAC_PARAM,		/* MUST BE LAST IN THE LIST!!! */
-	TOK_MAX = INT_MAX		/* Keep compiler from reducing the range */
+	TOK_PASTE,			//  %+ 
+	TOK_INDIRECT,		//  %[...] 
+	TOK_SMAC_PARAM,		//  MUST BE LAST IN THE LIST!!! 
+	TOK_MAX = INT_MAX		//  Keep compiler from reducing the range 
 };
 
 struct PreprocessorTokenField {
@@ -154,38 +87,14 @@ struct PreprocessorTokenField {
 	} auxiliary;
 };
 
-/*
- * Multi-line macro definitions are stored as a linked list of
- * these, which is essentially a container to allow several linked
- * lists of Tokens.
- *
- * Note that in this module, linked lists are treated as stacks
- * wherever possible. For this reason, Lines are _pushed_ on to the
- * `expansion' field in MMacro structures, so that the linked list,
- * if walked, would give the macro lines in reverse order; this
- * means that we can walk the list when expanding a macro, and thus
- * push the lines on to the `expansion' field in _istk_ in reverse
- * order (so that when popped back off they are in the right
- * order). It may seem cockeyed, and it relies on my design having
- * an even number of steps in, but it works...
- *
- * Some of these structures, rather than being actual lines, are
- * markers delimiting the end of the expansion of a given macro.
- * This is for use in the cycle-tracking and %rep-handling code.
- * Such structures have `finishes' non-NULL, and `first' NULL. All
- * others have `finishes' NULL, but `first' may still be NULL if
- * the line is blank.
- */
+// Lines are stacked in reverse expansion order; finishes marks macro or %rep boundaries.
 struct Line {
 	Line* next;
 	MMacro* finishes;
 	Token* first;
 };
 
-/*
- * To handle an arbitrary level of file inclusion, we maintain a
- * stack (ie linked list) of these things.
- */
+// Each include-stack entry tracks its file, conditional state, and active macro expansion.
 struct Include {
 	Include* next;
 	FILE* fp;
@@ -193,71 +102,35 @@ struct Include {
 	Line* expansion;
 	char* fname;
 	int lineno, lineinc;
-	MMacro* mstk;               /* stack of active macros/reps */
+	MMacro* mstk;               //  stack of active macros/reps 
 };
 
-/*
- * Include search path. This is simply a list of strings which get
- * prepended, in turn, to the name of an include file, in an
- * attempt to find the file if it's not in the current directory.
- */
+// Include paths are tried in order when a file is not found in the current directory.
 struct IncPath {
 	IncPath* next;
 	char* path;
 };
 
-/*
- * Conditional assembly: we maintain a separate stack of these for
- * each level of file inclusion. (The only reason we keep the
- * stacks separate is to ensure that a stray `%endif' in a file
- * included from within the true branch of a `%if' won't terminate
- * it and cause confusion: instead, rightly, it'll cause an error.)
- */
+// Each included file has its own conditional stack so its directives cannot close the caller's blocks.
 struct Cond {
 	Cond* next;
 	int state;
 };
 enum {
-	/*
-	 * These states are for use just after %if or %elif: IF_TRUE
-	 * means the condition has evaluated to truth so we are
-	 * currently emitting, whereas IF_FALSE means we are not
-	 * currently emitting but will start doing so if a %else comes
-	 * up. In these states, all directives are admissible: %elif,
-	 * %else and %endif. (And of course %if.)
-	 */
+	// After %if/%elif: emit a true branch, or wait for %else when false.
 	COND_IF_TRUE, COND_IF_FALSE,
-	/*
-	 * These states come up after a %else: ELSE_TRUE means we're
-	 * emitting, and ELSE_FALSE means we're not. In ELSE_* states,
-	 * any %elif or %else will cause an error.
-	 */
+	// After %else, emit only the selected branch; another %else or any %elif is invalid.
 	COND_ELSE_TRUE, COND_ELSE_FALSE,
-	/*
-	 * These states mean that we're not emitting now, and also that
-	 * nothing until %endif will be emitted at all. COND_DONE is
-	 * used when we've had our moment of emission
-	 * and have now started seeing %elifs. COND_NEVER is used when
-	 * the condition construct in question is contained within a
-	 * non-emitting branch of a larger condition construct,
-	 * or if there is an error.
-	 */
+	// COND_DONE skips later %elif branches; COND_NEVER marks a suppressed or invalid conditional.
 	COND_DONE, COND_NEVER
 };
 #define emitting(x) ( (x) == COND_IF_TRUE || (x) == COND_ELSE_TRUE )
 
-/*
- * These defines are used as the possible return values for do_directive
- */
+// Return values from do_directive.
 #define NO_DIRECTIVE_FOUND  0
 #define DIRECTIVE_FOUND	    1
 
- /*
-  * Condition codes. Note that we use c_ prefix not C_ because C_ is
-  * used in aasm.h for the "real" condition codes. At _this_ level,
-  * we treat CXZ and ECXZ as condition codes, albeit non-invertible
-  * ones, so we need a different enum...
-  */
+// Preprocessor condition codes include CXZ variants and avoid the C_ names in aasm.h.
 static const char* const conditions[] = {
 	"a", "ae", "b", "be", "c", "cxz", "e", "ecxz", "g", "ge", "l", "le",
 	"na", "nae", "nb", "nbe", "nc", "ne", "ng", "nge", "nl", "nle", "no",
@@ -275,20 +148,13 @@ static const enum pp_conds inverse_ccs[] = {
 	c_Z, c_NO, c_NP, c_PO, c_PE, c_none, c_NS, c_NZ
 };
 
-/*
- * Directive names.
- */
- /* If this is a an IF, ELIF, ELSE or ENDIF keyword */
+// Check whether a directive changes conditional-assembly state.
 static int is_condition(enum preproc_token arg)
 {
 	return PP_IS_COND(arg) || (arg == PP_ELSE) || (arg == PP_ENDIF);
 }
 
-/* For TASM compatibility we need to be able to recognise TASM compatible
- * conditional compilation directives. Using the NASM pre-processor does
- * not work, so we look for them specifically from the following list and
- * then jam in the equivalent NASM directive into the input stream.
- */
+// Map TASM conditional and include directives to equivalent preprocessor directives.
 
 enum {
 	TM_ARG, TM_ELIF, TM_ELSE, TM_ENDIF, TM_IF, TM_IFDEF, TM_IFDIFI,
@@ -308,9 +174,9 @@ int LocalOffset = 0;
 evalfunc prep_evaluate;
 #define evaluate prep_evaluate
 
-int pass;                /* HACK: pass 0 = generate dependencies only */
-StrList** dephead, ** deptail; /* Dependency list */
-uint64_t unique;    /* unique identifier numbers */
+int pass;                //  HACK: pass 0 = generate dependencies only 
+StrList** dephead, ** deptail; //  Dependency list 
+uint64_t unique;    //  unique identifier numbers 
 Line* predef = NULL;
 bool do_predef;
 ListGen* list;
@@ -320,29 +186,19 @@ MMacro* defining;// The multi-line macro we are currently defining, or the %rep 
 uint64_t nested_mac_count;
 uint64_t nested_rep_count;
 }
-/*
- * The number of macro parameters to allocate space for at a time.
- */
+// Grow macro-parameter storage in fixed-size increments.
 #define PARAM_DELTA 16
 
- /*
-  * The standard macro set: defined in macros.c in the array aasm_stdmac.
-  * This gives our position in the macro set, when we're processing it.
-  */
+// Current position in the generated standard-macro table.
   //{TODO} static
 _ESYM_C macros_t* stdmacpos = NULL;
 
-/*
- * The extra standard macros that come from the object format, if
- * any.
- */
+// Additional standard macros supplied by the output format.
  //{TODO} static
 _ESYM_C macros_t* extrastdmac = NULL;
 _ESYM_C bool any_extrastdmac = NULL;
 
-/*
- * Tokens are allocated in blocks to improve speed
- */
+// Allocate tokens from blocks to reduce per-token allocation overhead.
 #define TOKEN_BLOCKSIZE 4096
 static uni::Pchain token_pool(sizeof(PreprocessorTokenField), TOKEN_BLOCKSIZE);
 
@@ -356,9 +212,7 @@ static const PreprocessorTokenField& token_field(const Token* token)
 	return *(const PreprocessorTokenField*)token_pool.GetExtnField(token);
 }
 
-/*
- * Macros for safe checking of token pointers, avoid *(NULL)
- */
+// Null-safe token checks used by the preprocessor.
 #define tok_type_(x,t) ((x) && (x)->type == (t))
 #define skip_white_(x) if (tok_type_((x), TOK_WHITESPACE)) (x)=(x)->next
 #define tok_is_(x,v) (tok_type_((x), TOK_OTHER) && !StrCompare((x)->addr,(v)))
@@ -378,14 +232,11 @@ static void verror(loglevel_t severity, const char* fmt, va_list arg)
 	else
 		aasm_log(severity, "%s", buff);
 }
-/*
- * Since preprocessor always operate only on the line that didn't
- * arrived yet, we should always use ERR_OFFBY1.
- */
+// Preprocessor diagnostics point to the next unread source position.
 static void error_common(loglevel_t severity, const char* fmt, ...)
 {
 	va_list arg;
-	/* If we're in a dead branch of IF or something like it, ignore the error */
+	//  If we're in a dead branch of IF or something like it, ignore the error 
 	if (istk && istk->conds && !emitting(istk->conds->state))
 		return;
 	va_start(arg, fmt);
@@ -393,17 +244,12 @@ static void error_common(loglevel_t severity, const char* fmt, ...)
 	va_end(arg);
 }
 
-/*
- * Because %else etc are evaluated in the state context
- * of the previous branch, errors might get lost with error():
- *   %if 0 ... %else trailing garbage ... %endif
- * So %else etc should report errors with this function.
- */
+// Report %else/%elif errors even when the previous branch was suppressed.
 static void error_precond(int severity, const char* fmt, ...)
 {
 	va_list arg;
 
-	/* Only ignore the error if it's really in a dead branch */
+	//  Only ignore the error if it's really in a dead branch 
 	if (istk && istk->conds && istk->conds->state == COND_NEVER)
 		return;
 
@@ -499,24 +345,11 @@ void Preprocessor::pre_undefine(char* definition) {
 	predef = l;
 }
 
-/*
- * This function is used to assist with "runtime" preprocessor
- * directives. (e.g. pp_runtime("%define __BITS__ 64");)
- *
- * ERRORS ARE IGNORED HERE, SO MAKE COMPLETELY SURE THAT YOU
- * PASS A VALID STRING TO THIS FUNCTION!!!!!
- */
+// Apply a trusted runtime preprocessor directive; errors are ignored.
 
 static void free_tlist(Token* list);
 static int do_directive(Token* tline);
 void Preprocessor::runtime(char* definition) {
-	/*
-	 * This function is used to assist with "runtime" preprocessor
-	 * directives. (e.g. pp_runtime("%define __BITS__ 64");)
-	 *
-	 * ERRORS ARE IGNORED HERE, SO MAKE COMPLETELY SURE THAT YOU
-	 * PASS A VALID STRING TO THIS FUNCTION!!!!!
-	 */
 	Token* def;
 
 	def = tokenize(definition);
@@ -535,11 +368,7 @@ void Preprocessor::SetAssemblySession(AssemblySession* session) {
 
 // ---- ---- STATIC ---- ---- //
 
-/*
- *  this function creates a new Token and passes a pointer to it
- *  back to the caller.  It sets the type and text elements, and
- *  also the auxiliary and next elements to NULL.
- */
+// Allocate a token, initialize its type/text, and record its source location.
 static Token *new_Token(Token * next, stduint type, const char *text, int txtlen)
 {
 	Token *t = (Token*)token_pool.Acquire();
@@ -581,11 +410,7 @@ static Token *delete_Token(Token * t)
 
 // ----
 
-/*
- * Tokenize a line of text. This is a very simple process since we
- * don't need to parse the value out of e.g. numeric tokens: we
- * simply split one string into many.
- */
+// Split a source line into preprocessor tokens without evaluating numeric values.
 static Token *tokenize(char *line)
 {
 	char c, *p = line;
@@ -620,7 +445,7 @@ static Token *tokenize(char *line)
 				type = TOK_PREPROC_ID;
 		} else if (*p == '[') {
 		int lvl = 1;
-		line += 2;	/* Skip the leading %[ */
+		line += 2;	//  Skip the leading %[ 
 		p++;
 		while (lvl && (c = *p++)) {
 			switch (c) {
@@ -649,10 +474,10 @@ static Token *tokenize(char *line)
 		}
 		type = TOK_INDIRECT;
 		} else if (*p == '?') {
-		type = TOK_PREPROC_Q; /* %? */
+		type = TOK_PREPROC_Q; //  %? 
 		p++;
 		if (*p == '?') {
-			type = TOK_PREPROC_QQ; /* %?? */
+			type = TOK_PREPROC_QQ; //  %?? 
 			p++;
 		}
 			} else if (isidchar(*p) ||
@@ -674,9 +499,7 @@ static Token *tokenize(char *line)
 			while (*p && isidchar(*p))
 				p++;
 		} else if (*p == '\'' || *p == '"' || *p == '`') {
-			/*
-			 * A string token.
-			 */
+			// Quoted string token.
 			type = TOK_STRING;
 		p = aasm_skip_string(p);
 
@@ -687,11 +510,11 @@ static Token *tokenize(char *line)
 				//--auto clean flag
 				log_pass1 = 1;
 				aasm_log(_LOG_WARN, "unterminated string");
-				/* Handling unterminated strings by UNV */
-				/* type = -1; */
+				//  Handling unterminated strings by UNV 
+				//  type = -1; 
 			}
 		} else if (p[0] == '$' && p[1] == '$') {
-			type = TOK_OTHER;	/* TOKEN_BASE */
+			type = TOK_OTHER;	//  TOKEN_BASE 
 			p += 2;
 		} else if (isnumstart(*p)) {
 		bool is_hex = false;
@@ -699,9 +522,7 @@ static Token *tokenize(char *line)
 		bool has_e = false;
 		char c, *r;
 
-			/*
-			 * A numeric token.
-			 */
+			// Numeric token.
 
 		if (*p == '$') {
 		p++;
@@ -714,8 +535,7 @@ static Token *tokenize(char *line)
 		if (!is_hex && (c == 'e' || c == 'E')) {
 			has_e = true;
 			if (*p == '+' || *p == '-') {
-			/* e can only be followed by +/- if it is either a
-			   prefixed hex number or a floating-point number */
+			// A sign after 'e' belongs to an exponent only in numeric forms.
 			p++;
 			is_float = true;
 			}
@@ -726,16 +546,9 @@ static Token *tokenize(char *line)
 			if (*p == '+' || *p == '-')
 			p++;
 		} else if (isnumchar(c) || c == '_')
-			; /* just advance */
+			; //  just advance 
 		else if (c == '.') {
-			/* we need to deal with consequences of the legacy
-			   parser, like "1.nolist" being two tokens
-			   (TOK_NUMBER, TOK_ID) here; at least give it
-			   a shot for now.  In the future, we probably need
-			   a flex-based scanner with proper pattern matching
-			   to do it as well as it can be done.  Nothing in
-			   the world is going to help the person who wants
-			   0x123.p16 interpreted as two tokens, though. */
+			// Keep a trailing period separate unless numeric syntax follows it.
 			r = p;
 			while (*r == '_')
 			r++;
@@ -746,17 +559,17 @@ static Token *tokenize(char *line)
 			p = r;
 			is_float = true;
 			} else
-			break;	/* Terminate the token */
+			break;	//  Terminate the token 
 		} else
 			break;
 		}
-		p--;	/* Point to first character beyond number */
+		p--;	//  Point to first character beyond number 
 
 		if (p == line+1 && *line == '$') {
-		type = TOK_OTHER; /* TOKEN_HERE */
+		type = TOK_OTHER; //  TOKEN_HERE 
 		} else {
 		if (has_e && !is_hex) {
-			/* 1e13 is floating-point, but 1e13h is not */
+			//  1e13 is floating-point, but 1e13h is not 
 			is_float = true;
 		}
 
@@ -767,11 +580,7 @@ static Token *tokenize(char *line)
 			p++;
 			while (*p && ascii_isspace(*p))
 				p++;
-			/*
-			 * Whitespace just before end-of-line is discarded by
-			 * pretending it's a comment; whitespace just before a
-			 * comment gets lumped into the comment.
-			 */
+			// Discard trailing whitespace and attach pre-comment whitespace to the comment token.
 			if (!*p || *p == ';') {
 				type = TOK_COMMENT;
 				while (*p)
@@ -782,12 +591,7 @@ static Token *tokenize(char *line)
 			while (*p)
 				p++;
 		} else {
-			/*
-			 * Anything else is an operator of some kind. We check
-			 * for all the double-character operators (>>, <<, //,
-			 * %%, <=, >=, ==, !=, <>, &&, ||, ^^), but anything
-			 * else is a single-character operator.
-			 */
+			// Recognize supported two-character operators; all others are single-character tokens.
 			type = TOK_OTHER;
 			if ((p[0] == '>' && p[1] == '>') ||
 				(p[0] == '<' && p[1] == '<') ||
@@ -805,14 +609,8 @@ static Token *tokenize(char *line)
 			p++;
 		}
 
-		/* Handling unterminated string by UNV */
-		/*if (type == -1)
-		   {
-		   *tail = t = new_Token(NULL, TOK_STRING, line, p-line+1);
-		   t->addr[p-line] = *line;
-		   tail = &t->next;
-		   }
-		   else */
+		//  Handling unterminated string by UNV 
+		// Unterminated strings are retained as string tokens.
 		if (type != TOK_COMMENT) {
 			*tail = t = new_Token(NULL, type, line, p - line);
 			token_field(t).location.col = (stduint)(line - line_begin + 1);
@@ -824,11 +622,7 @@ static Token *tokenize(char *line)
 }
 
 
-/*
- * Convert a line of tokens back into text.
- * If expand_locals is not zero, identifiers of the form "%$*xxx"
- * will be transformed into ..@ctxnum.xxx
- */
+// Rebuild text from tokens, optionally expanding context-local macro names.
 static Context* get_ctx(const char* name, const char** namep, bool all_contexts);
 static char *detoken(Token * tlist, bool expand_locals)
 {
@@ -847,7 +641,7 @@ static char *detoken(Token * tlist, bool expand_locals)
 			else
 				t->addr = NULL;
 		}
-		/* Expand local macros here and not during preprocessing */
+		//  Expand local macros here and not during preprocessing 
 		if (expand_locals &&
 			t->type == TOK_PREPROC_ID && t->addr &&
 			t->addr[0] == '%' && t->addr[1] == '$') {
@@ -884,39 +678,19 @@ static char *detoken(Token * tlist, bool expand_locals)
 
 // ----
 
-/*
- * Compare a string to the name of an existing macro; this is a
- * simple wrapper which calls either StrCompare or StrCompareInsensitive
- * depending on the value of the `casesense' parameter.
- */
+// Compare macro names using the selected case-sensitivity mode.
 static int mStrCompare(const char* p, const char* q, bool casesense)
 {
 	return (casesense ? StrCompare : StrCompareInsensitive)(p, q);
 }
 
-/*
- * Compare a string to the name of an existing macro; this is a
- * simple wrapper which calls either StrCompare or StrCompareInsensitive
- * depending on the value of the `casesense' parameter.
- */
+// Compare macro-name prefixes using the selected case-sensitivity mode.
 static int mmemcmp(const char* p, const char* q, size_t l, bool casesense)
 {
 	return (casesense ? MemCompare: MemCompareInsensitive)(p, q, l);
 }
 
-/*
- * Return the Context structure associated with a %$ token. Return
- * NULL, having _already_ reported an error condition, if the
- * context stack isn't deep enough for the supplied number of $
- * signs.
- * If all_contexts == true, contexts that enclose current are
- * also scanned for such smacro, until it is found; if not -
- * only the context that directly results from the number of $'s
- * in variable's name.
- *
- * If "namep" is non-NULL, set it to the pointer to the macro name
- * tail, i.e. the part beyond %$...
- */
+// Resolve a %$ name to its context and suffix; optionally search enclosing contexts.
 static void* hash_findix(struct hash_table* hash, const char* str);
 static Context* get_ctx(const char* name, const char** namep, bool all_contexts)
 {
@@ -957,7 +731,7 @@ static Context* get_ctx(const char* name, const char** namep, bool all_contexts)
 		return ctx;
 
 	do {
-		/* Search for this smacro in found context */
+		// Search this context for the requested macro.
 		m = (SMacro*)hash_findix(&ctx->localmac, name);
 		while (m) {
 			if (!mStrCompare(m->name, name, m->casesense))
@@ -971,10 +745,7 @@ static Context* get_ctx(const char* name, const char** namep, bool all_contexts)
 
 // ----
 
-/*
- * Search for a key in the hash index; adding it if necessary
- * (in which case we initialize the data pointer to NULL.)
- */
+// Find a key case-insensitively, inserting it with NULL data when absent.
 static void** hash_findi_add(struct hash_table* hash, const char* str)
 {
 	struct hash_insert hi;
@@ -986,15 +757,11 @@ static void** hash_findi_add(struct hash_table* hash, const char* str)
 	if (r)
 		return r;
 
-	strx = StrHeap(str);	/* Use a more efficient allocator here? */
+	strx = StrHeap(str);	//  Use a more efficient allocator here? 
 	return hash_add(&hi, strx, NULL);
 }
 
-/*
- * Like hash_findi, but returns the data element rather than a pointer
- * to it.  Used only when not adding a new element, hence no third
- * argument.
- */
+// Return data for a case-insensitive key lookup, or NULL when absent.
 static void* hash_findix(struct hash_table* hash, const char* str)
 {
 	void** p = hash->hash_findi(str, NULL);
@@ -1003,14 +770,7 @@ static void* hash_findix(struct hash_table* hash, const char* str)
 
 // ---- ppscan
 
-/*
- * A scanner, suitable for use by the expression evaluator, which
- * operates on a line of Tokens. Expects a pointer to a pointer to
- * the first token in the line to be passed in as its private_data
- * field.
- *
- * FIX: This really needs to be unified with stdscan.
- */
+// Scan a token list for the expression evaluator using a Token** cursor as private data.
 static int ppscan(void* private_data, struct tokenval* tokval)
 {
 	Token** tlineptr = (Token**)private_data;
@@ -1042,12 +802,11 @@ static int ppscan(void* private_data, struct tokenval* tokval)
 
 		for (r = p, s = ourcopy; *r; r++) {
 			if (r >= p + MAX_KEYWORD)
-				return tokval->t_type = TOKEN_ID; /* Not a keyword */
+				return tokval->t_type = TOKEN_ID; //  Not a keyword 
 			*s++ = ascii_tolower(*r);
 		}
 		*s = '\0';
-		/* right, so we have an identifier sitting in temp storage. now,
-		 * is it actually a register or instruction name, or what? */
+		// Resolve the identifier as a register, instruction, or ordinary symbol.
 		return aasm_token_hash(ourcopy, tokval);
 	}
 
@@ -1105,22 +864,14 @@ static int ppscan(void* private_data, struct tokenval* tokval)
 			return tokval->t_type = TOKEN_DBL_OR;
 	}
 
-	/*
-	 * We have no other options: just return the first character of
-	 * the token text.
-	 */
+	// Return the first character for single-character operators.
 	return tokval->t_type = (token_type)tline->addr[0];
 }
 
 // ---- if
 
 
-/*
- * Determine whether one of the various `if' conditions is true or
- * not.
- *
- * We must free the tline we get passed.
- */
+// Evaluate a conditional directive and release its token list.
 static bool smacro_defined(Context* ctx, const char* name, int nparam, SMacro** defn, bool nocase);
 static Token* expand_smacro(Token* tline);
 static Token* expand_id(Token* tline);
@@ -1137,7 +888,7 @@ static bool if_condition(Token* tline, enum preproc_token ct)
 
 	switch (i) {
 	case PPC_IFCTX:
-		j = false;              /* have we matched yet? */
+		j = false;              //  have we matched yet? 
 		while (true) {
 			skip_white_(tline);
 			if (!tline)
@@ -1155,7 +906,7 @@ static bool if_condition(Token* tline, enum preproc_token ct)
 		break;
 
 	case PPC_IFDEF:
-		j = false;              /* have we matched yet? */
+		j = false;              //  have we matched yet? 
 		while (tline) {
 			skip_white_(tline);
 			if (!tline || (tline->type != TOK_ID &&
@@ -1183,7 +934,7 @@ static bool if_condition(Token* tline, enum preproc_token ct)
 			goto fail;
 		}
 		tt = tt->next;
-		j = true;               /* assume equality unless proved not */
+		j = true;               //  assume equality unless proved not 
 		while ((t->type != TOK_OTHER || StrCompare(t->addr, ",")) && tt) {
 			if (tt->type == TOK_OTHER && !StrCompare(tt->addr, ",")) {
 				//--auto clean flag
@@ -1199,10 +950,10 @@ static bool if_condition(Token* tline, enum preproc_token ct)
 				continue;
 			}
 			if (tt->type != t->type) {
-				j = false;      /* found mismatching tokens */
+				j = false;      //  found mismatching tokens 
 				break;
 			}
-			/* When comparing strings, need to unquote them first */
+			//  When comparing strings, need to unquote them first 
 			if (t->type == TOK_STRING) {
 				size_t l1 = aasm_unquote(t->addr, NULL);
 				size_t l2 = aasm_unquote(tt->addr, NULL);
@@ -1217,7 +968,7 @@ static bool if_condition(Token* tline, enum preproc_token ct)
 				}
 			}
 			else if (mStrCompare(tt->addr, t->addr, i == PPC_IFIDN) != 0) {
-				j = false;      /* found mismatching tokens */
+				j = false;      //  found mismatching tokens 
 				break;
 			}
 
@@ -1225,7 +976,7 @@ static bool if_condition(Token* tline, enum preproc_token ct)
 			tt = tt->next;
 		}
 		if ((t->type != TOK_OTHER || StrCompare(t->addr, ",")) || tt)
-			j = false;          /* trailing gunk on one end or other */
+			j = false;          //  trailing gunk on one end or other 
 		break;
 
 	case PPC_IFMACRO:
@@ -1340,10 +1091,10 @@ static bool if_condition(Token* tline, enum preproc_token ct)
 
 		j = false;
 		if (t) {
-			t = t->next;	/* Skip the actual token */
+			t = t->next;	//  Skip the actual token 
 			while (tok_type_(t, TOK_WHITESPACE))
 				t = t->next;
-			j = !t;		/* Should be nothing left */
+			j = !t;		//  Should be nothing left 
 		}
 		break;
 
@@ -1352,7 +1103,7 @@ static bool if_condition(Token* tline, enum preproc_token ct)
 		while (tok_type_(t, TOK_WHITESPACE))
 			t = t->next;
 
-		j = !t;			/* Should be empty */
+		j = !t;			//  Should be empty 
 		break;
 
 	case PPC_IF:
@@ -1394,9 +1145,7 @@ fail:
 // ---- init & free
 
 
-/*
- * Free a linked list of tokens.
- */
+// Free a linked token list.
 static void free_tlist(Token* list)
 {
 	while (list) {
@@ -1404,9 +1153,7 @@ static void free_tlist(Token* list)
 	}
 }
 
-/*
- * Free a linked list of lines.
- */
+// Free a linked line list and its token lists.
 static void free_llist(Line* list)
 {
 	Line* l;
@@ -1418,9 +1165,7 @@ static void free_llist(Line* list)
 	}
 }
 
-/*
- * Free an MMacro
- */
+// Free a multi-line macro and all owned expansions.
 static void free_mmacro(MMacro* m)
 {
 	memf(m->name);
@@ -1430,9 +1175,7 @@ static void free_mmacro(MMacro* m)
 	memf(m);
 }
 
-/*
- * Free all currently defined macros, and free the hash tables
- */
+// Free all single-line macros and their hash tables.
 static void free_smacro_table(struct hash_table* smt)
 {
 	SMacro* s;
@@ -1485,9 +1228,7 @@ static void free_macros(void)
 // ---- (un)define'
 
 
-/*
- * Common code for defining an smacro
- */
+// Define or replace a single-line macro.
 static bool define_smacro(Context* ctx, const char* mname, bool casesense, int nparam, Token* expansion)
 {
 	SMacro* smac, ** smhead;
@@ -1499,17 +1240,12 @@ static bool define_smacro(Context* ctx, const char* mname, bool casesense, int n
 			log_pass1 = 1;
 			aasm_log(_LOG_WARN, "single-line macro `%s' defined both with and without parameters", mname);
 
-			/* Some instances of the old code considered this a failure,
-			   some others didn't.  What is the right thing to do here? */
+			// Reject definitions that conflict on whether parameters are present.
 			free_tlist(expansion);
-			return false;	/* Failure */
+			return false;	//  Failure 
 		}
 		else {
-			/*
-			 * We're redefining, so we have to take over an
-			 * existing SMacro structure. This means freeing
-			 * what was already in it.
-			 */
+			// Reuse the record after releasing its previous name and expansion.
 			memf(smac->name);
 			free_tlist(smac->expansion);
 		}
@@ -1526,13 +1262,11 @@ static bool define_smacro(Context* ctx, const char* mname, bool casesense, int n
 	smac->nparam = nparam;
 	smac->expansion = expansion;
 	smac->in_progress = false;
-	return true;		/* Success */
+	return true;		//  Success 
 }
 
 
-/*
- * Undefine an smacro
- */
+// Remove a single-line macro definition.
 static void undef_smacro(Context* ctx, const char* mname)
 {
 	SMacro** smhead, * s, ** sp;
@@ -1543,9 +1277,7 @@ static void undef_smacro(Context* ctx, const char* mname)
 	//smhead = (SMacro**)hash_findi(smtbl, mname, NULL);
 
 	if (smhead) {
-		/*
-		 * We now have a macro name... go hunt for it.
-		 */
+		// Remove every matching case-alias definition.
 		sp = smhead;
 		while ((s = *sp) != NULL) {
 			if (!mStrCompare(s->name, mname, s->casesense)) {
@@ -1562,27 +1294,7 @@ static void undef_smacro(Context* ctx, const char* mname)
 }
 
 
-/*
- * Determine if we should warn on defining a single-line macro of
- * name `name', with `nparam' parameters. If nparam is 0 or -1, will
- * return true if _any_ single-line macro of that name is defined.
- * Otherwise, will return true if a single-line macro with either
- * `nparam' or no parameters is defined.
- *
- * If a macro with precisely the right number of parameters is
- * defined, or nparam is -1, the address of the definition structure
- * will be returned in `defn'; otherwise NULL will be returned. If `defn'
- * is NULL, no action will be taken regarding its contents, and no
- * error will occur.
- *
- * Note that this is also called with nparam zero to resolve
- * `ifdef'.
- *
- * If you already know which context macro belongs to, you can pass
- * the context pointer as first parameter; if you won't but name begins
- * with %$ the context will be automatically computed. If all_contexts
- * is true, macro will be searched in outer contexts as well.
- */
+// Match a macro by name and arity, optionally searching enclosing contexts and returning its definition.
 static bool smacro_defined(Context* ctx, const char* name, int nparam, SMacro** defn, bool nocase)
 {
 	struct hash_table* smtbl;
@@ -1595,7 +1307,7 @@ static bool smacro_defined(Context* ctx, const char* name, int nparam, SMacro** 
 		if (cstk)
 			ctx = get_ctx(name, &name, false);
 		if (!ctx)
-			return false;       /* got to return _something_ */
+			return false;       //  got to return _something_ 
 		smtbl = &ctx->localmac;
 	}
 	else {
@@ -1625,13 +1337,7 @@ static bool smacro_defined(Context* ctx, const char* name, int nparam, SMacro** 
 // ---- include'
 
 
-/*
- * Open an include file. This routine must always return a valid
- * file pointer if it returns - it's responsible for throwing an
- * _LOG_FATAL and bombing out completely if not. It should also try
- * the include path one by one until it finds the file or reaches
- * the end of the path.
- */
+// Search the current directory and include paths; report a fatal error if a required file is missing.
 static bool in_list(const StrList* list, const char* str);
 static FILE* inc_fopen(const char* file, StrList** dhead, StrList*** dtail, bool missing_ok)
 {
@@ -1670,7 +1376,7 @@ static FILE* inc_fopen(const char* file, StrList** dhead, StrList*** dtail, bool
 			prefix_len = StrLength(prefix);
 		}
 		else {
-			/* -MG given and file not found */
+			//  -MG given and file not found 
 			if (dhead && !in_list(*dhead, file)) {
 				sl = (StrList*)malc(len + 1 + sizeof(sl->next));
 				sl->next = NULL;
@@ -1683,14 +1389,12 @@ static FILE* inc_fopen(const char* file, StrList** dhead, StrList*** dtail, bool
 	}
 	//--auto clean flag
 	aasm_log(_LOG_FATAL, "unable to open include file `%s'", file);
-	return NULL;                /* never reached - placate compilers */
+	return NULL;                //  never reached - placate compilers 
 }
 
 // ---- StrList'
 
-/*
- * Check to see if a file is already in a string list
- */
+// Check whether a file is already in the dependency list.
 static bool in_list(const StrList* list, const char* str)
 {
 	while (list) {
@@ -1716,21 +1420,17 @@ static void ctx_pop(void)
 
 // ---- TASM
 
-/* Handle TASM specific directives, which do not contain a % in
- * front of them. We do it here because I could not find any other
- * place to do it for the moment, and it is a hack (ideally it would
- * be nice to be able to use the NASM pre-processor to do it).
- */
+// Translate TASM directives without a leading '%' into preprocessor directives.
 static char* check_tasm_directive(char* line)
 {
 	int32_t i, j, k, m, len;
 	char* p = line, * oldline, oldchar;
 
-	/* Skip whitespace */
+	//  Skip whitespace 
 	while (ascii_isspace(*p) && *p != 0)
 		p++;
 
-	/* Binary search for the directive name */
+	//  Binary search for the directive name 
 	i = -1;
 	j = numsof(tasm_directives);
 	len = 0;
@@ -1743,21 +1443,14 @@ static char* check_tasm_directive(char* line)
 			k = (j + i) / 2;
 			m = StrCompareInsensitive(p, tasm_directives[k]);
 			if (m == 0) {
-				/* We have found a directive, so jam a % in front of it
-				 * so that NASM will then recognise it as one if it's own.
-				 */
+				// Add '%' so the directive is handled by the common preprocessor path.
 				p[len] = oldchar;
 				len = StrLength(p);
 				oldline = line;
 				line = (char*)malc(len + 2);
 				line[0] = '%';
 				if (k == TM_IFDIFI) {
-					/*
-			 * NASM does not recognise IFDIFI, so we convert
-			 * it to %if 0. This is not used in NASM
-			 * compatible code, but does need to parse for the
-			 * TASM macro package.
-					 */
+					// IFDIFI is unsupported; map it to a false condition for parsing.
 					StrCopy(line + 1, "if 0");
 				}
 				else {
@@ -1780,18 +1473,7 @@ static char* check_tasm_directive(char* line)
 // ---- do_directive
 
 
-/**
- * find and process preprocessor directive in passed line
- * Find out if a line contains a preprocessor directive, and deal
- * with it if so.
- *
- * If a directive _is_ found, it is the responsibility of this routine
- * (and not the caller) to free_tlist() the line.
- *
- * @param tline a pointer to the current tokeninzed line linked list
- * @return DIRECTIVE_FOUND or NO_DIRECTIVE_FOUND
- *
- */
+// Process a directive and free its token list when handled.
 static Token* expand_smacro(Token* tline);
 static int parse_size(const char* str);
 static Token* expand_id(Token* tline);
@@ -1818,7 +1500,7 @@ static int do_directive(Token* tline)
 	Line* l;
 	struct tokenval tokval;
 	expr* evalresult;
-	MMacro* tmp_defining;       /* Used when manipulating rep_nest */
+	MMacro* tmp_defining;       //  Used when manipulating rep_nest 
 	int64_t count;
 	size_t len;
 	int severity;
@@ -1833,23 +1515,13 @@ static int do_directive(Token* tline)
 
 	i = pp_token_hash(tline->addr);
 
-	/*
-	 * If we're in a non-emitting branch of a condition construct,
-	 * or walking to the end of an already terminated %rep block,
-	 * we should ignore all directives except for condition
-	 * directives.
-	 */
+	// Suppressed branches and exhausted %rep blocks process only conditional directives.
 	if (((istk->conds && !emitting(istk->conds->state)) ||
 		(istk->mstk && !istk->mstk->in_progress)) && !is_condition(i)) {
 		return NO_DIRECTIVE_FOUND;
 	}
 
-	/*
-	 * If we're defining a macro or reading a %rep block, we should
-	 * ignore all directives except for %macro/%imacro (which nest),
-	 * %endm/%endmacro, and (only if we're in a %rep block) %endrep.
-	 * If we're in a %rep block, another %rep nests, so should be let through.
-	 */
+	// While defining a macro or %rep block, accept only directives that close or nest it.
 	if (defining && i != PP_MACRO && i != PP_IMACRO &&
 		i != PP_ENDMACRO && i != PP_ENDM &&
 		(defining->name || (i != PP_ENDREP && i != PP_REP))) {
@@ -1885,16 +1557,10 @@ static int do_directive(Token* tline)
 	case PP_INVALID:
 		//--auto clean flag
 		aasm_log(_LOG_ERROR, "unknown preprocessor directive `%s'", tline->addr);
-		return NO_DIRECTIVE_FOUND;      /* didn't get it */
+		return NO_DIRECTIVE_FOUND;      //  didn't get it 
 
 	case PP_STACKSIZE:
-		/* Directive to tell NASM what the default stack size is. The
-		 * default is for a 16-bit stack, and this can be overriden with
-		 * %stacksize large.
-		 * the following form:
-		 *
-		 *      ARG arg1:WORD, arg2:DWORD, arg4:QWORD
-		 */
+		// Set stack and argument-layout defaults for subsequent ARG/LOCAL directives.
 		tline = tline->next;
 		if (tline && tline->type == TOK_WHITESPACE)
 			tline = tline->next;
@@ -1905,32 +1571,28 @@ static int do_directive(Token* tline)
 			return DIRECTIVE_FOUND;
 		}
 		if (StrCompareInsensitive(tline->addr, "flat") == 0) {
-			/* All subsequent ARG directives are for a 32-bit stack */
+			//  All subsequent ARG directives are for a 32-bit stack 
 			StackSize = 4;
 			StackPointer = "ebp";
 			ArgOffset = 8;
 			LocalOffset = 0;
 		}
 		else if (StrCompareInsensitive(tline->addr, "flat64") == 0) {
-			/* All subsequent ARG directives are for a 64-bit stack */
+			//  All subsequent ARG directives are for a 64-bit stack 
 			StackSize = 8;
 			StackPointer = "rbp";
 			ArgOffset = 8;
 			LocalOffset = 0;
 		}
 		else if (StrCompareInsensitive(tline->addr, "large") == 0) {
-			/* All subsequent ARG directives are for a 16-bit stack,
-			 * far function call.
-			 */
+			// Use 16-bit arguments with far-call layout.
 			StackSize = 2;
 			StackPointer = "bp";
 			ArgOffset = 4;
 			LocalOffset = 0;
 		}
 		else if (StrCompareInsensitive(tline->addr, "small") == 0) {
-			/* All subsequent ARG directives are for a 16-bit stack,
-			 * far function call. We don't support near functions.
-			 */
+			// Use 16-bit arguments with the small-model far-call layout.
 			StackSize = 2;
 			StackPointer = "bp";
 			ArgOffset = 6;
@@ -1946,17 +1608,13 @@ static int do_directive(Token* tline)
 		return DIRECTIVE_FOUND;
 
 	case PP_ARG:
-		/* TASM like ARG directive to define arguments to functions, in
-		 * the following form:
-		 *
-		 *      ARG arg1:WORD, arg2:DWORD, arg4:QWORD
-		 */
+		// Define argument-offset macros from name:size entries.
 		offset = ArgOffset;
 		do {
 			char* arg, directive[256];
 			int size = StackSize;
 
-			/* Find the argument name */
+			//  Find the argument name 
 			tline = tline->next;
 			if (tline && tline->type == TOK_WHITESPACE)
 				tline = tline->next;
@@ -1968,7 +1626,7 @@ static int do_directive(Token* tline)
 			}
 			arg = tline->addr;
 
-			/* Find the argument size type */
+			//  Find the argument size type 
 			tline = tline->next;
 			if (!tline || tline->type != TOK_OTHER
 				|| tline->addr[0] != ':') {
@@ -1985,7 +1643,7 @@ static int do_directive(Token* tline)
 				return DIRECTIVE_FOUND;
 			}
 
-			/* Allow macro expansion of type parameter */
+			//  Allow macro expansion of type parameter 
 			tt = tokenize(tline->addr);
 			tt = expand_smacro(tt);
 			size = parse_size(tt->addr);
@@ -1998,16 +1656,16 @@ static int do_directive(Token* tline)
 			}
 			free_tlist(tt);
 
-			/* Round up to even stack slots */
+			//  Round up to even stack slots 
 			size = (size + StackSize - 1) & ~(StackSize - 1);
 
-			/* Now define the macro for the argument */
+			//  Now define the macro for the argument 
 			snprintf(directive, sizeof(directive), "%%define %s (%s+%d)",
 				arg, StackPointer, offset);
 			do_directive(tokenize(directive));
 			offset += size;
 
-			/* Move to the next argument in the list */
+			//  Move to the next argument in the list 
 			tline = tline->next;
 			if (tline && tline->type == TOK_WHITESPACE)
 				tline = tline->next;
@@ -2017,21 +1675,13 @@ static int do_directive(Token* tline)
 		return DIRECTIVE_FOUND;
 
 	case PP_LOCAL:
-		/* TASM like LOCAL directive to define local variables for a
-		 * function, in the following form:
-		 *
-		 *      LOCAL local1:WORD, local2:DWORD, local4:QWORD = LocalSize
-		 *
-		 * The '= LocalSize' at the end is ignored by NASM, but is
-		 * required by TASM to define the local parameter size (and used
-		 * by the TASM macro package).
-		 */
+		// Define stack-local offsets; an optional trailing size expression is ignored.
 		offset = LocalOffset;
 		do {
 			char* local, directive[256];
 			int size = StackSize;
 
-			/* Find the argument name */
+			//  Find the argument name 
 			tline = tline->next;
 			if (tline && tline->type == TOK_WHITESPACE)
 				tline = tline->next;
@@ -2043,7 +1693,7 @@ static int do_directive(Token* tline)
 			}
 			local = tline->addr;
 
-			/* Find the argument size type */
+			//  Find the argument size type 
 			tline = tline->next;
 			if (!tline || tline->type != TOK_OTHER
 				|| tline->addr[0] != ':') {
@@ -2060,7 +1710,7 @@ static int do_directive(Token* tline)
 				return DIRECTIVE_FOUND;
 			}
 
-			/* Allow macro expansion of type parameter */
+			//  Allow macro expansion of type parameter 
 			tt = tokenize(tline->addr);
 			tt = expand_smacro(tt);
 			size = parse_size(tt->addr);
@@ -2073,22 +1723,22 @@ static int do_directive(Token* tline)
 			}
 			free_tlist(tt);
 
-			/* Round up to even stack slots */
+			//  Round up to even stack slots 
 			size = (size + StackSize - 1) & ~(StackSize - 1);
 
-			offset += size;	/* Negative offset, increment before */
+			offset += size;	//  Negative offset, increment before 
 
-			/* Now define the macro for the argument */
+			//  Now define the macro for the argument 
 			snprintf(directive, sizeof(directive), "%%define %s (%s-%d)",
 				local, StackPointer, offset);
 			do_directive(tokenize(directive));
 
-			/* Now define the assign to setup the enter_c macro correctly */
+			//  Now define the assign to setup the enter_c macro correctly 
 			snprintf(directive, sizeof(directive),
 				"%%assign %%$localsize %%$localsize+%d", size);
 			do_directive(tokenize(directive));
 
-			/* Move to the next argument in the list */
+			//  Move to the next argument in the list 
 			tline = tline->next;
 			if (tline && tline->type == TOK_WHITESPACE)
 				tline = tline->next;
@@ -2115,7 +1765,7 @@ static int do_directive(Token* tline)
 			//--auto clean flag
 			aasm_log(_LOG_ERROR, "`%%depend' expects a file name");
 			free_tlist(origline);
-			return DIRECTIVE_FOUND;     /* but we did _something_ */
+			return DIRECTIVE_FOUND;     //  but we did _something_ 
 		}
 		if (t->next) {
 			//--auto clean flag
@@ -2143,7 +1793,7 @@ static int do_directive(Token* tline)
 			//--auto clean flag
 			aasm_log(_LOG_ERROR, "`%%include' expects a file name");
 			free_tlist(origline);
-			return DIRECTIVE_FOUND;     /* but we did _something_ */
+			return DIRECTIVE_FOUND;     //  but we did _something_ 
 		}
 		if (t->next) {
 			//--auto clean flag
@@ -2158,7 +1808,7 @@ static int do_directive(Token* tline)
 		inc->conds = NULL;
 		inc->fp = inc_fopen(p, dephead, &deptail, pass == 0);
 		if (!inc->fp) {
-			/* -MG given but file not found */
+			//  -MG given but file not found 
 			memf(inc);
 		}
 		else {
@@ -2188,7 +1838,7 @@ static int do_directive(Token* tline)
 			//--auto clean flag
 			aasm_log(_LOG_ERROR, "`%%use' expects a package name");
 			free_tlist(origline);
-			return DIRECTIVE_FOUND;     /* but we did _something_ */
+			return DIRECTIVE_FOUND;     //  but we did _something_ 
 		}
 		if (tline->next) {
 			//--auto clean flag
@@ -2202,10 +1852,10 @@ static int do_directive(Token* tline)
 			//--auto clean flag
 			aasm_log(_LOG_ERROR, "unknown `%%use' package: %s", tline->addr);
 		}
-		/* The first string will be <%define>__USE_*__ */
+		//  The first string will be <%define>__USE_*__ 
 		pkg_macro = (char*)use_pkg + 1;
 		if (!smacro_defined(NULL, pkg_macro, 0, NULL, true)) {
-			/* Not already included, go ahead and include it */
+			//  Not already included, go ahead and include it 
 			stdmacpos = use_pkg;
 		}
 		free_tlist(origline);
@@ -2222,7 +1872,7 @@ static int do_directive(Token* tline)
 				//--auto clean flag
 				aasm_log(_LOG_ERROR, "`%s' expects a context identifier", pp_directives[i]);
 				free_tlist(origline);
-				return DIRECTIVE_FOUND;     /* but we did _something_ */
+				return DIRECTIVE_FOUND;     //  but we did _something_ 
 			}
 			if (tline->next) {
 				//--auto clean flag
@@ -2232,7 +1882,7 @@ static int do_directive(Token* tline)
 			p = StrHeap(tline->addr);
 		}
 		else {
-			p = NULL;		/* Anonymous */
+			p = NULL;		//  Anonymous 
 		}
 
 		if (i == PP_PUSH) {
@@ -2245,7 +1895,7 @@ static int do_directive(Token* tline)
 			cstk = ctx;
 		}
 		else {
-			/* %pop or %repl */
+			//  %pop or %repl 
 			if (!cstk) {
 				//--auto clean flag
 				aasm_log(_LOG_ERROR, "`%s': context stack is empty", pp_directives[i]);
@@ -2258,7 +1908,7 @@ static int do_directive(Token* tline)
 				else ctx_pop();
 			}
 			else {
-				/* i == PP_REPL */
+				//  i == PP_REPL 
 				memf(cstk->name);
 				cstk->name = p;
 				p = NULL;
@@ -2282,7 +1932,7 @@ static int do_directive(Token* tline)
 
 	issue_error:
 		{
-			/* Only error out if this is the final pass */
+			//  Only error out if this is the final pass 
 			if (pass != 2 && i != PP_FATAL)
 				return DIRECTIVE_FOUND;
 
@@ -2292,13 +1942,13 @@ static int do_directive(Token* tline)
 			t = tline ? tline->next : NULL;
 			skip_white_(t);
 			if (tok_type_(tline, TOK_STRING) && !t) {
-				/* The line contains only a quoted string */
+				//  The line contains only a quoted string 
 				p = tline->addr;
 				aasm_unquote(p, NULL);
 				aasm_log((loglevel_t)severity, "%s", p);
 			}
 			else {
-				/* Not a quoted string, or more than a quoted string */
+				//  Not a quoted string, or more than a quoted string 
 				p = detoken(tline, false);
 				aasm_log((loglevel_t)severity, "%s", p);
 				memf(p);
@@ -2312,7 +1962,7 @@ static int do_directive(Token* tline)
 			j = COND_NEVER;
 		else {
 			j = if_condition(tline->next, i);
-			tline->next = NULL; /* it got freed */
+			tline->next = NULL; //  it got freed 
 			j = j < 0 ? COND_NEVER : j ? COND_IF_TRUE : COND_IF_FALSE;
 		}
 		cond = malcof(Cond);
@@ -2345,16 +1995,9 @@ static int do_directive(Token* tline)
 			break;
 
 		case COND_IF_FALSE:
-			/*
-			 * IMPORTANT: In the case of %if, we will already have
-			 * called expand_mmac_params(); however, if we're
-			 * processing an %elif we must have been in a
-			 * non-emitting mode, which would have inhibited
-			 * the normal invocation of expand_mmac_params().
-	 * Therefore, we have to do it explicitly here.
-			 */
+			// Expand %elif parameters explicitly because the preceding branch was suppressed.
 			j = if_condition(expand_mmac_params(tline->next), i);
-			tline->next = NULL; /* it got freed */
+			tline->next = NULL; //  it got freed 
 			istk->conds->state =
 				j < 0 ? COND_NEVER : j ? COND_IF_TRUE : COND_IF_FALSE;
 			break;
@@ -2519,7 +2162,7 @@ static int do_directive(Token* tline)
 			return DIRECTIVE_FOUND;
 		}
 		mmac = istk->mstk;
-		while (mmac && !mmac->name)     /* avoid mistaking %reps for macros */
+		while (mmac && !mmac->name)     //  avoid mistaking %reps for macros 
 			mmac = mmac->next_active;
 		if (!mmac) {
 			//--auto clean flag
@@ -2585,7 +2228,7 @@ static int do_directive(Token* tline)
 
 		tmp_defining = defining;
 		defining = malcof(MMacro);
-		defining->name = NULL;  /* flags this macro as a %rep block */
+		defining->name = NULL;  //  flags this macro as a %rep block 
 		defining->casesense = false;
 		defining->plus = false;
 		defining->nolist = nolist;
@@ -2605,17 +2248,7 @@ static int do_directive(Token* tline)
 			return DIRECTIVE_FOUND;
 		}
 
-		/*
-		 * Now we have a "macro" defined - although it has no name
-		 * and we won't be entering it in the hash tables - we must
-		 * push a macro-end marker for it on to istk->expansion.
-		 * After that, it will take care of propagating itself (a
-		 * macro-end marker line for a macro which is really a %rep
-		 * block will cause the macro to be re-expanded, complete
-		 * with another macro-end marker to ensure the process
-		 * continues) until the whole expansion is forcibly removed
-		 * from istk->expansion by a %exitrep.
-		 */
+		// Push a completion marker so %rep repeats until its count ends or %exitrep stops it.
 		l = malcof(Line);
 		l->next = istk->expansion;
 		l->finishes = defining;
@@ -2631,11 +2264,7 @@ static int do_directive(Token* tline)
 		return DIRECTIVE_FOUND;
 
 	case PP_EXITREP:
-		/*
-		 * We must search along istk->expansion until we hit a
-		 * macro-end marker for a macro with no name. Then we set
-		 * its `in_progress' flag to 0.
-		 */
+		// Find the active %rep marker and stop its expansion.
 		for (l = istk->expansion; l; l = l->next)
 			if (l->finishes && !l->finishes->name)
 				break;
@@ -2672,14 +2301,12 @@ static int do_directive(Token* tline)
 		param_start = tline = tline->next;
 		nparam = 0;
 
-		/* Expand the macro definition now for %xdefine and %ixdefine */
+		//  Expand the macro definition now for %xdefine and %ixdefine 
 		if ((i == PP_XDEFINE) || (i == PP_IXDEFINE))
 			tline = expand_smacro(tline);
 
 		if (tok_is_(tline, "(")) {
-			/*
-			 * This macro has parameters.
-			 */
+			// This macro has parameters.
 
 			tline = tline->next;
 			while (1) {
@@ -2732,14 +2359,7 @@ static int do_directive(Token* tline)
 			macro_start = t;
 			t = tt;
 		}
-		/*
-		 * Good. We now have a macro name, a parameter count, and a
-		 * token list (in reverse order) for an expansion. We ought
-		 * to be OK just to create an SMacro, store it, and let
-		 * free_tlist have the rest of the line (which we have
-		 * carefully re-terminated after chopping off the expansion
-		 * from the end).
-		 */
+		// Store the reversed expansion and release the rest of the line.
 		define_smacro(ctx, mname, casesense, nparam, macro_start);
 		free_tlist(origline);
 		return DIRECTIVE_FOUND;
@@ -2762,7 +2382,7 @@ static int do_directive(Token* tline)
 			aasm_log(_LOG_WARN, "trailing garbage after macro name ignored");
 		}
 
-		/* Find the context that symbol belongs to */
+		//  Find the context that symbol belongs to 
 		ctx = get_ctx(tline->addr, &mname, false);
 		undef_smacro(ctx, mname);
 		free_tlist(origline);
@@ -2797,11 +2417,7 @@ static int do_directive(Token* tline)
 		macro_start->addr = aasm_quote(p, StrLength(p));
 		memf(p);
 
-		/*
-		 * We now have a macro name, an implicit parameter count of
-		 * zero, and a string token to use as an expansion. Create
-		 * and store an SMacro.
-		 */
+		// Store the string as a parameterless macro expansion.
 		define_smacro(ctx, mname, casesense, 0, macro_start);
 		free_tlist(origline);
 		return DIRECTIVE_FOUND;
@@ -2840,7 +2456,7 @@ static int do_directive(Token* tline)
 			aasm_log(_LOG_ERROR, "`%%pathsearch' expects a file name");
 			free_tlist(tline);
 			free_tlist(origline);
-			return DIRECTIVE_FOUND;     /* but we did _something_ */
+			return DIRECTIVE_FOUND;     //  but we did _something_ 
 		}
 		if (t->next) {
 			//--auto clean flag
@@ -2854,18 +2470,14 @@ static int do_directive(Token* tline)
 		fp = inc_fopen(p, &xsl, &xst, true);
 		if (fp) {
 			p = xsl->str;
-			fclose(fp);		/* Don't actually care about the file */
+			fclose(fp);		//  Don't actually care about the file 
 		}
 		macro_start = new_Token(NULL, TOK_STRING, NULL, 0);
 		macro_start->addr = aasm_quote(p, StrLength(p));
 		if (xsl)
 			memf(xsl);
 
-		/*
-		 * We now have a macro name, an implicit parameter count of
-		 * zero, and a string token to use as an expansion. Create
-		 * and store an SMacro.
-		 */
+		// Store the string as a parameterless macro expansion.
 		define_smacro(ctx, mname, casesense, 0, macro_start);
 		free_tlist(tline);
 		free_tlist(origline);
@@ -2894,7 +2506,7 @@ static int do_directive(Token* tline)
 		t = tline;
 		while (tok_type_(t, TOK_WHITESPACE))
 			t = t->next;
-		/* t should now point to the string */
+		//  t should now point to the string 
 		if (t->type != TOK_STRING) {
 			//--auto clean flag
 			aasm_log(_LOG_ERROR, "`%%StrLength` requires string as second parameter");
@@ -2906,11 +2518,7 @@ static int do_directive(Token* tline)
 		macro_start = new_Token(NULL, TOK_NUMBER, NULL, 0);
 		make_tok_num(macro_start, aasm_unquote(t->addr, NULL));
 
-		/*
-		 * We now have a macro name, an implicit parameter count of
-		 * zero, and a numeric token to use as an expansion. Create
-		 * and store an SMacro.
-		 */
+		// Store the length as a parameterless macro expansion.
 		define_smacro(ctx, mname, casesense, 0, macro_start);
 		free_tlist(tline);
 		free_tlist(origline);
@@ -2944,9 +2552,9 @@ static int do_directive(Token* tline)
 				len += token_field(t).auxiliary.len = aasm_unquote(t->addr, NULL);
 				break;
 			case TOK_OTHER:
-				if (!StrCompare(t->addr, ",")) /* permit comma separators */
+				if (!StrCompare(t->addr, ",")) //  permit comma separators 
 					break;
-				/* else fall through */
+				//  else fall through 
 			default:
 				//--auto clean flag
 				aasm_log(_LOG_ERROR, "non-string passed to `%%strcat' (%d)", t->type);
@@ -2965,11 +2573,7 @@ static int do_directive(Token* tline)
 			}
 		}
 
-		/*
-		 * We now have a macro name, an implicit parameter count of
-		 * zero, and a numeric token to use as an expansion. Create
-		 * and store an SMacro.
-		 */
+		// Store the concatenated string as a parameterless macro expansion.
 		macro_start = new_Token(NULL, TOK_STRING, NULL, 0);
 		macro_start->addr = aasm_quote(pp, len);
 		memf(pp);
@@ -3005,7 +2609,7 @@ static int do_directive(Token* tline)
 		while (tok_type_(t, TOK_WHITESPACE))
 			t = t->next;
 
-		/* t should now point to the string */
+		//  t should now point to the string 
 		if (t->type != TOK_STRING) {
 			//--auto clean flag
 			aasm_log(_LOG_ERROR, "`%%substr` requires string as second parameter");
@@ -3035,7 +2639,7 @@ static int do_directive(Token* tline)
 		while (tok_type_(tt, TOK_WHITESPACE))
 			tt = tt->next;
 		if (!tt) {
-			a2 = 1;		/* Backwards compatibility: one character */
+			a2 = 1;		//  Backwards compatibility: one character 
 		}
 		else {
 			tokval.t_type = TOKEN_INVALID;
@@ -3065,11 +2669,7 @@ static int do_directive(Token* tline)
 		macro_start = new_Token(NULL, TOK_STRING, NULL, 0);
 		macro_start->addr = aasm_quote((a1 < 0) ? (char*)"" : t->addr + a1, a2);
 
-		/*
-		 * We now have a macro name, an implicit parameter count of
-		 * zero, and a numeric token to use as an expansion. Create
-		 * and store an SMacro.
-		 */
+		// Store the substring as a parameterless macro expansion.
 		define_smacro(ctx, mname, casesense, 0, macro_start);
 		free_tlist(tline);
 		free_tlist(origline);
@@ -3123,19 +2723,13 @@ static int do_directive(Token* tline)
 		macro_start = new_Token(NULL, TOK_NUMBER, NULL, 0);
 		make_tok_num(macro_start, reloc_value(evalresult));
 
-		/*
-		 * We now have a macro name, an implicit parameter count of
-		 * zero, and a numeric token to use as an expansion. Create
-		 * and store an SMacro.
-		 */
+		// Store the value as a parameterless macro expansion.
 		define_smacro(ctx, mname, casesense, 0, macro_start);
 		free_tlist(origline);
 		return DIRECTIVE_FOUND;
 
 	case PP_LINE:
-		/*
-		 * Syntax is `%line nnn[+mmm] [filename]'
-		 */
+		// Syntax: %line nnn[+mmm] [filename].
 		tline = tline->next;
 		skip_white_(tline);
 		if (!tok_type_(tline, TOK_NUMBER)) {
@@ -3177,18 +2771,14 @@ static int do_directive(Token* tline)
 // ---- others'
 
 
-/*
- * Ensure that a macro parameter contains a condition code and
- * nothing else. Return the condition code index if so, or -1
- * otherwise.
- */
+// Return the condition-code index when the parameter contains only that code.
 static int find_cc(Token* t)
 {
 	Token* tt;
 	int i, j, k, m;
 
 	if (!t)
-		return -1;		/* Probably a %+ without a space */
+		return -1;		//  Probably a %+ without a space 
 
 	skip_white_(t);
 	if (t->type != TOK_ID)
@@ -3227,18 +2817,18 @@ static bool paste_tokens(Token** head, bool handle_paste_tokens)
 	bool did_paste = false;
 	char* tmp;
 
-	/* Now handle token pasting... */
+	//  Now handle token pasting... 
 	paste_head = NULL;
 	tail = head;
 	while ((t = *tail) && (tt = t->next)) {
 		switch (t->type) {
 		case TOK_WHITESPACE:
 			if (tt->type == TOK_WHITESPACE) {
-				/* Zap adjacent whitespace tokens */
+				//  Zap adjacent whitespace tokens 
 				t->next = delete_Token(tt);
 			}
 			else {
-				/* Do not advance paste_head here */
+				//  Do not advance paste_head here 
 				tail = &t->next;
 			}
 			break;
@@ -3257,10 +2847,9 @@ static bool paste_tokens(Token** head, bool handle_paste_tokens)
 				tt = tt->next;
 			}
 
-			/* Now tt points to the first token after the potential
-			   paste area... */
+			// tt now points past the potential paste area.
 			if (tt != t->next) {
-				/* We have at least two tokens... */
+				//  We have at least two tokens... 
 				len += StrLength(t->addr);
 				p = tmp = (char*)malc(len + 1);
 
@@ -3277,7 +2866,7 @@ static bool paste_tokens(Token** head, bool handle_paste_tokens)
 					tail = &t->next;
 					t = t->next;
 				}
-				t->next = tt;	/* Attach the remaining token chain */
+				t->next = tt;	//  Attach the remaining token chain 
 
 				did_paste = true;
 			}
@@ -3285,14 +2874,14 @@ static bool paste_tokens(Token** head, bool handle_paste_tokens)
 			tail = &t->next;
 			break;
 		}
-		case TOK_PASTE:		/* %+ */
+		case TOK_PASTE:		//  %+ 
 			if (handle_paste_tokens) {
-				/* Zap %+ and whitespace tokens to the right */
+				//  Zap %+ and whitespace tokens to the right 
 				while (t && (t->type == TOK_WHITESPACE ||
 					t->type == TOK_PASTE))
 					t = *tail = delete_Token(t);
 				if (!paste_head || !t)
-					break;	/* Nothing to paste with */
+					break;	//  Nothing to paste with 
 				tail = paste_head;
 				t = *tail;
 				tt = t->next;
@@ -3309,14 +2898,14 @@ static bool paste_tokens(Token** head, bool handle_paste_tokens)
 						tail = &t->next;
 						t = t->next;
 					}
-					t->next = tt; /* Attach the remaining token chain */
+					t->next = tt; //  Attach the remaining token chain 
 					did_paste = true;
 				}
 				paste_head = tail;
 				tail = &t->next;
 				break;
 			}
-			/* else fall through */
+			//  else fall through 
 		default:
 			tail = paste_head = &t->next;
 			break;
@@ -3326,14 +2915,7 @@ static bool paste_tokens(Token** head, bool handle_paste_tokens)
 }
 
 
-/*
- * Determine whether the given line constitutes a multi-line macro
- * call, and return the MMacro structure called if so. Doesn't have
- * to check for an initial label - that's taken care of in
- * expand_mmacro - but must check numbers of parameters. Guaranteed
- * to be called with tline->type == TOK_ID, so the putative macro
- * name is easy to find.
- */
+// Find a matching multi-line macro by name and argument count.
 static void count_mmac_params(Token* t, int* nparam, Token*** params);
 static MMacro* is_mmacro(Token* tline, Token*** params_array)
 {
@@ -3343,35 +2925,21 @@ static MMacro* is_mmacro(Token* tline, Token*** params_array)
 
 	head = (MMacro*)hash_findix(&mmacros, tline->addr);
 
-	/*
-	 * Efficiency: first we see if any macro exists with the given
-	 * name. If not, we can return NULL immediately. _Then_ we
-	 * count the parameters, and then we look further along the
-	 * list if necessary to find the proper MMacro.
-	 */
+	// Check for a name match before counting arguments or testing overloads.
 	for (m = head; m; m = m->next)
 		if (!mStrCompare(m->name, tline->addr, m->casesense))
 			break;
 	if (!m)
 		return NULL;
 
-	/*
-	 * OK, we have a potential macro. Count and demarcate the
-	 * parameters.
-	 */
+	// Count and split arguments for matching overloads.
 	count_mmac_params(tline->next, &nparam, &params);
 
-	/*
-	 * So we know how many parameters we've got. Find the MMacro
-	 * structure that handles this number.
-	 */
+	// Select the overload whose parameter range accepts this count.
 	while (m) {
 		if (m->nparam_min <= nparam
 			&& (m->plus || nparam <= m->nparam_max)) {
-			/*
-			 * This one is right. Just check if cycle removal
-			 * prohibits us using it before we actually celebrate...
-			 */
+			// Reject a recursive invocation that is already in progress.
 			if (m->in_progress) {
 #if 0
 				//--auto clean flag
@@ -3380,10 +2948,7 @@ static MMacro* is_mmacro(Token* tline, Token*** params_array)
 				memf(params);
 				return NULL;
 			}
-			/*
-			 * It's right, and we can use it. Add its default
-			 * parameters to the end of our list if necessary.
-			 */
+			// Append default arguments when the call omits them.
 			if (m->defaults && nparam < m->nparam_min + m->ndefs) {
 				params = (Token**)aasm_realloc(params, ((m->nparam_min + m->ndefs + 1) * sizeof(*params)));
 				while (nparam < m->nparam_min + m->ndefs) {
@@ -3391,17 +2956,11 @@ static MMacro* is_mmacro(Token* tline, Token*** params_array)
 					nparam++;
 				}
 			}
-			/*
-			 * If we've gone over the maximum parameter count (and
-			 * we're in Plus mode), ignore parameters beyond
-			 * nparam_max.
-			 */
+			// Ignore extra arguments in greedy-parameter mode.
 			if (m->plus && nparam > m->nparam_max)
 				nparam = m->nparam_max;
-			/*
-			 * Then terminate the parameter list, and leave.
-			 */
-			if (!params) {      /* need this special case */
+			// Terminate the argument list before returning the match.
+			if (!params) {      //  need this special case 
 				params = (Token**)malc(sizeof(*params));
 				nparam = 0;
 			}
@@ -3409,19 +2968,13 @@ static MMacro* is_mmacro(Token* tline, Token*** params_array)
 			*params_array = params;
 			return m;
 		}
-		/*
-		 * This one wasn't right: look for the next one with the
-		 * same name.
-		 */
+		// Try the next overload with the same name.
 		for (m = m->next; m; m = m->next)
 			if (!mStrCompare(m->name, tline->addr, m->casesense))
 				break;
 	}
 
-	/*
-	 * After all that, we didn't find one with the right number of
-	 * parameters. Issue a warning, and fail to expand the macro.
-	 */
+	// No overload accepts this argument count; warn and leave it unexpanded.
 	 //--auto clean flag
 	log_pass1 = 1;
 	log_warnt = ERR_WARN_MNP;
@@ -3433,12 +2986,7 @@ static MMacro* is_mmacro(Token* tline, Token*** params_array)
 // ---- expand'
 
 
-/*
- * Count and mark off the parameters in a multi-line macro call.
- * This is called both from within the multi-line macro expansion
- * code, and also to mark off the default parameters when provided
- * in a %macro definition line.
- */
+// Count and delimit arguments in a macro call or definition.
 static void count_mmac_params(Token* t, int* nparam, Token*** params)
 {
 	int paramsize, brace;
@@ -3446,7 +2994,7 @@ static void count_mmac_params(Token* t, int* nparam, Token*** params)
 	*nparam = paramsize = 0;
 	*params = NULL;
 	while (t) {
-		/* +1: we need space for the final NULL */
+		//  +1: we need space for the final NULL 
 		if (*nparam + 1 >= paramsize) {
 			paramsize += PARAM_DELTA;
 			*params = (Token**)aasm_realloc(*params, sizeof(**params) * paramsize);
@@ -3458,13 +3006,10 @@ static void count_mmac_params(Token* t, int* nparam, Token*** params)
 		(*params)[(*nparam)++] = t;
 		while (tok_isnt_(t, brace ? "}" : ","))
 			t = t->next;
-		if (t) {                /* got a comma/brace */
+		if (t) {                //  got a comma/brace 
 			t = t->next;
 			if (brace) {
-				/*
-				 * Now we've found the closing brace, look further
-				 * for the comma.
-				 */
+				// Continue after the closing brace to the next argument.
 				skip_white_(t);
 				if (tok_isnt_(t, ",")) {
 					//--auto clean flag
@@ -3473,16 +3018,12 @@ static void count_mmac_params(Token* t, int* nparam, Token*** params)
 						t = t->next;
 				}
 				if (t)
-					t = t->next;        /* eat the comma */
+					t = t->next;        //  eat the comma 
 			}
 		}
 	}
 }
-/*
- * Expand MMacro-local things: parameter references (%0, %n, %+n,
- * %-n) and MMacro-local identifiers (%%foo) as well as
- * macro indirection (%[...]).
- */
+// Expand macro parameters, local identifiers, and indirection.
 static Token* expand_mmac_params(Token* tline)
 {
 	Token* t, * tt, ** tail, * thead;
@@ -3497,7 +3038,7 @@ static Token* expand_mmac_params(Token* tline)
 				&& tline->addr[2]) || tline->addr[1] == '%'
 				|| (tline->addr[1] >= '0' && tline->addr[1] <= '9'))) {
 			char* text = NULL;
-			int type = 0, cc;   /* type = 0 to placate optimisers */
+			int type = 0, cc;   //  type = 0 to placate optimisers 
 			char tmpbuf[30];
 			unsigned int n;
 			int i;
@@ -3507,7 +3048,7 @@ static Token* expand_mmac_params(Token* tline)
 			tline = tline->next;
 
 			mac = istk->mstk;
-			while (mac && !mac->name)   /* avoid mistaking %reps for macros */
+			while (mac && !mac->name)   //  avoid mistaking %reps for macros 
 				mac = mac->next_active;
 			if (!mac) {
 				//--auto clean flag
@@ -3515,10 +3056,7 @@ static Token* expand_mmac_params(Token* tline)
 			}
 			else
 				switch (t->addr[1]) {
-					/*
-					 * We have to make a substitution of one of the
-					 * forms %1, %-1, %+1, %%foo, %0.
-					 */
+					// Substitute one of %1, %-1, %+1, %%foo, or %0.
 				case '0':
 					type = TOK_NUMBER;
 					snprintf(tmpbuf, sizeof(tmpbuf), "%d", mac->nparam);
@@ -3592,7 +3130,7 @@ static Token* expand_mmac_params(Token* tline)
 							tt = tt->next;
 						}
 					}
-					text = NULL;        /* we've done it here */
+					text = NULL;        //  we've done it here 
 					break;
 				}
 			if (!text) {
@@ -3617,7 +3155,7 @@ static Token* expand_mmac_params(Token* tline)
 			tt = expand_smacro(tt);
 			*tail = tt;
 			while (tt) {
-				token_field(tt).auxiliary.mac = NULL; /* Necessary? */
+				token_field(tt).auxiliary.mac = NULL; //  Necessary? 
 				tail = &tt->next;
 				tt = tt->next;
 			}
@@ -3640,13 +3178,7 @@ static Token* expand_mmac_params(Token* tline)
 }
 
 
-/*
- * Expand all single-line macro calls made in the given line.
- * Return the expanded version of the line. The original is deemed
- * to be destroyed in the process. (In reality we'll just move
- * Tokens from input to output a lot of the time, rather than
- * actually bothering to destroy and replicate.)
- */
+// Expand single-line macro calls, reusing input tokens where possible.
 #define DEADMAN_LIMIT _IMM1S(20)
 
 static Token* expand_smacro(Token* tline)
@@ -3664,12 +3196,7 @@ static Token* expand_smacro(Token* tline)
 	int deadman = DEADMAN_LIMIT;
 	bool expanded;
 
-	/*
-	 * Trick: we should avoid changing the start token pointer since it can
-	 * be contained in "next" field of other token. Because of this
-	 * we allocate a copy of first token and work with it; at the end of
-	 * routine we copy it back
-	 */
+	// Preserve the head token because another token may own its pointer.
 	if (org_tline) {
 		tline = clone_Token(org_tline->next, org_tline);
 		token_field(tline).auxiliary.mac = token_field(org_tline).auxiliary.mac;
@@ -3677,13 +3204,13 @@ static Token* expand_smacro(Token* tline)
 		org_tline->addr = NULL;
 	}
 
-	expanded = true;		/* Always expand %+ at least once */
+	expanded = true;		//  Always expand %+ at least once 
 
 again:
 	tail = &thead;
 	thead = NULL;
 
-	while (tline) {             /* main token loop */
+	while (tline) {             //  main token loop 
 		if (!--deadman) {
 			//--auto clean flag
 			aasm_log(_LOG_ERROR, "interminable macro recursion");
@@ -3691,7 +3218,7 @@ again:
 		}
 
 		if ((mname = tline->addr)) {
-			/* if this token is a local macro, look in local context */
+			//  if this token is a local macro, look in local context 
 			if (tline->type == TOK_ID || tline->type == TOK_PREPROC_ID)
 				ctx = get_ctx(mname, &mname, true);
 			else
@@ -3699,12 +3226,7 @@ again:
 			smtbl = ctx ? &ctx->localmac : &smacros;
 			head = (SMacro*)hash_findix(smtbl, mname);
 
-			/*
-			 * We've hit an identifier. As in is_mmacro below, we first
-			 * check whether the identifier is a single-line macro at
-			 * all, then think about checking for parameters if
-			 * necessary.
-			 */
+			// Find a matching name before checking parameter forms.
 			for (m = head; m; m = m->next)
 				if (!mStrCompare(m->name, mname, m->casesense))
 					break;
@@ -3713,11 +3235,7 @@ again:
 				params = NULL;
 				paramsize = NULL;
 				if (m->nparam == 0) {
-					/*
-					 * Simple case: the macro is parameterless. Discard the
-					 * one token that the macro call took, and push the
-					 * expansion back on the to-do stack.
-					 */
+					// Replace the parameterless macro token with its expansion.
 					if (!m->expansion) {
 						if (!StrCompare("__FILE__", m->name)) {
 							int32_t num = 0;
@@ -3779,16 +3297,7 @@ again:
 					}
 				}
 				else {
-					/*
-					 * Complicated case: at least one macro with this name
-							 * exists and takes parameters. We must find the
-							 * parameters in the call, count them, find the SMacro
-							 * that corresponds to that form of the macro call, and
-							 * substitute for the parameters when we expand. What a
-							 * pain.
-							 */
-							 /*tline = tline->next;
-								skip_white_(tline); */
+					// Parse arguments and select the matching parameterized macro.
 					do {
 						t = tline->next;
 						while (tok_type_(t, TOK_SMAC_END)) {
@@ -3799,10 +3308,7 @@ again:
 						tline = t;
 					} while (tok_type_(tline, TOK_WHITESPACE));
 					if (!tok_is_(tline, "(")) {
-						/*
-						 * This macro wasn't called with parameters: ignore
-						 * the call. (Behaviour borrowed from gnu cpp.)
-						 */
+						// Leave an unparameterized invocation unchanged.
 						tline = mstart;
 						m = NULL;
 					}
@@ -3816,11 +3322,8 @@ again:
 						params[0] = tline->next;
 						paramsize = (int*)malc(sparam * sizeof(int));
 						paramsize[0] = 0;
-						while (true) {  /* parameter loop */
-							/*
-							 * For some unusual expansions
-							 * which concatenates function call
-							 */
+						while (true) {  //  parameter loop 
+							// Skip end markers inserted by nested expansions.
 							t = tline->next;
 							while (tok_type_(t, TOK_SMAC_END)) {
 								token_field(t).auxiliary.mac->in_progress = false;
@@ -3840,7 +3343,7 @@ again:
 									white++;
 								else
 									params[nparam] = tline->next;
-								continue;       /* parameter loop */
+								continue;       //  parameter loop 
 							}
 							if (tline->type == TOK_OTHER
 								&& tline->addr[1] == 0) {
@@ -3855,7 +3358,7 @@ again:
 									params[nparam] = tline->next;
 									paramsize[nparam] = 0;
 									white = 0;
-									continue;   /* parameter loop */
+									continue;   //  parameter loop 
 								}
 								if (ch == '{' &&
 									(brackets > 0 || (brackets == 0 &&
@@ -3863,13 +3366,13 @@ again:
 								{
 									if (!(brackets++)) {
 										params[nparam] = tline->next;
-										continue;       /* parameter loop */
+										continue;       //  parameter loop 
 									}
 								}
 								if (ch == '}' && brackets > 0)
 									if (--brackets == 0) {
 										brackets = -1;
-										continue;       /* parameter loop */
+										continue;       //  parameter loop 
 									}
 								if (ch == '(' && !brackets)
 									paren++;
@@ -3884,7 +3387,7 @@ again:
 							}
 							paramsize[nparam] += white + 1;
 							white = 0;
-						}       /* parameter loop */
+						}       //  parameter loop 
 						nparam++;
 						while (m && (m->nparam != nparam ||
 							mStrCompare(m->name, mname,
@@ -3900,24 +3403,14 @@ again:
 				}
 				if (m && m->in_progress)
 					m = NULL;
-				if (!m) {       /* in progess or didn't find '(' or wrong nparam */
-					/*
-					 * Design question: should we handle !tline, which
-					 * indicates missing ')' here, or expand those
-					 * macros anyway, which requires the (t) test a few
-					 * lines down?
-					 */
+				if (!m) {       //  in progess or didn't find '(' or wrong nparam 
+					// Missing ')' leaves the invocation unexpanded.
 					memf(params);
 					memf(paramsize);
 					tline = mstart;
 				}
 				else {
-					/*
-					 * Expand the macro: we are placed on the last token of the
-					 * call, so that we can easily split the call from the
-					 * following tokens. We also start by pushing an SMAC_END
-					 * token for the cycle removal.
-					 */
+					// Replace the call and add an end marker to detect recursion.
 					t = tline;
 					if (t) {
 						tline = t->next;
@@ -3958,15 +3451,12 @@ again:
 						}
 					}
 
-					/*
-					 * Having done that, get rid of the macro call, and clean
-					 * up the parameters.
-					 */
+					// Remove the call tokens and release argument storage.
 					memf(params);
 					memf(paramsize);
 					free_tlist(mstart);
 					expanded = true;
-					continue;   /* main token loop */
+					continue;   //  main token loop 
 				}
 			}
 		}
@@ -3984,18 +3474,9 @@ again:
 		}
 	}
 
-	/*
-	 * Now scan the entire line and look for successive TOK_IDs that resulted
-	 * after expansion (they can't be produced by tokenize()). The successive
-	 * TOK_IDs should be concatenated.
-	 * Also we look for %+ tokens and concatenate the tokens before and after
-	 * them (without white spaces in between).
-	 */
+	// Merge adjacent identifiers created by expansion and process %+ pastes.
 	if (expanded && paste_tokens(&thead, true)) {
-		/*
-		 * If we concatenated something, *and* we had previously expanded
-		 * an actual macro, scan the lines again for macros...
-		 */
+		// Rescan after pasting when a macro expansion already occurred.
 		tline = thead;
 		expanded = false;
 		goto again;
@@ -4004,14 +3485,12 @@ again:
 	if (org_tline) {
 		if (thead) {
 			*org_tline = *thead;
-			/* since we just gave text to org_line, don't free it */
+			//  since we just gave text to org_line, don't free it 
 			thead->addr = NULL;
 			delete_Token(thead);
 		}
 		else {
-			/* the expression expanded to empty line;
-			   we can't return NULL for some reasons
-			   we just set the line to a single WHITESPACE token. */
+			// Keep an empty expansion as one whitespace token.
 			MemSet(org_tline, 0, sizeof(*org_tline));
 			org_tline->addr = NULL;
 			org_tline->type = TOK_WHITESPACE;
@@ -4023,25 +3502,7 @@ again:
 }
 
 
-/*
- * Similar to expand_smacro but used exclusively with macro identifiers
- * right before they are fetched in. The reason is that there can be
- * identifiers consisting of several subparts. We consider that if there
- * are more than one element forming the name, user wants a expansion,
- * otherwise it will be left as-is. Example:
- *
- *	%define %$abc cde
- *
- * the identifier %$abc will be left as-is so that the handler for %define
- * will suck it and define the corresponding value. Other case:
- *
- *	%define _%$abc cde
- *
- * In this case user wants name to be expanded *before* %define starts
- * working, so we'll expand %$abc into something (if it has a value;
- * otherwise it will be left as-is) then concatenate all successive
- * PP_IDs into one.
- */
+// Expand compound macro identifiers while preserving standalone %$ names.
 static Token* expand_id(Token* tline)
 {
 	Token* cur, * oldnext = NULL;
@@ -4056,19 +3517,19 @@ static Token* expand_id(Token* tline)
 			|| cur->next->type == TOK_NUMBER))
 		cur = cur->next;
 
-	/* If identifier consists of just one token, don't expand */
+	//  If identifier consists of just one token, don't expand 
 	if (cur == tline)
 		return tline;
 
 	if (cur) {
-		oldnext = cur->next;    /* Detach the tail past identifier */
-		cur->next = NULL;       /* so that expand_smacro stops here */
+		oldnext = cur->next;    //  Detach the tail past identifier 
+		cur->next = NULL;       //  so that expand_smacro stops here 
 	}
 
 	tline = expand_smacro(tline);
 
 	if (cur) {
-		/* expand_smacro possibly changhed tline; re-scan for EOL */
+		//  expand_smacro possibly changhed tline; re-scan for EOL 
 		cur = tline;
 		while (cur && cur->next)
 			cur = cur->next;
@@ -4084,9 +3545,7 @@ static Token* expand_id(Token* tline)
 // ---- parse'
 
 
-/*
- * Parse a mmacro specification.
- */
+// Parse a multi-line macro specification.
 static bool parse_mmacro_spec(Token* tline, MMacro* def, const char* directive)
 {
 	bool err;
@@ -4154,9 +3613,7 @@ static bool parse_mmacro_spec(Token* tline, MMacro* def, const char* directive)
 		def->nolist = true;
 	}
 
-	/*
-	 * Handle default parameters.
-	 */
+	// Collect default parameters.
 	if (tline && tline->next) {
 		def->dlist = tline->next;
 		tline->next = NULL;
@@ -4181,9 +3638,7 @@ static bool parse_mmacro_spec(Token* tline, MMacro* def, const char* directive)
 }
 
 
-/*
- * Decode a size directive
- */
+// Decode a size directive.
 static int parse_size(const char* str) {
 	static const char* size_names[] =
 	{
@@ -4230,7 +3685,8 @@ pp_reset(char* file, int apass, evalfunc eval, ListGen* listgen, StrList** depli
 	nested_rep_count = 0;
 	init_macros();
 	unique = 0;
-	if (tasm_compatible_mode) {
+	if (assembly_session && assembly_session->Options &&
+		assembly_session->Options->TasmCompatible) {
 		stdmacpos = aasm_stdmac;
 	}
 	else {
@@ -4241,11 +3697,7 @@ pp_reset(char* file, int apass, evalfunc eval, ListGen* listgen, StrList** depli
 	list = listgen;
 	evaluate = eval;
 
-	/*
-	 * 0 for dependencies, 1 for preparatory passes, 2 for final pass.
-	 * The caller, however, will also pass in 3 for preprocess-only so
-	 * we can set __PASS__ accordingly.
-	 */
+	// Clamp preprocess-only pass 3 to final pass 2 for internal processing.
 	pass = apass > 2 ? 2 : apass;
 
 	dephead = deptail = deplist;
@@ -4257,23 +3709,14 @@ pp_reset(char* file, int apass, evalfunc eval, ListGen* listgen, StrList** depli
 		deptail = &sl->next;
 	}
 
-	/*
-	 * Define the __PASS__ macro.  This is defined here unlike
-	 * all the other builtins, because it is special -- it varies between
-	 * passes.
-	 */
+	// Define __PASS__ here because its value changes between passes.
 	t = new_Token(NULL, TOK_NUMBER, NULL, 0);
 	make_tok_num(t, apass);
 	define_smacro(NULL, "__PASS__", true, 0, t);
 }
 
 
-/*
- * The pre-preprocessing stage... This function translates line
- * number indications as they emerge from GNU cpp (`# lineno "file"
- * flags') into NASM preprocessor line number indications (`%line
- * lineno file').
- */
+// Translate compiler line markers into %line directives.
 static char* prepreproc(char* line)
 {
 	int lineno, fnlen;
@@ -4291,7 +3734,8 @@ static char* prepreproc(char* line)
 		snprintf(line, 20 + fnlen, "%%line %d %.*s", lineno, fnlen, fname);
 		memf(oldline);
 	}
-	if (tasm_compatible_mode)
+	if (assembly_session && assembly_session->Options &&
+		assembly_session->Options->TasmCompatible)
 		return check_tasm_directive(line);
 	return line;
 }
@@ -4299,12 +3743,7 @@ static char* prepreproc(char* line)
 
 
 #define BUF_DELTA 512
-/*
- * Read a line from the top file in istk, handling multiple CR/LFs
- * at the end of the line read, and handling spurious ^Zs. Will
- * return lines from the standard macro set if this has not already
- * been done.
- */
+// Read a source or standard-macro line and normalize its line ending.
 static char* read_line(void)
 {
 	char* buffer, * p, * q;
@@ -4337,7 +3776,7 @@ static char* read_line(void)
 		*q = '\0';
 
 		if (!*stdmacpos) {
-			/* This was the last of the standard macro chain... */
+			//  This was the last of the standard macro chain... 
 			stdmacpos = NULL;
 			if (any_extrastdmac) {
 				stdmacpos = extrastdmac;
@@ -4347,13 +3786,7 @@ static char* read_line(void)
 				Line* pd, * l;
 				Token* head, ** tail, * t;
 
-				/*
-				 * Nasty hack: here we push the contents of
-				 * `predef' on to the top-level expansion stack,
-				 * since this is the most convenient way to
-				 * implement the pre-include and pre-define
-				 * features.
-				 */
+				// Push predefined tokens onto the top-level expansion stack.
 				for (pd = predef; pd; pd = pd->next) {
 					head = NULL;
 					tail = &head;
@@ -4383,15 +3816,13 @@ static char* read_line(void)
 			break;
 		p += StrLength(p);
 		if (p > buffer && p[-1] == '\n') {
-			/* Convert backslash-CRLF line continuation sequences into
-			   nothing at all (for DOS and Windows) */
+			// Remove backslash-CRLF continuations.
 			if (((p - 2) > buffer) && (p[-3] == '\\') && (p[-2] == '\r')) {
 				p -= 3;
 				*p = 0;
 				continued_count++;
 			}
-			/* Also convert backslash-LF line continuation sequences into
-			   nothing at all (for Unix) */
+			// Remove backslash-LF continuations.
 			else if (((p - 1) > buffer) && (p[-2] == '\\')) {
 				p -= 2;
 				*p = 0;
@@ -4405,7 +3836,7 @@ static char* read_line(void)
 			int32_t offset = p - buffer;
 			bufsize += BUF_DELTA;
 			buffer = (char*)aasm_realloc(buffer, bufsize);
-			p = buffer + offset;        /* prevent stale-pointer problems */
+			p = buffer + offset;        //  prevent stale-pointer problems 
 		}
 	}
 
@@ -4417,17 +3848,11 @@ static char* read_line(void)
 	src_set_linnum(src_get_linnum() + istk->lineinc +
 		(continued_count * istk->lineinc));
 
-	/*
-	 * Play safe: remove CRs as well as LFs, if any of either are
-	 * present at the end of the line.
-	 */
+	// Strip trailing CR and LF characters.
 	while (--p >= buffer && (*p == '\n' || *p == '\r'))
 		*p = '\0';
 
-	/*
-	 * Handle spurious ^Z, which may be inserted into source files
-	 * by some file transfer utilities.
-	 */
+	// Discard any spurious Ctrl-Z suffix.
 	buffer[StrSpanExclude(buffer, "\032")] = '\0';
 
 	list->line(LIST_READ, buffer);
@@ -4435,11 +3860,7 @@ static char* read_line(void)
 	return buffer;
 }
 
-/*
- * Expand the multi-line macro call made by the given line, if
- * there is one to be expanded. If there is, push the expansion on
- * istk->expansion and return 1. Otherwise return 0.
- */
+// Expand a multi-line macro call and queue its body; return whether matched.
 static int expand_mmacro(Token* tline)
 {
 	Token* startline = tline;
@@ -4453,7 +3874,7 @@ static int expand_mmacro(Token* tline)
 
 	t = tline;
 	skip_white_(t);
-	/*    if (!tok_type_(t, TOK_ID))  Lino 02/25/02 */
+	//     if (!tok_type_(t, TOK_ID))  Lino 02/25/02 
 	if (!tok_type_(t, TOK_ID) && !tok_type_(t, TOK_PREPROC_ID))
 		return 0;
 	mtok = t;
@@ -4463,12 +3884,7 @@ static int expand_mmacro(Token* tline)
 	}
 	else {
 		Token* last;
-		/*
-		 * We have an id which isn't a macro call. We'll assume
-		 * it might be a label; we'll also check to see if a
-		 * colon follows it. Then, if there's another id after
-		 * that lot, we'll check it again for macro-hood.
-		 */
+		// Check whether a leading identifier is a label before a macro call.
 		label = last = t;
 		t = t->next;
 		if (tok_type_(t, TOK_WHITESPACE))
@@ -4486,11 +3902,7 @@ static int expand_mmacro(Token* tline)
 		tline = t;
 	}
 
-	/*
-	 * Fix up the parameters: this involves stripping leading and
-	 * trailing whitespace, then stripping braces if they are
-	 * present.
-	 */
+	// Trim argument whitespace and optional surrounding braces.
 	for (nparam = 0; params[nparam]; nparam++);
 	paramlen = nparam ? (int*)malc(nparam * sizeof(*paramlen)) : NULL;
 
@@ -4506,30 +3918,19 @@ static int expand_mmacro(Token* tline)
 		paramlen[i] = 0;
 		while (t) {
 			if (comma && t->type == TOK_OTHER && !StrCompare(t->addr, ","))
-				break;          /* ... because we have hit a comma */
+				break;          //  ... because we have hit a comma 
 			if (comma && t->type == TOK_WHITESPACE
 				&& tok_is_(t->next, ","))
-				break;          /* ... or a space then a comma */
+				break;          //  ... or a space then a comma 
 			if (brace && t->type == TOK_OTHER && !StrCompare(t->addr, "}"))
-				break;          /* ... or a brace */
+				break;          //  ... or a brace 
 			t = t->next;
 			paramlen[i]++;
 		}
 	}
 
-	/*
-	 * OK, we have a MMacro structure together with a set of
-	 * parameters. We must now go through the expansion and push
-	 * copies of each Line on to istk->expansion. Substitution of
-	 * parameter tokens and macro-local tokens doesn't get done
-	 * until the single-line macro substitution process; this is
-	 * because delaying them allows us to change the semantics
-	 * later through %rotate.
-	 *
-	 * First, push an end marker on to istk->expansion, mark this
-	 * macro as in progress, and set up its invocation-specific
-	 * variables.
-	 */
+	// Queue the body; defer substitution so %rotate can affect its parameters.
+	// Push an end marker and initialize invocation-specific state.
 	ll = malcof(Line);
 	ll->next = istk->expansion;
 	ll->finishes = m;
@@ -4575,7 +3976,7 @@ static int expand_mmacro(Token* tline)
 					if (!x)
 						continue;
 				}
-				/* fall through */
+				//  fall through 
 			default:
 				tt = *tail = clone_Token(NULL, x);
 				break;
@@ -4585,10 +3986,7 @@ static int expand_mmacro(Token* tline)
 		*tail = NULL;
 	}
 
-	/*
-	 * If we had a label, push it on as the first line of
-	 * the macro expansion.
-	 */
+	// Preserve a leading label as the first expanded line.
 	if (label) {
 		if (dont_prepend < 0)
 			free_tlist(startline);
@@ -4617,29 +4015,14 @@ static char* pp_getline(void)
 	Token* tline;
 
 	while (1) {
-		/*
-		 * Fetch a tokenized line, either from the macro-expansion
-		 * buffer or from the input file.
-		 */
+		// Fetch a tokenized line from the expansion stack or input file.
 		tline = NULL;
 		while (istk->expansion && istk->expansion->finishes) {
 			Line* l = istk->expansion;
 			if (!l->finishes->name && l->finishes->in_progress > 1) {
 				Line* ll;
 
-				/*
-				 * This is a macro-end marker for a macro with no
-				 * name, which means it's not really a macro at all
-				 * but a %rep block, and the `in_progress' field is
-				 * more than 1, meaning that we still need to
-				 * repeat. (1 means the natural last repetition; 0
-				 * means termination by %exitrep.) We have
-				 * therefore expanded up to the %endrep, and must
-				 * push the whole block on to the expansion buffer
-				 * again. We don't bother to remove the macro-end
-				 * marker: we'd only have to generate another one
-				 * if we did.
-				 */
+				// Repeat the %rep body while its remaining count exceeds one.
 				l->finishes->in_progress--;
 				for (l = l->finishes->expansion; l; l = l->next) {
 					Token* t, * tt, ** tail;
@@ -4661,13 +4044,7 @@ static char* pp_getline(void)
 				}
 			}
 			else {
-				/*
-				 * Check whether a `%rep' was started and not ended
-				 * within this macro expansion. This can happen and
-				 * should be detected. It's a fatal error because
-				 * I'm too confused to work out how to recover
-				 * sensibly from it.
-				 */
+				// Reject an unterminated %rep inside a macro expansion.
 				if (defining) {
 					if (defining->name) {
 						//--auto clean flag
@@ -4679,19 +4056,12 @@ static char* pp_getline(void)
 					}
 				}
 
-				/*
-				 * FIXME:  investigate the relationship at this point between
-				 * istk->mstk and l->finishes
-				 */
+				// FIXME: Verify the relationship between istk->mstk and l->finishes.
 				{
 					MMacro* m = istk->mstk;
 					istk->mstk = m->next_active;
 					if (m->name) {
-						/*
-						 * This was a real macro call, not a %rep, and
-						 * therefore the parameter information needs to
-						 * be freed.
-						 */
+						// Release parameters for a completed macro call.
 						memf(m->params);
 						free_tlist(m->iline);
 						memf(m->paramlen);
@@ -4705,9 +4075,9 @@ static char* pp_getline(void)
 				list->downlevel(LIST_MACRO);
 			}
 		}
-		while (1) {             /* until we get a line we can use */
+		while (1) {             //  until we get a line we can use 
 
-			if (istk->expansion) {      /* from a macro expansion */
+			if (istk->expansion) {      //  from a macro expansion 
 				char* p;
 				Line* l = istk->expansion;
 				if (istk->mstk)
@@ -4721,15 +4091,13 @@ static char* pp_getline(void)
 				break;
 			}
 			line = read_line();
-			if (line) {         /* from the current input file */
+			if (line) {         //  from the current input file 
 				line = prepreproc(line);
 				tline = tokenize(line);
 				memf(line);
 				break;
 			}
-			/*
-			 * The current file has ended; work down the istk
-			 */
+			// Pop the completed input file.
 			{
 				Include* i = istk;
 				fclose(i->fp);
@@ -4737,7 +4105,7 @@ static char* pp_getline(void)
 					//--auto clean flag
 					aasm_log(_LOG_FATAL, "expected `%%endif' before end of file");
 				}
-				/* only set line and file name if there's a next node */
+				//  only set line and file name if there's a next node 
 				if (i->next) {
 					src_set_linnum(i->lineno);
 					memf(src_set_fname(i->fname));
@@ -4752,33 +4120,18 @@ static char* pp_getline(void)
 			}
 		}
 
-		/*
-		 * We must expand MMacro parameters and MMacro-local labels
-		 * _before_ we plunge into directive processing, to cope
-		 * with things like `%define something %1' such as STRUC
-		 * uses. Unless we're _defining_ a MMacro, in which case
-		 * those tokens should be left alone to go into the
-		 * definition; and unless we're in a non-emitting
-		 * condition, in which case we don't want to meddle with
-		 * anything.
-		 */
+		// Expand macro parameters before directives, except while defining or skipping.
 		if (!defining && !(istk->conds && !emitting(istk->conds->state))
 			&& !(istk->mstk && !istk->mstk->in_progress)) {
 			tline = expand_mmac_params(tline);
 		}
 
-		/*
-		 * Check the line to see if it's a preprocessor directive.
-		 */
+		// Process preprocessor directives before emitting the line.
 		if (do_directive(tline) == DIRECTIVE_FOUND) {
 			continue;
 		}
 		else if (defining) {
-			/*
-			 * We're defining a multi-line macro. We emit nothing
-			 * at all, and just
-			 * shove the tokenized line on to the macro definition.
-			 */
+			// Save the tokenized line as part of the macro body.
 			Line* l = malcof(Line);
 			l->next = defining->expansion;
 			l->first = tline;
@@ -4787,39 +4140,25 @@ static char* pp_getline(void)
 			continue;
 		}
 		else if (istk->conds && !emitting(istk->conds->state)) {
-			/*
-			 * We're in a non-emitting branch of a condition block.
-			 * Emit nothing at all, not even a blank line: when we
-			 * emerge from the condition we'll give a line-number
-			 * directive so we keep our place correctly.
-			 */
+			// Skip inactive conditional text without emitting blank lines.
 			free_tlist(tline);
 			continue;
 		}
 		else if (istk->mstk && !istk->mstk->in_progress) {
-			/*
-			 * We're in a %rep block which has been terminated, so
-			 * we're walking through to the %endrep without
-			 * emitting anything. Emit nothing at all, not even a
-			 * blank line: when we emerge from the %rep block we'll
-			 * give a line-number directive so we keep our place
-			 * correctly.
-			 */
+			// Skip the remainder of a terminated %rep block.
 			free_tlist(tline);
 			continue;
 		}
 		else {
 			tline = expand_smacro(tline);
 			if (!expand_mmacro(tline)) {
-				/*
-				 * De-tokenize the line again, and emit it.
-				 */
+				// Convert the expanded tokens back to source text.
 				line = detoken(tline, true);
 				free_tlist(tline);
 				break;
 			}
 			else {
-				continue;       /* expand_mmacro calls free_tlist */
+				continue;       //  expand_mmacro calls free_tlist 
 			}
 		}
 	}

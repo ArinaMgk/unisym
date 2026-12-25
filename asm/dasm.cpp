@@ -310,11 +310,7 @@ int main(int argc, char **argv)
 	if (initskip > 0)
 		skip(initskip, fp);
 
-	/*
-	 * This main loop is really horrible, and wants rewriting with
-	 * an axe. It'll stay the way it is for a while though, until I
-	 * find the energy...
-	 */
+	// Read and display input in chunks bounded by the next sync point.
 
 	p = q = buffer;
 	nextsync = next_sync(offset, &synclen);
@@ -326,7 +322,7 @@ int main(int argc, char **argv)
 		if (to_read) {
 			lenread = fread(p, 1, to_read, fp);
 			if (lenread == 0)
-				eof = true;     /* help along systems with bad feof */
+				eof = true;     // Treat a zero-byte read as end of file.
 		} else
 			lenread = 0;
 		p += lenread;
@@ -413,19 +409,12 @@ static void output_ins(uint32_t offset, uint8_t *data,
 	}
 }
 
-/*
- * Skip a certain amount of data in a file, either by seeking if
- * possible, or if that fails then by reading and discarding.
- */
+// Skip bytes by seeking when possible, otherwise read and discard them.
 static void skip(uint32_t dist, FILE * fp)
 {
-	char buffer[256];           /* should fit on most stacks :-) */
+	char buffer[256];           // Small fallback buffer for discarded data.
 
-	/*
-	 * Got to be careful with fseek: at least one fseek I've tried
-	 * doesn't approve of SEEK_CUR. So I'll use SEEK_SET and
-	 * ftell... horrible but apparently necessary.
-	 */
+	// Use SEEK_SET because some implementations reject SEEK_CUR.
 	if (fseek(fp, dist + ftell(fp), SEEK_SET)) {
 		while (dist > 0) {
 			uint32_t len = (dist < sizeof(buffer) ?

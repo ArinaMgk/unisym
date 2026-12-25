@@ -26,29 +26,29 @@ typedef struct string_list {
 
 
 // Token types returned by the scanner, in addition to ordinary ASCII character values, and zero for end-of-string
-enum token_type {		/* token types, other than chars */
-	TOKEN_INVALID = -1,         /* a placeholder value */
-	TOKEN_EOS = 0,              /* end of string */
-	TOKEN_EQ = '=', TOKEN_GT = '>', TOKEN_LT = '<',     /* aliases */
-	TOKEN_ID = 256,		/* identifier */
-	TOKEN_NUM = tok_number,			/* numeric constant */
-	TOKEN_ERRNUM,		/* malformed numeric constant */
-	TOKEN_STR = tok_string,			/* string constant */
-	TOKEN_ERRSTR,               /* unterminated string constant */
-	TOKEN_FLOAT,                /* floating-point constant */
-	TOKEN_REG,			/* register name */
-	TOKEN_INSN,			/* instruction name */
-	TOKEN_HERE, TOKEN_BASE,     /* $ and $$ */
-	TOKEN_SPECIAL,              /* WORD, DWORD, QWORD, FAR, NEAR, etc */
-	TOKEN_FIXED_SIZE,           /* BYTE, BYT2, BYT4, etc */
-	TOKEN_PREFIX,               /* A32, O16, LOCK, REPNZ, TIMES, etc */
-	TOKEN_SHL, TOKEN_SHR,       /* << and >> */
-	TOKEN_SDIV, TOKEN_SMOD,     /* // and %% */
-	TOKEN_GE, TOKEN_LE, TOKEN_NE,       /* >=, <= and <> (!= is same as <>) */
-	TOKEN_DBL_AND, TOKEN_DBL_OR, TOKEN_DBL_XOR, /* &&, || and ^^ */
-	TOKEN_SEG, TOKEN_WRT,       /* SEG and WRT */
-	TOKEN_FLOATIZE,		/* __floatX__ */
-	TOKEN_STRFUNC,		/* __utf16__, __utf32__ */
+enum token_type {		//  token types, other than chars 
+	TOKEN_INVALID = -1,         //  a placeholder value 
+	TOKEN_EOS = 0,              //  end of string 
+	TOKEN_EQ = '=', TOKEN_GT = '>', TOKEN_LT = '<',     //  aliases 
+	TOKEN_ID = 256,		//  identifier 
+	TOKEN_NUM = tok_number,			//  numeric constant 
+	TOKEN_ERRNUM,		//  malformed numeric constant 
+	TOKEN_STR = tok_string,			//  string constant 
+	TOKEN_ERRSTR,               //  unterminated string constant 
+	TOKEN_FLOAT,                //  floating-point constant 
+	TOKEN_REG,			//  register name 
+	TOKEN_INSN,			//  instruction name 
+	TOKEN_HERE, TOKEN_BASE,     //  $ and $$ 
+	TOKEN_SPECIAL,              //  WORD, DWORD, QWORD, FAR, NEAR, etc 
+	TOKEN_FIXED_SIZE,           //  BYTE, BYT2, BYT4, etc 
+	TOKEN_PREFIX,               //  A32, O16, LOCK, REPNZ, TIMES, etc 
+	TOKEN_SHL, TOKEN_SHR,       //  << and >> 
+	TOKEN_SDIV, TOKEN_SMOD,     //  // and %% 
+	TOKEN_GE, TOKEN_LE, TOKEN_NE,       //  >=, <= and <> (!= is same as <>) 
+	TOKEN_DBL_AND, TOKEN_DBL_OR, TOKEN_DBL_XOR, //  &&, || and ^^ 
+	TOKEN_SEG, TOKEN_WRT,       //  SEG and WRT 
+	TOKEN_FLOATIZE,		//  __floatX__ 
+	TOKEN_STRFUNC,		//  __utf16__, __utf32__ 
 };
 
 // The expression evaluator must be passed a scanner function
@@ -98,13 +98,7 @@ struct eval_hints {
 	int type;
 };
 
-/*
- * The type definition macros for debugging
- *
- * low 3 bits: reserved
- * next 5 bits: type
- * next 24 bits: number of elements for arrays (0 for labels)
- */
+// Debug type encoding: 3 reserved bits, 5 type bits, and 24 element-count bits (zero for labels).
 
 #define TY_UNKNOWN 0x00
 #define TY_LABEL   0x08
@@ -130,9 +124,7 @@ struct eval_hints {
 
 
 
-/*
- * Data-type flags that get passed to listing-file routines.
- */
+// Listing event codes for source, macro, include, and output-suppression state.
 enum {
 	LIST_READ, LIST_MACRO, LIST_MACRO_NOLIST, LIST_INCLUDE,
 	LIST_INCBIN, LIST_TIMES
@@ -141,17 +133,10 @@ enum {
 struct dbgffmt;
 struct outffmt;
 
-/*
- * A label-lookup function should look like this.
- */
+// Label lookup reports whether the symbol was found and fills its segment and offset.
 typedef bool (*lfunc) (char *label, int32_t *segment, int64_t *offset);
 
-/*
- * And a label-definition function like this. The boolean parameter
- * `is_norm' states whether the label is a `normal' label (which
- * should affect the local-label system), or something odder like
- * an EQU or a segment-base symbol, which shouldn't.
- */
+// Normal label definitions update local-label scope; EQU and segment-base symbols do not.
 typedef void (*ldfunc) (rostr label, int32_t segment, int64_t offset, char *special, bool is_norm, bool isextrn, struct outffmt * ofmt);
 
 
@@ -191,34 +176,18 @@ struct dbgffmt {
 };// AKA dfmt
 
 // OutFileFormat
-#define OFMT_TEXT 1 /* Text file format */
+#define OFMT_TEXT 1 // Text file format.
 
 enum geninfo { GI_SWITCH };
 
-/*
- * values for the `type' parameter to an output function.
- *
- * Exceptions are OUT_RELxADR, which denote an x-byte relocation
- * which will be a relative jump. For this we need to know the
- * distance in bytes from the start of the relocated record until
- * the end of the containing instruction. _This_ is what is stored
- * in the size part of the parameter, in this case.
- *
- * Also OUT_RESERVE denotes reservation of N bytes of BSS space,
- * and the contents of the "data" parameter is irrelevant.
- *
- * The "data" parameter for the output function points to a "int32_t",
- * containing the address in question, unless the type is
- * OUT_RAWDATA, in which case it points to an "uint8_t"
- * array.
- */
+// OUT_RELxADR size is the displacement base; OUT_RESERVE ignores data; other types use an int32_t address or uint8_t bytes.
 enum out_type {
-	OUT_RAWDATA,		/* Plain bytes */
-	OUT_ADDRESS,		/* An address (symbol value) */
-	OUT_RESERVE,		/* Reserved bytes (RESB et al) */
-	OUT_REL2ADR,		/* 2-byte relative address */
-	OUT_REL4ADR,		/* 4-byte relative address */
-	OUT_REL8ADR,		/* 8-byte relative address */
+	OUT_RAWDATA,		// Plain bytes.
+	OUT_ADDRESS,		// Address or symbol value.
+	OUT_RESERVE,		// Reserved bytes.
+	OUT_REL2ADR,		// 2-byte relative address.
+	OUT_REL4ADR,		// 4-byte relative address.
+	OUT_REL8ADR,		// 8-byte relative address.
 };
 
 
@@ -294,63 +263,25 @@ struct outffmt {
 };// AKA ofmt
 
 typedef struct {
-	/*
-	 * Called to initialize the listing file generator. Before this
-	 * is called, the other routines will silently do nothing when
-	 * called. The `char *' parameter is the file name to write the
-	 * listing to.
-	 */
+	// Open the listing file; other callbacks are inactive until initialization.
 	void (*init) (char *);
 
-	/*
-	 * Called to clear stuff up and close the listing file.
-	 */
+	// Close the listing file and release its state.
 	void (*cleanup) (void);
 
-	/*
-	 * Called to output binary data. Parameters are: the offset;
-	 * the data; the data type. Data types are similar to the
-	 * output-format interface, only OUT_ADDRESS will _always_ be
-	 * displayed as if it's relocatable, so ensure that any non-
-	 * relocatable address has been converted to OUT_RAWDATA by
-	 * then. Note that OUT_RAWDATA,0 is a valid data type, and is a
-	 * dummy call used to give the listing generator an offset to
-	 * work with when doing things like uplevel(LIST_TIMES) or
-	 * uplevel(LIST_INCBIN).
-	 */
+	// Emit data at an offset; OUT_ADDRESS is always displayed as relocatable.
 	void (*output) (int32_t, const void *, enum out_type, uint64_t);
 
-	/*
-	 * Called to send a text line to the listing generator. The
-	 * `int' parameter is LIST_READ or LIST_MACRO depending on
-	 * whether the line came directly from an input file or is the
-	 * result of a multi-line macro expansion.
-	 */
+	// Add an input line or macro-expanded line to the listing.
 	void (*line) (int, char *);
 
-	/*
-	 * Called to change one of the various levelled mechanisms in
-	 * the listing generator. LIST_INCLUDE and LIST_MACRO can be
-	 * used to increase the nesting level of include files and
-	 * macro expansions; LIST_TIMES and LIST_INCBIN switch on the
-	 * two binary-output-suppression mechanisms for large-scale
-	 * pseudo-instructions.
-	 *
-	 * LIST_MACRO_NOLIST is synonymous with LIST_MACRO except that
-	 * it indicates the beginning of the expansion of a `nolist'
-	 * macro, so anything under that level won't be expanded unless
-	 * it includes another file.
-	 */
+	// Adjust listing nesting; MACRO_NOLIST suppresses expansion output except for included files.
 	void (*uplevel) (int);
 
-	/*
-	 * Reverse the effects of uplevel.
-	 */
+	// Reverse the selected listing nesting change.
 	void (*downlevel) (int);
 
-	/*
-	 * Called on a warning or error, with the error message.
-	 */
+	// Report a warning or error message.
 	void (*error)(loglevel_t severity, const char *pfx, const char *msg);
 } ListGen;
 
@@ -361,16 +292,10 @@ typedef struct preproc_ops {
 	// Called at the start of a pass
 	void (*reset) (char* filename, int nof_pass, evalfunc, ListGen* evaluator_fn, StrList** listing_generator);
 
-	/*
-	 * Called to fetch a line of preprocessed source. The line
-	 * returned has been malloc'ed, and so should be freed after
-	 * use.
-	 */
+	// Return an allocated preprocessed line; the caller frees it.
 	char *(*getline) (void);
 
-	/*
-	 * Called at the end of a pass.
-	 */
+	// Finish the current preprocessing pass.
 	void (*cleanup) (int);
 } Preproc;
 _ESYM_C Preproc nasmpp;
@@ -389,4 +314,4 @@ enum floatize {
 };
 
 
-#endif /* _AASM_TYPEDEF */
+#endif // _AASM_TYPEDEF

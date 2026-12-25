@@ -36,7 +36,7 @@ static char* quote_for_make(const char* str)
 	const char* p;
 	char* os, * q;
 
-	size_t n = 1;		/* Terminating zero */
+	size_t n = 1;		// Space for the terminating zero.
 	size_t nbs = 0;
 
 	if (!str)
@@ -46,7 +46,7 @@ static char* quote_for_make(const char* str)
 		switch (*p) {
 		case ' ':
 		case '\t':
-			/* Convert N backslashes + ws -> 2N+1 backslashes + ws */
+			// Escape trailing backslashes and the whitespace character.
 			n += nbs + 2;
 			nbs = 0;
 			break;
@@ -66,7 +66,7 @@ static char* quote_for_make(const char* str)
 		}
 	}
 
-	/* Convert N backslashes at the end of filename to 2N backslashes */
+	// Escape trailing backslashes before the terminating zero.
 	if (nbs)
 		n += nbs;
 
@@ -115,7 +115,7 @@ static char* quote_for_make(const char* str)
 static char* get_param(char* p, char* q, bool* advance)
 {
 	*advance = false;
-	if (p[2]) {                 /* the parameter's in the option */
+	if (p[2]) {                 // The parameter is attached to the option.
 		p += 2;
 		while (ascii_isspace(*p))
 			p++;
@@ -360,7 +360,7 @@ bool ProcessArgument(AssemblerOptions& options, char* p, char* q)
 
 	if (p[0] == '-' && !options.StopOptionParsing) {
 		if (StrIndexChar("oOfpPdDiIlFXuUZwW", p[1])) {
-			/* These parameters take values */
+			// These options require a parameter.
 			if (!(param = get_param(p, q, (bool*) & advance)))
 				return advance;
 		}
@@ -370,11 +370,11 @@ bool ProcessArgument(AssemblerOptions& options, char* p, char* q)
 			error_file = stdout;
 			break;
 
-		case 'o':		/* output file */
+		case 'o':		// Output file.
 			copy_filename(options.OutputName, param);
 			break;
 
-		case 'f':		/* output format */
+		case 'f':		// Output format.
 		{
 			uni::CodeendInterface* codeend = uni::FindCodeend(param);
 			if (!codeend) {
@@ -388,13 +388,13 @@ bool ProcessArgument(AssemblerOptions& options, char* p, char* q)
 			break;
 		}
 
-		case 'O':		/* Optimization level */
+		case 'O':		// Optimization level.
 		{
 			int opt;
 
 			if (!*param) {
-				/* Naked -O == -Ox */
-				options.OptimizationLevel = INT_MAX >> 1; /* Almost unlimited */
+				// Bare -O selects the highest optimization level.
+				options.OptimizationLevel = INT_MAX >> 1; // Effectively unlimited.
 			}
 			else {
 				while (*param) {
@@ -403,8 +403,7 @@ bool ProcessArgument(AssemblerOptions& options, char* p, char* q)
 					case '5': case '6': case '7': case '8': case '9':
 						opt = StrTokenULong(param, &param, 10);
 
-						/* -O0 -> optimizing == -1, 0.98 behaviour */
-						/* -O1 -> optimizing == 0, 0.98.09 behaviour */
+						// Preserve the historical meanings of -O0 and -O1.
 						if (opt < 2)
 							options.OptimizationLevel = opt - 1;
 						else
@@ -419,7 +418,7 @@ bool ProcessArgument(AssemblerOptions& options, char* p, char* q)
 
 					case 'x':
 						param++;
-						options.OptimizationLevel = INT_MAX >> 1; /* Almost unlimited */
+						options.OptimizationLevel = INT_MAX >> 1; // Effectively unlimited.
 						break;
 
 					default:
@@ -441,15 +440,15 @@ bool ProcessArgument(AssemblerOptions& options, char* p, char* q)
 		case 'i': case 'I':
 			Preprocessor::include_path(param); break;
 
-		case 'l':			/* listing file */
+		case 'l':			// Listing file.
 			copy_filename(options.ListName, param);
 			break;
 
-		case 'Z':			/* error messages file */
+		case 'Z':			// Error-message file.
 			StrCopy(options.ErrorName, param);
 			break;
 
-		case 'F':			/* specify debug format */
+		case 'F':			// Debug format.
 			if (!ParseDebugFormat(options, param)) {
 				//--auto clean flag
 				log_0file = 1;
@@ -459,7 +458,7 @@ bool ProcessArgument(AssemblerOptions& options, char* p, char* q)
 			options.EnableDebugInfo = true;
 			break;
 
-		case 'X':		/* specify error reporting format */
+		case 'X':		// Error-reporting format.
 			if (StrCompareInsensitive("vc", param) == 0)
 				_logstyle = _LOG_STYLE_MSVC;
 			else if (StrCompareInsensitive("gnu", param) == 0)
@@ -491,15 +490,15 @@ bool ProcessArgument(AssemblerOptions& options, char* p, char* q)
 		case 'v':
 			printf("AASM version %s, compiled on %s%s\n",
 				aasm_version, aasm_date, aasm_compile_options);
-			drop(); exit(0);        /* never need usage message here */
+			drop(); exit(0);        // Version output is complete.
 			break;
 
-		case 'e':              /* preprocess only */
+		case 'e':              // Preprocess only.
 		case 'E':
 			options.Mode = AssemblyMode::Preprocess;
 			break;
 
-		case 'a':              /* assemble only - don't preprocess */
+		case 'a':              // Assemble without preprocessing.
 			options.Preprocessor = &no_pp;
 			break;
 
@@ -588,7 +587,7 @@ bool ProcessArgument(AssemblerOptions& options, char* p, char* q)
 		{
 			int s;
 
-			if (p[2] == 0) {        /* -- => stop processing options */
+			if (p[2] == 0) {        // Stop parsing options after --.
 				options.StopOptionParsing = true;
 				break;
 			}
@@ -766,8 +765,7 @@ void ParseCommandLine(AssemblerOptions& options, int argc, char** argv)
 	}
 	if (options.HelpMode) ShowAssemblerHelp(options);
 
-	/* Look for basic command line typos.  This definitely doesn't
-	   catch all errors, but it might help cases of fumbled fingers. */
+	// Catch common command-line mistakes before starting assembly.
 	if (!*options.InputName) {
 		//--auto clean flag
 		log_0file = 1;
@@ -787,7 +785,7 @@ void ParseCommandLine(AssemblerOptions& options, int argc, char** argv)
 	if (*options.ErrorName) {
 		error_file = fopen(options.ErrorName, "w");
 		if (!error_file) {
-			error_file = stderr;        /* Revert to default! */
+			error_file = stderr;        // Fall back to standard error.
 			log_0file = 1;
 			want_usage = 1;
 			aasm_log(_LOG_FATAL, "cannot open file `%s' for error messages", options.ErrorName);

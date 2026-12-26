@@ -493,7 +493,9 @@ bool Parser::FinalizeRecordVirtuals(stduint record_id) {
 	}
 	for (stduint function_index = 0; function_index < symbols.Count(); function_index++) {
 		FunctionSymbol& function = symbols[function_index];
-		if (function.owner_record_id != record_id || function.function_kind != FunctionKind::Ordinary)
+		if (function.owner_record_id != record_id ||
+			(function.function_kind != FunctionKind::Ordinary &&
+			function.function_kind != FunctionKind::Destructor))
 			continue;
 		stduint matched_slot = stduint(-1);
 		for (stduint slot = 0; slot < record.virtual_functions.Count(); slot++) {
@@ -509,7 +511,10 @@ bool Parser::FinalizeRecordVirtuals(stduint record_id) {
 				parameter < inherited_signature->parameter_types.Count(); parameter++)
 				same_parameters = inherited_signature->parameter_types.begin()[parameter].IsSame(
 					current_signature->parameter_types.begin()[parameter]);
-			if (!StrCompare(inherited.source_name.reference(), function.source_name.reference()) && same_parameters) {
+			bool same_name = function.function_kind == inherited.function_kind &&
+				(function.function_kind == FunctionKind::Destructor ||
+				!StrCompare(inherited.source_name.reference(), function.source_name.reference()));
+			if (same_name && same_parameters) {
 				matched_slot = slot;
 				Type inherited_return, current_return;
 				if (!inherited.type.RemoveFunction(inherited_return) ||
@@ -683,6 +688,10 @@ bool Parser::ParseRecordMembers(stduint record_id) {
 		if (!ParseDeclarationSpecifiers(specifiers)) return false;
 		if (specifiers.is_extern)
 			return Error("extern is not permitted on a class member declaration", DiagnosticStage::Semantic);
+		if (!records.begin()[record_id - 1].is_unnamed && Is("~")) {
+			if (!ParseDestructor(record_id, access, specifiers)) return false;
+			continue;
+		}
 		if (!records.begin()[record_id - 1].is_unnamed &&
 			Is(records.begin()[record_id - 1].source_name.reference())) {
 			stduint saved_position = position++;

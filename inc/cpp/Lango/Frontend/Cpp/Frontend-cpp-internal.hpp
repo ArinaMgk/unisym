@@ -68,7 +68,8 @@ enum class LanguageLinkage {
 
 enum class FunctionKind {
 	Ordinary, // A free function or an ordinary member function.
-	Constructor // Initializes an existing complete object through its implicit this parameter.
+	Constructor, // Initializes an existing complete object through its implicit this parameter.
+	Destructor // Finalizes an existing complete object through its implicit this parameter.
 };
 
 enum class TypeLayerKind {
@@ -609,6 +610,9 @@ enum class SyntaxKind {
 	For, // Initialization, condition, body and iteration expression.
 	Break, // Exit the nearest enclosing loop.
 	Continue, // Evaluate the nearest loop's iteration expression or condition.
+	Switch, // Integer selection statement with ordered case fallthrough.
+	Case, // Constant selection label within the nearest switch.
+	Default, // Fallback selection label within the nearest switch.
 	ReferenceBind, // Bind a reference without reading its referent; preserve constant-expression eligibility.
 	Block // Nested statement or sequenced expression evaluation.
 };
@@ -657,6 +661,18 @@ struct AnalyzedBlock {
 	uni::Vector<AnalyzedNode> nodes;
 	bool object_scope = false; // Objects allocated here expire on every exit, including jumps.
 	bool temporary_scope = false; // Only materialized temporaries expire at a full-expression boundary.
+};
+
+struct LowerSwitchLabel {
+	const AnalyzedNode* node = nullptr;
+	stduint block = 0;
+	bool is_default = false;
+};
+
+struct LowerSwitchContext {
+	stduint source_block = 0;
+	stduint end_block = 0;
+	uni::Vector<LowerSwitchLabel> labels;
 };
 
 struct AnalyzedParameter {
@@ -905,6 +921,8 @@ private:
 	unsigned next_value = 0;
 	unsigned next_static_local = 0;
 	unsigned loop_depth = 0; // Function-local semantic context; never inherited by template instances.
+	unsigned switch_depth = 0;
+	uni::Vector<Type> switch_types;
 	stduint current_block = 0;
 	AnalyzedFunction function;
 	Type current_return_type;
@@ -996,6 +1014,9 @@ private:
 	bool ParseRecordMembers(stduint record_id);
 	bool ParseConstructor(stduint record_id, MemberAccess access,
 		const DeclarationSpecifiers& specifiers, bool out_of_class = false);
+	bool ParseDestructor(stduint record_id, MemberAccess access,
+		const DeclarationSpecifiers& specifiers, bool out_of_class = false);
+	bool ParseOutOfClassDestructor(const DeclarationSpecifiers& specifiers, bool& matched);
 	bool DeferMemberDefinition(const Declarator& declaration, stduint record_id);
 	bool SkipBalancedGroup();
 	bool AnalyzeMemberDefinitions(stduint record_id);
@@ -1051,6 +1072,7 @@ private:
 	bool EmitCall(Value callee, Value& result);
 	bool EmitCall(Value callee, uni::Vector<Value>& arguments, Value& result);
 	bool EmitCall(const char* operation, Value receiver, const Value* argument, Value& result);
+	bool EmitDelete(Value operand, bool array, Value& result);
 	bool AnalyzeDefaultArgument(stduint argument_id);
 	bool RegisterDefaultArguments(Declarator& declaration, stduint symbol_index);
 	stduint FindDefaultBinding(stduint symbol_index, bool namespace_only = false) const;
@@ -1166,6 +1188,8 @@ private:
 	bool ParseWhile();
 	bool ParseDoWhile();
 	bool ParseFor();
+	bool ParseSwitch();
+	bool ParseCase(bool is_default);
 	bool ParseBreak();
 	bool ParseContinue();
 	bool ParseControlledStatement(bool check_parent_declarations = false);
@@ -1177,6 +1201,7 @@ private:
 		uni::Vector<clover::Value>& lowered_values, unsigned& next_ir_value,
 		unsigned depth = 0, stduint break_block = stduint(-1),
 		stduint continue_block = stduint(-1));
+	uni::Vector<LowerSwitchContext> lower_switch_contexts;
 
 public:
 	Parser(const FrontendCDiagnostics& diagnostic_output,

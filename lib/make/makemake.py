@@ -318,7 +318,7 @@ ${dest_dll}: $(dllobjs)
 \t@rm -f ${dest_dll}
 \t@${LD} -shared -o ${dest_dll} $(dllobjs) -lc
 """
-text_gcc_lin32 += tmp
+text_gcc_lin32 += tmp.replace('$(dllobjs) -lc', '$(dllobjs) -L/usr/lib32 -lc')
 text_gcc_lin64 += tmp
 tmp = """\t@echo AR ${dest_abs}
 \t@${AR} /OUT:${dest_abs} ${dest_obj}/* /nologo

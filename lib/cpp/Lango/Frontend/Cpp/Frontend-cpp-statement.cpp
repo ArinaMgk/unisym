@@ -543,10 +543,75 @@ bool Parser::ParseFor() {
 		Error("not enough memory while recording for statement", DiagnosticStage::Semantic);
 }
 
+bool Parser::ParseSwitch() {
+	stduint source_token = position;
+	if (!Require("switch", "expected switch statement") ||
+		!Require("(", "expected '(' after switch")) return false;
+	Value condition;
+	if (!ParseExpression(condition) || !ConvertToInt(condition) ||
+		!Require(")", "expected ')' after switch condition")) return false;
+	AnalyzedNode selection;
+	selection.kind = SyntaxKind::Switch;
+	selection.source_token = source_token;
+	selection.source_type = condition.type;
+	selection.body_block = function.blocks.Count();
+	AnalyzedBlock body;
+	if (!function.blocks.Append(body) || !selection.operands.Append(condition.value))
+		return Error("not enough memory while recording switch statement", DiagnosticStage::Semantic);
+	stduint parent_block = current_block;
+	current_block = selection.body_block;
+	if (!switch_types.Append(condition.type))
+		return Error("not enough memory while recording switch type", DiagnosticStage::Semantic);
+	switch_depth++;
+	bool parsed = ParseControlledStatement(true);
+	switch_depth--;
+	switch_types.Remove(switch_types.Count() - 1);
+	current_block = parent_block;
+	if (!parsed) return false;
+	return CurrentBlock().nodes.Append(selection) ? true :
+		Error("not enough memory while recording switch statement", DiagnosticStage::Semantic);
+}
+
+bool Parser::ParseCase(bool is_default) {
+	stduint source_token = position;
+	if (!switch_depth || !switch_types.Count())
+		return Error(is_default ? "default label not within a switch" :
+			"case label not within a switch", DiagnosticStage::Semantic);
+	AnalyzedNode label;
+	label.kind = is_default ? SyntaxKind::Default : SyntaxKind::Case;
+	label.source_token = source_token;
+	label.source_type = switch_types[switch_types.Count() - 1];
+	if (is_default) {
+		position++;
+	}
+	else {
+		position++;
+		Value value;
+		ConstantValue constant;
+		if (!ParseConstantInitializer(Type(), value, constant, true, false, false, true) ||
+			!value.type.IsInteger() || value.type.scoped_enum || !constant.available ||
+			constant.requires_static_folding)
+			return Error("case requires an integer constant expression", DiagnosticStage::Semantic);
+		frontend_c_detail::NumericConstant converted;
+		converted.type = value.type.CArithmeticType();
+		converted.bits = constant.bits;
+		converted.high_bits = constant.high_bits;
+		if (!frontend_c_detail::ConvertNumericConstant(converted,
+			label.source_type.CArithmeticType(), data_layout))
+			return Error("case constant cannot be converted to the switch type", DiagnosticStage::Semantic);
+		label.immediate = (stdsint)converted.bits;
+		label.immediate_high = (stdsint)converted.high_bits;
+	}
+	if (!Require(":", "expected ':' after switch label")) return false;
+	return CurrentBlock().nodes.Append(label) ? true :
+		Error("not enough memory while recording switch label", DiagnosticStage::Semantic);
+}
+
 bool Parser::ParseBreak() {
 	stduint source_token = position;
 	if (!Require("break", "expected break statement")) return false;
-	if (!loop_depth) return Error("break statement not within a loop", DiagnosticStage::Semantic);
+	if (!loop_depth && !switch_depth)
+		return Error("break statement not within a loop or switch", DiagnosticStage::Semantic);
 	if (!Require(";", "expected ';' after break")) return false;
 	AnalyzedNode statement;
 	statement.kind = SyntaxKind::Break;
@@ -575,6 +640,9 @@ bool Parser::ParseStatement() {
 	if (Is("while")) return ParseWhile();
 	if (Is("do")) return ParseDoWhile();
 	if (Is("for")) return ParseFor();
+	if (Is("switch")) return ParseSwitch();
+	if (Is("case")) return ParseCase(false);
+	if (Is("default")) return ParseCase(true);
 	if (Is("break")) return ParseBreak();
 	if (Is("continue")) return ParseContinue();
 	if (Is("else")) return Error("else has no matching if");
@@ -645,6 +713,36 @@ bool Parser::LowerBlock(const AnalyzedFunction& source, stduint source_block,
 				lowered_values[node.operands.begin()[0].id].type != clover::Type::Ptr)
 				return Error("unresolved reference binding", DiagnosticStage::Lowering);
 			lowered_values[node.result.id] = lowered_values[node.operands.begin()[0].id];
+			continue;
+		}
+		if (node.kind == SyntaxKind::Case || node.kind == SyntaxKind::Default) {
+			if (!lower_switch_contexts.Count())
+				return Error(node.kind == SyntaxKind::Case ?
+					"case label not within a switch" : "default label not within a switch",
+					DiagnosticStage::Lowering);
+			LowerSwitchContext& context = lower_switch_contexts[lower_switch_contexts.Count() - 1];
+			if (context.source_block != source_block)
+				return Error("switch label belongs to another switch", DiagnosticStage::Lowering);
+			stduint target = stduint(-1);
+			for (const LowerSwitchLabel& label : context.labels)
+				if (label.node == &node) {
+					target = label.block;
+					break;
+				}
+			if (target == stduint(-1))
+				return Error("switch label has no target block", DiagnosticStage::Lowering);
+			const clover::BasicBlock& previous = destination.blocks[destination_block];
+			bool terminated = previous.instructions.Count() &&
+				(previous.instructions.begin()[previous.instructions.Count() - 1].opcode == clover::Opcode::Ret ||
+				 previous.instructions.begin()[previous.instructions.Count() - 1].opcode == clover::Opcode::Jmp);
+			if (!terminated) {
+				clover::Instruction jump;
+				jump.opcode = clover::Opcode::Jmp;
+				jump.target = destination.blocks[target].name;
+				if (!destination.blocks[destination_block].instructions.Append(jump))
+					return Error("not enough memory while lowering switch label", DiagnosticStage::Lowering);
+			}
+			destination_block = target;
 			continue;
 		}
 		const clover::BasicBlock& previous = destination.blocks[destination_block];
@@ -751,6 +849,127 @@ bool Parser::LowerBlock(const AnalyzedFunction& source, stduint source_block,
 					return Error("not enough memory while repeating for loop", DiagnosticStage::Lowering);
 			}
 			destination_block = end_target;
+			continue;
+		}
+		if (node.kind == SyntaxKind::Switch) {
+			if (node.operands.Count() != 1 || node.body_block >= source.blocks.Count())
+				return Error("analyzed switch is incomplete", DiagnosticStage::Lowering);
+			unsigned condition_id = node.operands.begin()[0].id;
+			if (condition_id >= lowered_values.Count() ||
+				lowered_values[condition_id].type == clover::Type::Void)
+				return Error("invalid analyzed switch condition", DiagnosticStage::Lowering);
+			clover::Value condition = lowered_values[condition_id];
+			if (condition.type == clover::Type::Void)
+				return Error("switch condition has no value", DiagnosticStage::Lowering);
+
+			auto append_switch_block = [&](const char* prefix, stduint& index) -> bool {
+				clover::BasicBlock block;
+				block.name = prefix;
+				char digits[32];
+				stduint count = 0, number = destination.blocks.Count();
+				do { digits[count++] = '0' + number % 10; number /= 10; } while (number);
+				while (count) block.name << digits[--count];
+				if (!destination.blocks.Append(block)) return false;
+				index = destination.blocks.Count() - 1;
+				return true;
+			};
+
+			LowerSwitchContext context;
+			context.source_block = node.body_block;
+			if (!append_switch_block("switch.end.", context.end_block))
+				return Error("not enough memory while lowering switch blocks", DiagnosticStage::Lowering);
+			const AnalyzedBlock& body = source.blocks.begin()[node.body_block];
+			for (const AnalyzedNode& label_node : body.nodes) {
+				if (label_node.kind != SyntaxKind::Case && label_node.kind != SyntaxKind::Default) continue;
+				LowerSwitchLabel label;
+				label.node = &label_node;
+				label.is_default = label_node.kind == SyntaxKind::Default;
+				for (const LowerSwitchLabel& previous_label : context.labels) {
+					if (label.is_default && previous_label.is_default)
+						return Error("multiple default labels in one switch", DiagnosticStage::Semantic);
+					if (!label.is_default && !previous_label.is_default &&
+						previous_label.node->immediate == label_node.immediate &&
+						previous_label.node->immediate_high == label_node.immediate_high)
+						return Error("duplicate case value", DiagnosticStage::Semantic);
+				}
+				if (!append_switch_block(label.is_default ? "switch.default." : "switch.case.", label.block) ||
+					!context.labels.Append(label))
+					return Error("not enough memory while recording switch targets", DiagnosticStage::Lowering);
+			}
+			stduint fallback = context.end_block;
+			for (const LowerSwitchLabel& label : context.labels)
+				if (label.is_default) { fallback = label.block; break; }
+			stduint test_block = destination_block;
+			bool emitted_test = false;
+			for (stduint index = 0; index < context.labels.Count(); index++) {
+				const LowerSwitchLabel& label = context.labels[index];
+				if (label.is_default) continue;
+				stduint next_test = 0;
+				bool has_more = false;
+				for (stduint next = index + 1; next < context.labels.Count(); next++)
+					if (!context.labels[next].is_default) { has_more = true; break; }
+				if (has_more && !append_switch_block("switch.test.", next_test))
+					return Error("not enough memory while lowering switch tests", DiagnosticStage::Lowering);
+				clover::Instruction constant;
+				constant.opcode = clover::Opcode::Const;
+				constant.type = condition.type;
+				constant.has_result = true;
+				constant.result.type = condition.type;
+				constant.result.id = next_ir_value++;
+				constant.immediate = label.node->immediate;
+				constant.immediate_high = label.node->immediate_high;
+				clover::Instruction comparison;
+				comparison.opcode = clover::Opcode::ICmp;
+				comparison.type = condition.type;
+				comparison.has_result = true;
+				comparison.result.type = clover::Type::I1;
+				comparison.result.id = next_ir_value++;
+				comparison.predicate = clover::ICmpPredicate::EQ;
+				if (!comparison.operands.Append(condition) || !comparison.operands.Append(constant.result) ||
+					!destination.blocks[test_block].instructions.Append(constant) ||
+					!destination.blocks[test_block].instructions.Append(comparison))
+					return Error("not enough memory while lowering switch comparison", DiagnosticStage::Lowering);
+				clover::Instruction selection;
+				selection.opcode = clover::Opcode::Jmp;
+				selection.type = clover::Type::I1;
+				selection.target = destination.blocks[label.block].name;
+				selection.target_false = has_more ? destination.blocks[next_test].name :
+					destination.blocks[fallback].name;
+				if (!selection.operands.Append(comparison.result) ||
+					!destination.blocks[test_block].instructions.Append(selection))
+					return Error("not enough memory while lowering switch dispatch", DiagnosticStage::Lowering);
+				emitted_test = true;
+				if (has_more) test_block = next_test;
+			}
+			if (!emitted_test) {
+				clover::Instruction jump;
+				jump.opcode = clover::Opcode::Jmp;
+				jump.target = destination.blocks[fallback].name;
+				if (!destination.blocks[destination_block].instructions.Append(jump))
+					return Error("not enough memory while lowering switch fallback", DiagnosticStage::Lowering);
+			}
+			stduint body_block;
+			if (!append_switch_block("switch.body.", body_block))
+				return Error("not enough memory while lowering switch body", DiagnosticStage::Lowering);
+			if (!lower_switch_contexts.Append(context))
+				return Error("not enough memory while entering switch lowering", DiagnosticStage::Lowering);
+			destination_block = body_block;
+			bool lowered = LowerBlock(source, node.body_block, destination, destination_block,
+				lowered_values, next_ir_value, depth + 1, context.end_block, continue_block);
+			lower_switch_contexts.Remove(lower_switch_contexts.Count() - 1);
+			if (!lowered) return false;
+			const clover::BasicBlock& tail = destination.blocks[destination_block];
+			bool tail_terminated = tail.instructions.Count() &&
+				(tail.instructions.begin()[tail.instructions.Count() - 1].opcode == clover::Opcode::Ret ||
+				 tail.instructions.begin()[tail.instructions.Count() - 1].opcode == clover::Opcode::Jmp);
+			if (!tail_terminated) {
+				clover::Instruction jump;
+				jump.opcode = clover::Opcode::Jmp;
+				jump.target = destination.blocks[context.end_block].name;
+				if (!destination.blocks[destination_block].instructions.Append(jump))
+					return Error("not enough memory while leaving switch", DiagnosticStage::Lowering);
+			}
+			destination_block = context.end_block;
 			continue;
 		}
 		if (node.kind == SyntaxKind::If) {

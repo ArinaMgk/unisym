@@ -460,18 +460,7 @@ typedef __UINTPTR_TYPE__ uintptr_t;
 #endif
 
 #ifndef _INC_DEPEND_STDDEF
-#ifndef NULL
-	#if defined(_INC_CPP) || defined(__cplusplus)
-	#define NULL 0
-	#else
-	#define NULL ((void*)0)
-	#endif
-#endif
-#if defined(__GNUC__) || defined(__clang__)
-#define offsetof(s,m) __builtin_offsetof(s, m)
-#else
-#define offsetof(s,m) ((size_t)&(((s*)0)->m))
-#endif
+#include "../ISO_IEC_STD/stddef.h"
 #endif
 
 #if !defined(__BITS__) && !defined(SIZE_MAX)

@@ -364,6 +364,7 @@ namespace {
 				if (!substitutions.Append(key)) return false;
 			}
 			if (kind == FunctionKind::Constructor) linkage_name += "C1";
+			else if (kind == FunctionKind::Destructor) linkage_name += "D1";
 			else if (operator_kind != OperatorKind::None) {
 				const char* encoding = nullptr;
 				for (const OperatorDefinition& definition : operator_definitions)
@@ -2481,8 +2482,13 @@ bool Parser::AddSymbol(const uni::String& name, const Type& type,
 		if (previous.type.IsSame(type)) {
 			if (specifiers.is_deleted)
 				return Error("deleted definition must be the first declaration of the function", DiagnosticStage::Semantic);
-			if (previous.function_kind != function_kind)
-				return Error("conflicting function kind", DiagnosticStage::Semantic);
+			if (previous.function_kind != function_kind) {
+				bool special_member_pair =
+					(previous.function_kind == FunctionKind::Constructor && function_kind == FunctionKind::Destructor) ||
+					(previous.function_kind == FunctionKind::Destructor && function_kind == FunctionKind::Constructor);
+				if (!special_member_pair) return Error("conflicting function kind", DiagnosticStage::Semantic);
+				continue;
+			}
 			// C++17 [dcl.constexpr]: every declaration must carry the same constexpr specifier.
 			if (previous.is_constexpr != specifiers.is_constexpr)
 				return Error("conflicting constexpr function declaration", DiagnosticStage::Semantic);
@@ -2788,6 +2794,8 @@ bool Parser::ParseFunction(const Declarator& declaration) {
 	function = AnalyzedFunction();
 	function.symbol_index = symbol_index;
 	loop_depth = 0;
+	switch_depth = 0;
+	switch_types.Clear();
 	current_return_type = return_type;
 	current_function_auto_return = deduced_auto_return;
 	current_auto_return_deduced = false;
@@ -3661,6 +3669,9 @@ bool Parser::ParseExternalDeclaration(bool implicit_extern) {
 			if (accesses.Count() > begin) accesses.Remove(begin, accesses.Count() - begin);
 		}
 	} alias_access_scope(defer_type_alias_access, type_alias_accesses);
+	bool destructor_definition = false;
+	if (!ParseOutOfClassDestructor(specifiers, destructor_definition)) return false;
+	if (destructor_definition) return true;
 	if (Current() && Current()->kind == frontend_c_preprocessor::TokenKind::Identifier &&
 		position + 1 < tokens.Count() && !StrCompare(tokens.begin()[position + 1].spelling.reference(), ":")) {
 		stduint opening = position;
@@ -3915,6 +3926,7 @@ bool Parser::Lower() {
 	for (const AnalyzedFunction& analyzed : analyzed_functions) {
 		if (analyzed.symbol_index >= symbols.Count())
 			return Error("invalid analyzed function symbol", DiagnosticStage::Lowering);
+		lower_switch_contexts.Clear();
 		clover::Function& destination = generated.functions[
 			symbols.begin()[analyzed.symbol_index].module_index];
 		uni::Vector<clover::Value> lowered_values;

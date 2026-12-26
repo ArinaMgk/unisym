@@ -175,6 +175,127 @@ bool Parser::ParseConstructor(stduint record_id, MemberAccess access,
 	return parsed;
 }
 
+bool Parser::ParseOutOfClassDestructor(const DeclarationSpecifiers& specifiers, bool& matched) {
+	matched = false;
+	for (stduint index = position; index + 2 < tokens.Count(); index++) {
+		if (index >= 2 && !StrCompare(tokens.begin()[index].spelling.reference(), "~") &&
+			!StrCompare(tokens.begin()[index - 1].spelling.reference(), ":") &&
+			!StrCompare(tokens.begin()[index - 2].spelling.reference(), ":")) {
+			matched = true;
+			break;
+		}
+		if (!StrCompare(tokens.begin()[index].spelling.reference(), ";") ||
+			!StrCompare(tokens.begin()[index].spelling.reference(), "{")) break;
+	}
+	if (!matched) return true;
+	bool qualified = MatchScopeResolution();
+	stduint namespace_id = qualified ? 0 : CurrentNamespace(), record_id = 0;
+	for (;;) {
+		uni::String component;
+		if (!ReadIdentifier(component, "expected record name before destructor")) return false;
+		if (!MatchScopeResolution())
+			return Error("expected '::' before destructor name", DiagnosticStage::Parser);
+		NameLookup found = record_id ? LookupRecordName(component.reference(), record_id) :
+			qualified ? LookupName(component.reference(), namespace_id) : LookupName(component.reference());
+		if (found.kind == NameKind::Ambiguous)
+			return Error("ambiguous destructor qualifier", DiagnosticStage::Semantic);
+		if (found.kind == NameKind::LookupFailure)
+			return Error("not enough memory while looking up destructor qualifier", DiagnosticStage::Semantic);
+		if (AliasType(found) || found.kind == NameKind::Record) {
+			Type type;
+			if (!ResolveTypeAlias(found, type)) return false;
+			if (!type.IsRecord())
+				return Error("destructor qualifier requires a record type", DiagnosticStage::Semantic);
+			found.kind = NameKind::Record;
+			found.index = type.record_id - 1;
+		}
+		if (found.kind == NameKind::Namespace) namespace_id = found.index;
+		else if (found.kind == NameKind::Record) {
+			record_id = found.index + 1;
+			namespace_id = records.begin()[found.index].namespace_id;
+		}
+		else return Error("unknown destructor qualifier", DiagnosticStage::Semantic);
+		qualified = true;
+		if (Is("~")) {
+			if (!record_id) return Error("destructor qualifier must name a record", DiagnosticStage::Semantic);
+			if (records.begin()[record_id - 1].namespace_id != CurrentNamespace())
+				return Error("define the destructor inside its enclosing namespace", DiagnosticStage::Semantic);
+			return ParseDestructor(record_id, MemberAccess::Public, specifiers, true);
+		}
+	}
+}
+
+bool Parser::ParseDestructor(stduint record_id, MemberAccess access,
+	const DeclarationSpecifiers& specifiers, bool out_of_class) {
+	if (specifiers.is_static)
+		return Error("destructor cannot be static", DiagnosticStage::Semantic);
+	if (!Match("~")) return Error("expected '~' before destructor name");
+	Declarator declaration;
+	if (!ReadIdentifier(declaration.name, "expected destructor name")) return false;
+	if (StrCompare(declaration.name.reference(), records.begin()[record_id - 1].source_name.reference()))
+		return Error("destructor name must match its record", DiagnosticStage::Semantic);
+	declaration.function_kind = FunctionKind::Destructor;
+	declaration.specifiers = specifiers;
+	declaration.type.kind = TypeKind::Void;
+	declaration.has_parameter_list = true;
+	FunctionType signature;
+	stduint saved_owner = current_method_owner;
+	current_method_owner = record_id;
+	bool parsed = ParseParameters(declaration.parameter_names, declaration.parameter_types,
+		declaration.parameter_defaults, signature.is_variadic, 0);
+	current_method_owner = saved_owner;
+	if (!parsed) return false;
+	if (signature.is_variadic || signature.parameter_types.Count())
+		return Error("destructor cannot have parameters", DiagnosticStage::Semantic);
+	while (Is("override") || Is("final")) {
+		if (Match("override")) {
+			if (declaration.specifiers.is_override)
+				return Error("duplicate override specifier", DiagnosticStage::Semantic);
+			declaration.specifiers.is_override = true;
+		}
+		else {
+			if (declaration.specifiers.is_final)
+				return Error("duplicate final specifier", DiagnosticStage::Semantic);
+			declaration.specifiers.is_final = true;
+		}
+	}
+	TypeLayer layer;
+	layer.kind = TypeLayerKind::Function;
+	layer.function_type_id = InternFunctionType(signature);
+	if (!layer.function_type_id || !declaration.type.layers.Append(layer))
+		return Error("not enough memory for destructor type");
+	bool defaulted = false;
+	bool pure_virtual = false;
+	if (Match("=")) {
+		if (Match("delete")) declaration.specifiers.is_deleted = true;
+		else if (Match("default")) defaulted = true;
+		else if (Match("0")) {
+			pure_virtual = true;
+			declaration.specifiers.is_pure_virtual = true;
+			declaration.specifiers.is_virtual = true;
+		}
+		else return Error("expected delete, default, or 0 after '=' in destructor definition");
+		if (!Require(";", "expected ';' after destructor definition")) return false;
+	}
+	else if (!Is("{") && !Require(";", "expected ';' or destructor body")) return false;
+	if (Is("{") && !out_of_class) declaration.specifiers.is_inline = true;
+	if (!defaulted && !declaration.specifiers.is_deleted && !pure_virtual && !Is("{")) return true;
+	current_method_owner = record_id;
+	stduint symbol_index;
+	bool added = AddSymbol(declaration.name, declaration.type, symbol_index, false,
+		declaration.specifiers, FunctionKind::Destructor);
+	current_method_owner = saved_owner;
+	if (!added) return false;
+	if (!out_of_class) symbols[symbol_index].access = access;
+	if (defaulted) symbols[symbol_index].is_defined = true;
+	if (declaration.specifiers.is_deleted || defaulted || pure_virtual) return true;
+	if (!out_of_class) return DeferMemberDefinition(declaration, record_id);
+	current_method_owner = record_id;
+	parsed = ParseFunction(declaration);
+	current_method_owner = saved_owner;
+	return parsed;
+}
+
 bool Parser::ParseConstructorCall(Value& destination, bool list_initialization,
 	bool base_subobject) {
 	if (!base_subobject && !CheckObjectMaterialization(destination.type)) return false;

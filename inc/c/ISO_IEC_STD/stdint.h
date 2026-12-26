@@ -7,4 +7,5 @@
 #elif (defined(_OPT_ARM32) || (!defined(_ACCM) && !defined(_MCCA))) && (defined(__GNUC__) || defined(__clang__))
 #include_next <stdint.h>
 #endif
-#include "../datype/integer.h"
+// #include "../datype/integer.h"
+#include "../stdinc.h"

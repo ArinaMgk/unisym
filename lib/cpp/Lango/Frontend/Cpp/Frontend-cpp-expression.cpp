@@ -1465,6 +1465,31 @@ bool Parser::EmitCall(const char* operation, Value receiver, const Value* argume
 	return EmitCall(callee, arguments, result);
 }
 
+bool Parser::EmitDelete(Value operand, bool array, Value& result) {
+	if (!ToRValue(operand)) return false;
+	Type element;
+	if (!operand.type.RemovePointer(element) || element.IsFunction())
+		return Error("delete requires a pointer to an object", DiagnosticStage::Semantic);
+	if (element.IsRecord())
+		return Error("delete of a record pointer is not supported yet", DiagnosticStage::Semantic);
+	AnalyzedNode instruction;
+	instruction.source_token = position;
+	instruction.kind = SyntaxKind::Call;
+	instruction.source_type.kind = TypeKind::Void;
+	instruction.type = clover::Type::Void;
+	instruction.callee = array ? "_ZdaPv" : "_ZdlPv";
+	AnalyzedCallArgument argument;
+	argument.value = operand.value;
+	if (!instruction.operands.Append(operand.value) ||
+		!instruction.call_arguments.Append(argument) ||
+		!CurrentBlock().nodes.Append(instruction))
+		return Error("not enough memory while lowering delete expression", DiagnosticStage::Lowering);
+	result = Value();
+	result.type.kind = TypeKind::Void;
+	result.valid = true;
+	return true;
+}
+
 bool Parser::EmitCall(Value callee, Value& result) {
 	// C++17 [expr.call]: evaluate an indirect callee before its arguments.
 	if (!callee.has_method_receiver && !callee.template_candidates.Count() &&
@@ -1794,6 +1819,12 @@ bool Parser::ParsePrimary(Value& value) {
 		object_type.kind = TypeKind::Record;
 		object_type.record_id = active_method_owner;
 		value.pointee_alignment = TypeAlignmentBytes(object_type);
+		return true;
+	}
+	if (Is("nullptr")) {
+		position++;
+		if (!EmitConstant(0, value)) return false;
+		value.is_null_pointer_constant = true;
 		return true;
 	}
 	if (token->kind != frontend_c_preprocessor::TokenKind::Identifier && !Is(":"))
@@ -2153,6 +2184,15 @@ bool Parser::ParseSizeof(Value& value) {
 
 bool Parser::ParseUnary(Value& value) {
 	if (Is("sizeof")) return ParseSizeof(value);
+	if (Match("delete")) {
+		bool array = false;
+		if (Match("[")) {
+			if (!Require("]", "expected ']' after delete")) return false;
+			array = true;
+		}
+		Value operand;
+		return ParseUnary(operand) && EmitDelete(operand, array, value);
+	}
 	if (Is("++") || Is("--")) {
 		bool increment = Is("++");
 		position++;
@@ -2424,10 +2464,14 @@ bool Parser::ParseConditional(Value& value) {
 	Value then_value;
 	if (!ParseExpression(then_value) ||
 		!Require(":", "expected ':' in conditional expression")) return false;
+	if (then_value.type.IsArray() || then_value.type.IsFunction())
+		if (!ToRValue(then_value)) return false;
 	stduint then_end = current_block;
 	current_block = then_block + 1;
 	Value else_value;
 	if (!ParseAssignment(else_value)) return false;
+	if (else_value.type.IsArray() || else_value.type.IsFunction())
+		if (!ToRValue(else_value)) return false;
 	stduint else_end = current_block;
 
 	bool lvalue_result = then_value.is_lvalue && else_value.is_lvalue &&
